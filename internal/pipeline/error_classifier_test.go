@@ -36,6 +36,10 @@ func TestClassifyError(t *testing.T) {
 		{"Maximum context length reached", ErrContextLength},
 		{"Token limit exceeded", ErrContextLength},
 
+		// Request too large (bridge transport limit)
+		{"bridge: request exceeds maximum serialized size (532148 bytes > 262144 limit)", ErrRequestTooLarge},
+		{"request exceeds maximum serialized size", ErrRequestTooLarge},
+
 		// Unknown
 		{"Something weird happened", ErrUnknown},
 		{"", ErrUnknown},
@@ -64,6 +68,9 @@ func TestIsRetryable(t *testing.T) {
 	if ErrContextLength.IsRetryable() {
 		t.Error("ErrContextLength should NOT be retryable")
 	}
+	if ErrRequestTooLarge.IsRetryable() {
+		t.Error("ErrRequestTooLarge should NOT be retryable")
+	}
 	if ErrUnknown.IsRetryable() {
 		t.Error("ErrUnknown should NOT be retryable")
 	}
@@ -80,6 +87,7 @@ func TestTranslateError(t *testing.T) {
 		{ErrAuth, "invalid key", "autenticação"},
 		{ErrModelNotFound, "model not found", "não encontrado"},
 		{ErrContextLength, "context length", "muito longa"},
+		{ErrRequestTooLarge, "bridge: request exceeds maximum serialized size (532148 bytes > 262144 limit)", "imagem"},
 		{ErrUnknown, "random error", "Erro no processador"},
 	}
 

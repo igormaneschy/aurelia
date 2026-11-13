@@ -449,7 +449,7 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 		return nil, fmt.Errorf("bridge: marshal request: %w", err)
 	}
 	if len(payload) > maxBridgeRequestBytes {
-		return nil, fmt.Errorf("bridge: request exceeds maximum serialized size (%d bytes)", maxBridgeRequestBytes)
+		return nil, fmt.Errorf("bridge: request exceeds maximum serialized size (%d bytes > %d limit)", len(payload), maxBridgeRequestBytes)
 	}
 
 	b.mu.Lock()

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +222,34 @@ func TestExecuteQuery_AllRetriesFail(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "fallback failed") {
 		t.Errorf("expected fallback to be attempted and fail, got: %v", err)
+	}
+}
+
+func TestExecuteQuery_OversizeRequest_NoFallback(t *testing.T) {
+	calls := 0
+	s := newQueryTestService(func(ctx context.Context, r bridge.Request) (<-chan bridge.Event, error) {
+		calls++
+		return nil, errors.New("bridge: request exceeds maximum serialized size (532148 bytes > 262144 limit)")
+	})
+	// A configured OpenRouter key must NOT trigger a fallback attempt for an
+	// oversize request: re-sending the same payload would fail identically.
+	s.openRouterAPIKey = "sk-test"
+
+	req := bridge.Request{Command: "query", Prompt: "oversize", Options: bridge.RequestOptions{Provider: "kimi", Model: "kimi-k2"}}
+
+	var notify string
+	_, usedFallback, err := s.executeQuery(context.Background(), req, func(msg string) { notify = msg })
+	if err == nil {
+		t.Fatal("expected the oversize error to propagate")
+	}
+	if usedFallback {
+		t.Error("must not fall back on an oversize request")
+	}
+	if calls != 1 {
+		t.Errorf("bridge called %d times, want exactly 1 (no retries, no fallback)", calls)
+	}
+	if !strings.Contains(notify, "imagem") {
+		t.Errorf("notification %q should point at the oversized attachment", notify)
 	}
 }
 
