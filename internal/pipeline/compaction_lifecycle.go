@@ -85,6 +85,7 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 	run.mu.Unlock()
 	req.Options.Images = input.images
 	s.applyVisionFallback(reservedCtx, &req, input.images)
+	shrinkImagesToFit(&req)
 
 	// Start the runlog BEFORE lifecycle evaluation so proactive compaction
 	// (and its delta/duration telemetry) lands in the same run/request as

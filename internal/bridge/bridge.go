@@ -25,6 +25,11 @@ const (
 	maxBridgeRequestBytes = 256 * 1024
 )
 
+// MaxBridgeRequestBytes is the maximum size of a serialized Request written
+// to the bridge process stdin. The pipeline uses it as the budget when
+// downsampling attached images to fit the transport.
+const MaxBridgeRequestBytes = maxBridgeRequestBytes
+
 // Bridge manages a long-lived TypeScript bridge process and communicates via
 // stdin/stdout using NDJSON. Multiple requests are multiplexed over a single
 // process using request_id correlation.
