@@ -1205,6 +1205,59 @@ func TestBridge_GetSessionHistory(t *testing.T) {
 	}
 }
 
+// heavyOptionsLeakMockJS answers get-session-stats/get-session-history with an
+// error when the caller leaked heavy request options (system prompt or inline
+// images) into a metadata command. Those fields can push the serialized
+// request over the bridge transport limit even though the command itself is
+// tiny (regression: lifecycle stats calls carried the query's full options).
+const heavyOptionsLeakMockJS = `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+
+rl.on('line', (line) => {
+    const req = JSON.parse(line);
+    const rid = req.request_id || "";
+    const opts = req.options || {};
+    const spLen = opts.system_prompt ? opts.system_prompt.length : 0;
+    const imgLen = Array.isArray(opts.images) ? opts.images.length : 0;
+    if (spLen > 0 || imgLen > 0) {
+        process.stdout.write(JSON.stringify({event:"error",request_id:rid,message:"heavy options leaked: system_prompt=" + spLen + " images=" + imgLen}) + "\n");
+        return;
+    }
+    const content = req.command === "get-session-history" ? "[]" : JSON.stringify({ session_id: "abc123", input_tokens: 100 });
+    process.stdout.write(JSON.stringify({event:"result",request_id:rid,content:content}) + "\n");
+});
+
+rl.on('close', () => process.exit(0));
+`
+
+func TestBridge_MetadataCommands_StripHeavyOptions(t *testing.T) {
+	dir := t.TempDir()
+	b := newMockBridge(t, dir, heavyOptionsLeakMockJS)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	heavy := RequestOptions{
+		Resume:       "/tmp/sessions/test.jsonl",
+		SystemPrompt: strings.Repeat("S", 300*1024),
+		Images: []ImageAttachment{
+			{Data: strings.Repeat("A", 200*1024), MediaType: "image/jpeg"},
+		},
+	}
+
+	if _, err := b.GetSessionStats(ctx, heavy); err != nil {
+		t.Fatalf("GetSessionStats() error: %v", err)
+	}
+	messages, err := b.GetSessionHistory(ctx, heavy)
+	if err != nil {
+		t.Fatalf("GetSessionHistory() error: %v", err)
+	}
+	if len(messages) != 0 {
+		t.Fatalf("expected empty history, got %d messages", len(messages))
+	}
+}
+
 // truncatedHistoryMockJS returns a get-session-history payload that was cut
 // mid-string — the failure mode of an oversized history truncated by the
 // bridge sanitizer (sanitizeOutEvent's MAX_EVENT_TEXT_RUNES cap). The Go

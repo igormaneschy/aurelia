@@ -746,13 +746,23 @@ func (b *Bridge) RotateSession(ctx context.Context, opts RequestOptions) (*Rotat
 	return &result, nil
 }
 
+// stripHeavyOptions returns a copy of opts without fields a lightweight
+// metadata command never needs: inline images and the system prompt. Passing
+// them through can push the serialized request over the bridge transport
+// limit even though the command itself is tiny.
+func stripHeavyOptions(opts RequestOptions) RequestOptions {
+	opts.Images = nil
+	opts.SystemPrompt = ""
+	return opts
+}
+
 // GetSessionStats returns PI session statistics for the given session file.
 // Uses the get-session-stats bridge command. Returns nil stats without error
 // when session is missing or bridge doesn't support the command.
 func (b *Bridge) GetSessionStats(ctx context.Context, opts RequestOptions) (*SessionStats, error) {
 	ev, err := b.ExecuteSync(ctx, Request{
 		Command: "get-session-stats",
-		Options: opts,
+		Options: stripHeavyOptions(opts),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bridge: get-session-stats: %w", err)
@@ -776,7 +786,7 @@ func (b *Bridge) GetSessionStats(ctx context.Context, opts RequestOptions) (*Ses
 func (b *Bridge) GetSessionHistory(ctx context.Context, opts RequestOptions) ([]SessionHistoryMessage, error) {
 	ev, err := b.ExecuteSync(ctx, Request{
 		Command: "get-session-history",
-		Options: opts,
+		Options: stripHeavyOptions(opts),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bridge: get-session-history: %w", err)
