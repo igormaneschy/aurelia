@@ -227,3 +227,18 @@ Historical lessons from prior implementations live in `.opencode/lessons/learned
 - Lessons learned index: `.opencode/lessons/index.md`
 
 
+
+<!-- opencode:codegraph:start -->
+## Codegraph (enabled for this project)
+
+The codegraph MCP is enabled here. For code navigation prefer its tools:
+get_architecture for layout; search first, then snippet / callers / callees
+(they return compact TSV refs — read code only via snippet). Never guess a
+qualified_name: always pass search output verbatim; if search returns no hits,
+say so and fall back to grep/read. Check status/detect_changes before trusting
+a region, and refresh via the MCP tool — never the codegraph CLI while the
+MCP is active. Enumerate every page via the has_more/cursor trailer. Grep wins
+for literal strings; a missing edge is not proof of no call (dynamic dispatch,
+DI and reflection are honestly dropped). dead_code results are candidates —
+confirm with grep. Codegraph is navigation evidence, not compile proof.
+<!-- opencode:codegraph:end -->

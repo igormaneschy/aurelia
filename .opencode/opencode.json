@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "codegraph": {
+      "type": "local",
+      "enabled": true,
+      "command": ["/Users/igormaneschy/.local/bin/codegraph", "mcp"],
+      "environment": { "PATH": "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Users/igormaneschy/.local/bin" }
+    }
+  }
+}
