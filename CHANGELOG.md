@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.3] - 2026-11-27
+
+### Changed
+- **PI SDK 1.5.0 → 1.6.1** (`@earendil-works/pi-ai` e
+  `@earendil-works/pi-coding-agent`), alinhando o bridge ao PI CLI oficial
+  atual. Os demais pacotes `@earendil-works/*` acompanham em lockstep
+  (`pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry`,
+  `pi-tui`). O SDK continua externalizado, então o bundle não muda; no primeiro
+  start após o deploy o `EnsureBridge` reinstala o `node_modules` em 1.6.1.
+- **Validação da API registrada para 1.6.1**: typecheck, 179 testes do bridge,
+  `go build`/`vet`/testes (27 pacotes) e `make check-pi-sdk` em sincronia. As
+  mudanças incompatíveis do intervalo (grep callbacks, `render()` readonly,
+  settings de notices) não cruzam a fronteira do bridge; detalhes em
+  `docs/pi-sdk-api-validation.md`.
+
 ## [0.55.2] - 2026-11-27
 
 ### Fixed

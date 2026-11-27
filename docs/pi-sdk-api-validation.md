@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-11-06
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.5.0
+**Date:** 2026-11-27
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.6.1
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -66,7 +66,7 @@ const modelRuntime = await ModelRuntime.create({
 });
 ```
 
-The installed v1.5.0 declarations confirm:
+The installed v1.6.1 declarations confirm:
 
 - `ModelRuntime.create()` is asynchronous;
 - `getModel(providerId, modelId)` is the qualified lookup;
@@ -82,7 +82,7 @@ Catalog refresh is network-enabled only for an explicit `list-models` request wi
 `session_id`, `session_file`, message timestamps, selected model and thinking
 level across sessions written by earlier SDK versions (the 0.79.2 fixture still
 opens). NDJSON event names and fields remain a Go ↔ bridge protocol contract;
-session files are forward-compatible, and the 1.0.4 → 1.5.0 changelogs list no
+session files are forward-compatible, and the 1.5.0 → 1.6.1 changelogs list no
 session format break.
 
 Provider failures remain terminal `error` events, never a successful empty
@@ -92,6 +92,21 @@ Provider failures remain terminal `error` events, never a successful empty
 ## Tool security boundary
 
 `beforeToolCall` is still not a `createAgentSession` option. After session creation, the bridge wraps `session.agent.beforeToolCall`, evaluates Aurelia policy first, forwards allowed or rewritten calls to PI's original extension hook, and restores that original hook on cleanup. `session.on("tool_call")` is not a PI SDK API and must not be used.
+
+## Upgrade notes: 1.5.0 → 1.6.1
+
+1.5.2 carried no breaking changes. The four published for 1.5.1, 1.6.0 and
+1.6.1 do not cross the bridge boundary:
+
+- `GrepOperations.readFile` is no longer called for context lines (1.5.1) —
+  the bridge overrides no grep operations;
+- OpenAI-compatible models omit `"tools": []` when all tools are disabled
+  (1.5.1) — wire behavior inside pi-ai, with no bridge option to set;
+- extension `render()` returns `readonly string[]` and `Container` reuses the
+  cached array (1.6.0) — the bridge ships no TUI extension component;
+- `showCacheMissNotices` became `notices.*` and
+  `SettingsManager.getShowCacheMissNotices()`/`setShowCacheMissNotices()` were
+  removed (1.6.1) — the bridge does not read or write notice settings.
 
 ## Upgrade notes: 1.0.4 → 1.5.0
 
@@ -115,7 +130,20 @@ Provider failures remain terminal `error` events, never a successful empty
 The HTTP dispatcher path (`dist/core/http-dispatcher.js`,
 `configureHttpDispatcher`) still resolves; `sdk-surface.test.ts` asserts it.
 
-## Static validation: 2026-11-06
+## Static validation: 1.6.1 (2026-11-27)
+
+`make sync-pi-sdk` moved both pins from 1.5.0 to 1.6.1 and ran the full gate:
+
+| Check | Evidence |
+|---|---|
+| Dependency install | `bridge/node_modules` 1.5.0 → 1.6.1 (`pi-ai`, `pi-coding-agent`, `pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry`, `pi-tui`) |
+| Typecheck | `tsc --noEmit` clean against the 1.6.1 declarations |
+| Bridge suite | 179/179 (`sdk-surface`, policy, session, telemetry) |
+| Bundle | rebuilt from source (100 038 bytes); `bridge/bundle.js` and `internal/bridge/bundle.js` identical (`cedf9e38…`), unchanged because the SDK stays external |
+| Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short -count=1` clean (27 packages) |
+| Pin check | `make check-pi-sdk` → `pinned=1.6.1 pi-cli=1.6.1`, in sync |
+
+## Static validation: 1.5.0 (2026-11-06)
 
 `make sync-pi-sdk` moved both pins from 1.0.4 to 1.5.0 and ran the full gate:
 
@@ -127,6 +155,24 @@ The HTTP dispatcher path (`dist/core/http-dispatcher.js`,
 | Bundle | rebuilt from source (95.4kb); `bridge/bundle.js` and `internal/bridge/bundle.js` identical |
 | Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short` clean |
 | Daemon install probe | `AURELIA_BRIDGE_INSTALL_PROBE=1` → `PASS` (fresh install, drift repair, stale-hash rebuild) |
+
+## Live validation: 1.6.1 (2026-11-27)
+
+Daemon `v0.55.3` + `feature/pi-sdk-1.6.1`, deployed manually on the NAS
+(binary SHA-256 `20d40bbd…`). On the first start `EnsureBridge` logged the drift
+for both packages (`installed=1.5.0 pinned=1.6.1`), dropped the hidden lockfile,
+reinstalled `node_modules` (7s), rebuilt the bundle from source and logged
+`Bridge setup complete` with no import error. `pi-web-access` was updated to
+0.48.0 in both PI agent dirs.
+
+| Check | Evidence |
+|---|---|
+| Telegram turn | run `run-1795781687122752024`, provider `opencode-go`, model `glm-5.3`, completed with 13 turns |
+| Session resume | resumed the existing JSONL session; lifecycle `cold_resume` then healthy, ai-memory working set loaded (`degraded=false`) |
+| Tool calls | `mcp` (OutSystems MCP), `mcp__outsystems__*` and `bash` executed; `session tools` listed ai-memory plus the extension tools |
+| Usage | 2 797 212 input / 102 755 output tokens, cost `$10.1312` |
+| SDK on disk | `~/.aurelia/bridge/node_modules` = `pi-ai` 1.6.1 / `pi-coding-agent` 1.6.1; `package.json`, `bundle.js` and `index.ts` match the repo |
+| Errors | no import failure, panic or bridge error; only the documented `bridge: result content diverges` telemetry warning (`authoritative=result`) |
 
 ## Live validation: 1.5.0 (2026-11-06)
 
