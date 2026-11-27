@@ -156,6 +156,24 @@ The HTTP dispatcher path (`dist/core/http-dispatcher.js`,
 | Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short` clean |
 | Daemon install probe | `AURELIA_BRIDGE_INSTALL_PROBE=1` → `PASS` (fresh install, drift repair, stale-hash rebuild) |
 
+## Live validation: 1.6.1 (2026-11-27)
+
+Daemon `v0.55.3` + `feature/pi-sdk-1.6.1`, deployed manually on the NAS
+(binary SHA-256 `20d40bbd…`). On the first start `EnsureBridge` logged the drift
+for both packages (`installed=1.5.0 pinned=1.6.1`), dropped the hidden lockfile,
+reinstalled `node_modules` (7s), rebuilt the bundle from source and logged
+`Bridge setup complete` with no import error. `pi-web-access` was updated to
+0.48.0 in both PI agent dirs.
+
+| Check | Evidence |
+|---|---|
+| Telegram turn | run `run-1795781687122752024`, provider `opencode-go`, model `glm-5.3`, completed with 13 turns |
+| Session resume | resumed the existing JSONL session; lifecycle `cold_resume` then healthy, ai-memory working set loaded (`degraded=false`) |
+| Tool calls | `mcp` (OutSystems MCP), `mcp__outsystems__*` and `bash` executed; `session tools` listed ai-memory plus the extension tools |
+| Usage | 2 797 212 input / 102 755 output tokens, cost `$10.1312` |
+| SDK on disk | `~/.aurelia/bridge/node_modules` = `pi-ai` 1.6.1 / `pi-coding-agent` 1.6.1; `package.json`, `bundle.js` and `index.ts` match the repo |
+| Errors | no import failure, panic or bridge error; only the documented `bridge: result content diverges` telemetry warning (`authoritative=result`) |
+
 ## Live validation: 1.5.0 (2026-11-06)
 
 Daemon `v0.50.0` + `feature/pi-sdk-1.5.0`, deployed by the post-commit hook.
