@@ -8,7 +8,8 @@ tag is `v0.55.0`.
 
 Sections 1–8 are the pre-cutover plan and validation history. Sections 9–18 are
 the current operating state, desktop access, memory-sharing rules and daily
-runbook. Private identifiers (Telegram IDs, hostnames, Tailscale addresses and
+runbook. Section 19 is a post-cutover resolved configuration gap
+(2026-11-17). Private identifiers (Telegram IDs, hostnames, Tailscale addresses and
 personal paths) are intentionally placeholders in this public repository; the
 real values live in `~/.aurelia/config/app.json` on the NAS and
 `~/.aurelia/nas-tunnel.env` on the Mac.
@@ -782,4 +783,39 @@ release, use a new feature branch from `main`; after approval and merge:
 - Next release: TBD; start a new feature branch from `main` v0.55.0.
 - The TUI client remains disabled; desktop + Telegram are the supported
   personal surfaces.
+
+## 19. Resolved blocker: missing STT key on the NAS (2026-11-17)
+
+Voice messages on Telegram failed with the "Áudio indisponível" reply.
+Evidence from 2026-11-17:
+
+- `~/.aurelia/config/app.json` on the NAS had no `stt_provider` and no
+  `providers` block at all. The 2026-11-07 cutover moved the Telegram identity
+  values but never the Groq transcription key; the Mac config kept a valid
+  `providers.groq.api_key`.
+- No `GROQ_API_KEY` variable existed in the daemon process environment either,
+  so `transcribeAudioFile` (`internal/telegram/input.go`) always took the
+  `!IsAvailable()` path and replied `msgAudioNotConfigured`. LLM calls were
+  unaffected, which masked the gap until the first voice message.
+
+Resolution (2026-11-17): backed up the NAS config to
+`app.json.pre-stt-<timestamp>`, merged `stt_provider: "groq"` and
+`providers.groq.api_key` into `/home/<nas-user>/.aurelia/config/app.json` with
+`jq` (the key crossed the SSH tunnel on stdin, mode 0600, never printed),
+verified the key from the NAS with an authenticated
+`GET /openai/v1/models` request (HTTP 200), and restarted the user unit.
+
+Operational notes:
+
+- Voice transcription requires `providers.groq.api_key` in
+  `/home/<nas-user>/.aurelia/config/app.json`. `stt_provider` defaults to
+  `groq`; writing it explicitly keeps the config self-documenting. Any future
+  config rebuild or cutover must carry the key, or voice messages fail again
+  with the same "Áudio indisponível" reply.
+- `aurelia.service` is a **user** unit: restart it with
+  `systemctl --user restart aurelia.service` (plain `sudo systemctl` reports
+  "Unit aurelia.service not found").
+- STT activity is visible in `journalctl --user -u aurelia.service` as
+  "Enviando audio [...] para transcricao via Groq API...".
+
 
