@@ -1,5 +1,11 @@
 # Multi-SDK — Task DAG (track completo)
 
+> **Histórico/deferido (2026-11-27):** esta DAG é um plano histórico, não uma
+> fila de execução actual. A Phase A (`ProjectWorkState`) foi implementada e
+> removida na consolidação de memória de 2026-11-08; **não reimplementar**. As
+> Phases B–D só serão reavaliadas depois da remediação de
+> `.specs/project/REVIEW_2026_11.md`. As checkboxes abaixo não foram alteradas.
+
 **Master spec:** `.specs/features/multi-sdk/spec.md`
 
 Este ficheiro ordena trabalho através de **features já spec'd**. Não substitui os `tasks.md` de cada feature — referencia-os.

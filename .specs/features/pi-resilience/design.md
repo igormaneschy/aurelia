@@ -3,6 +3,13 @@
 **Spec**: `.specs/features/pi-resilience/spec.md`
 **Status**: Draft
 
+> **Errata (2026-11-27, AUR-004):** há uma divergência actual entre este design
+> e o código. O fallback limpa `Resume`/`Continue` em
+> `internal/pipeline/query_execute.go:212-216` e o bridge pode criar uma sessão
+> nova; a invariante “preservar a sessão do provider principal” descrita abaixo
+> **não está decidida** para o caminho actual. A decisão fica para a futura
+> `session-recovery-consistency`; este documento não a resolve.
+
 ---
 
 ## Architecture Overview

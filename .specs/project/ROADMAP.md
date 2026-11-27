@@ -20,6 +20,12 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 
 ## Current Evolution Track
 
+> **Prioridade actual (2026-11-27):** executar as correções de
+> `.specs/project/REVIEW_2026_11.md` — começando por
+> `session-continuity-integrity` — antes de reavaliar o track Multi-SDK.
+> Phase A **não** é trabalho pendente: `ProjectWorkState` foi implementado em
+> Julho de 2026 e removido na consolidação de memória de 2026-11-08. Ver §13.
+
 Aurelia continua sendo um **personal agent persistente via Telegram e TUI**, com PI SDK como motor de execução agentica e Go como camada de produto: Telegram/TUI UX, identidade/persona, memória operacional, scheduling, project binding, governância e continuidade.
 
 O conceito central está fechado assim:
@@ -60,18 +66,18 @@ O objetivo é evitar dois extremos: o Aurelia não deve virar apenas um wrapper 
 
 **Track ativo pós-v0.38.0** (ver também §13; **plano unificado multi-SDK:** `.specs/features/multi-sdk/`):
 
-> **v0.39.0 (2026-06-30):** Prompt Profiles Phase 2 completa — user-private profiles (`profiles.GetForUser`/`ListForUser`), TUI `/mode`+`/agents` parity, pipeline resolver-only path, metadata-safe catalog. Próximo: Project Work State (Phase A). Ver §8b.
+> **v0.39.0 (2026-06-30):** Prompt Profiles Phase 2 completa — user-private profiles (`profiles.GetForUser`/`ListForUser`), TUI `/mode`+`/agents` parity, pipeline resolver-only path, metadata-safe catalog. Próximo **à época**: Project Work State (Phase A). Ver §8b; ver o banner de 2026-11-27 para o estado actual.
 
 ~~1. **Higiene documental**~~ — ✅ v0.39.0: ROADMAP/PROJECT/specs superseded alinhados; README já alinhado anteriormente.
 2. ~~**Project-scoped memory**~~ — ✅ v0.37.0 + closure v0.38.1; `cwd_overlay` unificado por slug (TUI + Telegram + grupos); spec `.specs/features/project-scoped-memory/`.
-3. **Project Work State** — Phase A multi-SDK: continuidade cross-surface (Telegram↔TUI) por `projectSlug` quando `/cwd` activo; spec `.specs/features/project-work-state/`.
-4. **Bridge Adapter Interface** — Phase B: costura `engine.Engine` + `PIAdapter`; spec `.specs/features/bridge-adapter-interface/`.
-5. **Prompt Profiles Phase 3** — Phase C: multi-harness routing (`profile.Harness` → `engine.Registry`); Phase 2 ✅; spec `.specs/features/prompt-profiles/` + `multi-sdk/design.md`.
-6. **Segundo harness** — Phase D (TBD): primeiro adapter não-PI; critérios em `multi-sdk/design.md`.
+3. ~~**Project Work State**~~ — Phase A **histórica**: implementada em Julho de 2026 e removida na consolidação de memória de 2026-11-08; não reimplementar. Spec `.specs/features/project-work-state/` fica como registo histórico.
+4. **Bridge Adapter Interface** — Phase B do track Multi-SDK: **deferida** até as correções de `REVIEW_2026_11.md` estarem concluídas; spec `.specs/features/bridge-adapter-interface/`.
+5. **Prompt Profiles Phase 3** — Phase C: multi-harness routing (`profile.Harness` → `engine.Registry`); Phase 2 ✅; **deferida** com o track Multi-SDK; spec `.specs/features/prompt-profiles/` + `multi-sdk/design.md`.
+6. **Segundo harness** — Phase D (TBD): primeiro adapter não-PI; **deferida** com o track Multi-SDK; critérios em `multi-sdk/design.md`.
 7. **Long-flow UX v2** — polish Telegram em sessões longas; spec `.specs/features/long-flow-ux-v2/`.
 8. **Efficiency audit residual** — project index roots, receipts rotation (maps GC obsoleto após v0.38.0).
 
-**Ordem recomendada:** 3 → 4 → 5 → (6 quando motor escolhido). Itens 3 e 4 podem paralelizar com cuidado em ficheiros distintos.
+**Ordem recomendada:** correções de `REVIEW_2026_11.md` (AUR-001/002/003) → recovery/runtime por risco → context/observability depois de medir → desktop parity → cross-surface fase 1 (trabalho via ai-memory) → reavaliar Multi-SDK → 4 → 5 → (6 quando motor escolhido). Itens 4 e 5 podem paralelizar com cuidado em ficheiros distintos, depois da reavaliação.
 
 **Descartados permanentemente (não reabrir):** Plan Mode formal, `aurelia-plan` interception, Aurelia orchestrator, Agent Comms, Auto-Skills — PI SDK owns agentic execution.
 
@@ -324,7 +330,7 @@ Prompt assembly por TurnContext:
 ## 8c. Multi-SDK — Plano unificado
 
 **Spec:** `.specs/features/multi-sdk/`
-**Status:** 📋 Draft — 2026-06-30
+**Status:** 📋 Draft — 2026-06-30; **histórico/deferido (2026-11-27)** — reavaliar só depois das correções de `REVIEW_2026_11.md`. Phase A foi implementada e removida; não reimplementar.
 **Depende de:** Delegate to PI SDK ✅, Prompt Profiles Phase 0–2 ✅, TUI ✅, Project-Scoped Memory ✅
 
 **Problem:** specs fragmentadas (`bridge-adapter-interface`, `prompt-profiles` Phase 3) sem tese de produto unificada; continuidade Telegram↔TUI incompleta apesar de `cwd_overlay` unificado; `entrypoint` vs `harness` não distinguidos.
@@ -405,25 +411,34 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 - migração `migrate-cwd-overlay`;
 - `topic` memory permanece por conversa; `user_global` inalterado.
 
-**Gap remanescente (Sprint L):** continuidade de *trabalho activo* (goal, intent, checkpoint) ainda por `chatID` — ver §13 Phase A (`project-work-state`).
+**Gap histórico (Sprint L):** a continuidade de *trabalho activo* (goal, intent, checkpoint) ficou por `chatID` no ProjectWorkState. A Phase A foi implementada em Julho/2026 e removida na consolidação de memória de 2026-11-08; não é gap pendente nem trabalho a reimplementar.
 
 ---
 
 ## 13. Active Track (post-v0.38.0)
 
-**Plano unificado:** `.specs/features/multi-sdk/` (spec + design + tasks)
+> **Actualizado em 2026-11-27:** a prioridade é a remediação de
+> `.specs/project/REVIEW_2026_11.md`. O track Multi-SDK fica **histórico/
+> deferido** até essa remediação; Phase A já foi implementada e removida e não
+> deve ser reimplementada.
+
+**Plano unificado:** `.specs/features/multi-sdk/` (spec + design + tasks) — histórico/deferido.
 
 | Phase | Priority | Spec | Status | Entrega |
 |-------|:--------:|------|:------:|---------|
 | — | — | `project-scoped-memory/` | ✅ | `cwd_overlay` por `projectSlug` |
-| **A** | **P0** | `project-work-state/` | 📋 Draft | `ProjectWorkState` cross-surface; prompt TUI; `entrypoint: tui` |
-| **B** | **P1** | `bridge-adapter-interface/` | 📋 Draft | `internal/engine/` + `PIAdapter`; pipeline sem `bridge.Request` |
-| **C** | **P1** | `prompt-profiles/` Phase 3 + `multi-sdk/design.md` | 🟡 Partial | `HarnessRegistry`; `profile.Harness` routing; session+harness |
-| **D** | **P2** | `multi-sdk/` (2º harness TBD) | ⏳ | Primeiro adapter não-PI — motor por escolher |
+| — | **P0 actual** | `.specs/project/REVIEW_2026_11.md` + `session-continuity-integrity` | 🚧 Planeada | Correções AUR-001/002/003 primeiro |
+| **A** | — | `project-work-state/` | 🗄️ Histórica | `ProjectWorkState` implementado em Julho/2026 e removido em 2026-11-08; não reimplementar |
+| **B** | Deferida | `bridge-adapter-interface/` | 📋 Draft | Reavaliar Multi-SDK após a remediação |
+| **C** | Deferida | `prompt-profiles/` Phase 3 + `multi-sdk/design.md` | 🟡 Partial | Reavaliar Multi-SDK após a remediação |
+| **D** | Deferida | `multi-sdk/` (2º harness TBD) | ⏳ | Reavaliar Multi-SDK após a remediação |
 | — | P2 | `long-flow-ux-v2/` | Proposed | Polish sessões longas Telegram |
 | — | P3 | Efficiency audit | Partial | project index roots, receipts rotation |
 
-**Ordem obrigatória:** A → B → C → (D). A e B podem paralelizar com cuidado (ficheiros distintos).
+**Ordem:** `REVIEW_2026_11.md` (integrity → recovery/runtime por risco →
+context/observability depois de medir → desktop parity → cross-surface fase 1
+via ai-memory) → reavaliar Multi-SDK → B → C → (D). B e C podem paralelizar com
+cuidado (ficheiros distintos) apenas depois da reavaliação.
 
 **Superseded specs (do not implement):** `agent-orchestration-execution/`, `plan-mode-architecture/`, `auto-skills/`, `agent-comms/`, `wiki-memory/` (gateway interno).
 
@@ -462,15 +477,13 @@ Foundation (P0–P2) ✅  →  v0.38.0
       │
       ▼
 ┌─────────────────────────────────────────────────────┐
-│  Active Track — Multi-SDK (post-v0.38.0)            │
-│  Plano: .specs/features/multi-sdk/                  │
-├─────────────────────────────────────────────────────┤
-│  Phase A  Project Work State      📋 próximo        │
-│  Phase B  engine.Engine + PIAdapter                 │
-│  Phase C  HarnessRegistry + profile.Harness         │
-│  Phase D  2º harness (TBD)                          │
+│  Prioridade actual — remediação REVIEW_2026_11      │
+│  1. integrity → recovery/runtime → observabilidade   │
+│     → desktop parity → cross-surface fase 1          │
+│  2. reavaliar track Multi-SDK                       │
 └─────────────────────────────────────────────────────┘
       │
+      ├──→ Multi-SDK Phases B–D (deferidas após 2)
       ├──→ long-flow UX v2 (paralelo, P2)
       └──→ efficiency audit (paralelo, P3)
 ```
@@ -485,6 +498,11 @@ Foundation (P0–P2) ✅  →  v0.38.0
 ```
 
 ## Mapa de implementação por sprint
+
+> **Mapa histórico (Jun/2026):** preserva o plano da altura. As marcações de
+> Phase A como “próxima/pendente” foram superseded: ProjectWorkState foi
+> implementado e removido em 2026-11-08. Phases B–D estão deferidas até a
+> reavaliação após as workstreams de `REVIEW_2026_11.md` (ver §13).
 
 ```
 Sprint 0: Delegate to PI SDK Native
@@ -628,7 +646,11 @@ migração CLI
 active run / Bridge commands user-scoped
 ```
 
-O próximo trabalho é o **track Multi-SDK Phase A** (`project-work-state`): fechar continuidade Telegram↔TUI no mesmo `/cwd`, antes da costura `engine.Engine`. Assumir `user_id` real em todos os caminhos novos.
+O próximo trabalho é a remediação de `.specs/project/REVIEW_2026_11.md`,
+começando pela change `session-continuity-integrity` (AUR-001/002/003), seguida
+das workstreams de recovery/runtime por risco e de context/observability depois
+de medir. O track Multi-SDK só é reavaliado depois dessa remediação; a Phase A
+(`project-work-state`) é histórica e não deve ser reimplementada.
 
 ## Backlog futuro
 

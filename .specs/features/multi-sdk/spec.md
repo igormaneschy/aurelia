@@ -1,5 +1,11 @@
 # Multi-SDK — Arquitectura e roadmap unificado
 
+> **Histórico/deferido (2026-11-27):** esta DAG é um plano histórico, não uma
+> fila de execução actual. A Phase A (`ProjectWorkState`) foi implementada e
+> removida na consolidação de memória de 2026-11-08; **não reimplementar**. As
+> Phases B–D só serão reavaliadas depois da remediação de
+> `.specs/project/REVIEW_2026_11.md`.
+
 **Status:** Draft — 2026-06-30
 **Motivação:** Unificar specs fragmentadas (`bridge-adapter-interface`, `prompt-profiles` Phase 3, `project-work-state`) num plano coerente com a tese de produto debatida em Jun/2026.
 **Não é:** segundo SDK concreto, orchestrator, PREVC/dotcontext harness, wiki Aurelia-side.
