@@ -16,6 +16,10 @@ const (
 	ErrModelNotFound
 	// ErrContextLength — conversation exceeds model context window
 	ErrContextLength
+	// ErrRequestTooLarge — request exceeds the bridge transport size limit
+	// (e.g. a large inline image). Retrying or falling back with the same
+	// payload can never succeed; the input must be reduced first.
+	ErrRequestTooLarge
 	// ErrUnknown — unmapped error
 	ErrUnknown
 )
@@ -78,6 +82,15 @@ func ClassifyError(msg string) ErrorCategory {
 		}
 	}
 
+	// Request too large — local transport rejection, independent of provider
+	// health. Checked after context-length so provider "exceeds limit"
+	// messages keep their category; "maximum serialized size" only comes
+	// from the bridge request guard.
+	if strings.Contains(lower, "exceeds maximum serialized size") ||
+		strings.Contains(lower, "request too large") {
+		return ErrRequestTooLarge
+	}
+
 	return ErrUnknown
 }
 
@@ -118,6 +131,13 @@ func TranslateError(provider, model, raw string) TranslatedError {
 			Category: cat,
 			Message: "📄 A conversa ficou muito longa para o modelo " + model + ".\n\n" +
 				"Use 'nova conversa' para iniciar uma sessão nova.",
+		}
+
+	case ErrRequestTooLarge:
+		return TranslatedError{
+			Category: cat,
+			Message: "📦 A mensagem ficou grande demais para enviar ao modelo (o limite é do transporte local, não do provider).\n\n" +
+				"Se enviou imagem, mande em resolução menor ou divida o conteúdo em mensagens menores.",
 		}
 
 	default:

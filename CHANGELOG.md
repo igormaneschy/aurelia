@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.2] - 2026-11-27
+
+### Fixed
+- **Fotos grandes do Telegram voltam a ser aceitas.** Quando o pedido
+  serializado ultrapassa o limite de 256 KB do transporte NDJSON do bridge, as
+  imagens anexadas são reduzidas (qualidade JPEG e, se preciso, dimensões via
+  box-average) antes do envio — no turno principal, em `steer` e em
+  `follow-up`. Imagens que já cabem e formatos sem decoder na stdlib (WEBP)
+  passam intactos.
+- **Requisição acima do limite não tenta fallback inútil.** O pipeline agora
+  classifica `ErrRequestTooLarge`, responde com orientação para reduzir a
+  imagem/dividir a mensagem e não reenvia o mesmo payload a outro provider.
+- **Comandos de metadados não transportam opções pesadas.**
+  `get-session-stats` e `get-session-history` descartam imagens inline e system
+  prompt, evitando estourar o limite de transporte em chamadas de lifecycle.
+
+### Changed
+- Lições do repositório migradas para o ai-memory; `.opencode/lessons/` foi
+  removido. Codegraph MCP habilitado para o projeto.
+- Runbook do NAS ganhou a seção 19, registrando a resolução do gap de chave STT
+  (Groq) em 2026-11-17.
+
 ## [0.55.1] - 2026-11-11
 
 ### Removed

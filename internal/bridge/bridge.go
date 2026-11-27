@@ -25,6 +25,11 @@ const (
 	maxBridgeRequestBytes = 256 * 1024
 )
 
+// MaxBridgeRequestBytes is the maximum size of a serialized Request written
+// to the bridge process stdin. The pipeline uses it as the budget when
+// downsampling attached images to fit the transport.
+const MaxBridgeRequestBytes = maxBridgeRequestBytes
+
 // Bridge manages a long-lived TypeScript bridge process and communicates via
 // stdin/stdout using NDJSON. Multiple requests are multiplexed over a single
 // process using request_id correlation.
@@ -449,7 +454,7 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 		return nil, fmt.Errorf("bridge: marshal request: %w", err)
 	}
 	if len(payload) > maxBridgeRequestBytes {
-		return nil, fmt.Errorf("bridge: request exceeds maximum serialized size (%d bytes)", maxBridgeRequestBytes)
+		return nil, fmt.Errorf("bridge: request exceeds maximum serialized size (%d bytes > %d limit)", len(payload), maxBridgeRequestBytes)
 	}
 
 	b.mu.Lock()
@@ -746,13 +751,23 @@ func (b *Bridge) RotateSession(ctx context.Context, opts RequestOptions) (*Rotat
 	return &result, nil
 }
 
+// stripHeavyOptions returns a copy of opts without fields a lightweight
+// metadata command never needs: inline images and the system prompt. Passing
+// them through can push the serialized request over the bridge transport
+// limit even though the command itself is tiny.
+func stripHeavyOptions(opts RequestOptions) RequestOptions {
+	opts.Images = nil
+	opts.SystemPrompt = ""
+	return opts
+}
+
 // GetSessionStats returns PI session statistics for the given session file.
 // Uses the get-session-stats bridge command. Returns nil stats without error
 // when session is missing or bridge doesn't support the command.
 func (b *Bridge) GetSessionStats(ctx context.Context, opts RequestOptions) (*SessionStats, error) {
 	ev, err := b.ExecuteSync(ctx, Request{
 		Command: "get-session-stats",
-		Options: opts,
+		Options: stripHeavyOptions(opts),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bridge: get-session-stats: %w", err)
@@ -776,7 +791,7 @@ func (b *Bridge) GetSessionStats(ctx context.Context, opts RequestOptions) (*Ses
 func (b *Bridge) GetSessionHistory(ctx context.Context, opts RequestOptions) ([]SessionHistoryMessage, error) {
 	ev, err := b.ExecuteSync(ctx, Request{
 		Command: "get-session-history",
-		Options: opts,
+		Options: stripHeavyOptions(opts),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bridge: get-session-history: %w", err)

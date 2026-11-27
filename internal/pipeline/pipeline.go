@@ -384,7 +384,7 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 		activeRunSlotMu.Unlock()
 
 		steerCtx, steerCancel := context.WithTimeout(supersedeCtx, bridgeCommandTimeout)
-		_, err := s.bridge.ExecuteSync(steerCtx, bridge.Request{
+		steerReq := bridge.Request{
 			Command: "steer",
 			Prompt:  text,
 			Options: bridge.RequestOptions{
@@ -393,7 +393,9 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 				UserID:   userID,
 				Images:   images,
 			},
-		})
+		}
+		shrinkImagesToFit(&steerReq)
+		_, err := s.bridge.ExecuteSync(steerCtx, steerReq)
 		steerCancel()
 		if err != nil {
 			log.Printf("pipeline: steer failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
@@ -419,7 +421,7 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 	case concurrentEnqueue:
 		ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
 		defer cancel()
-		response, err := s.bridge.ExecuteSync(ctx, bridge.Request{
+		followUpReq := bridge.Request{
 			Command:         "follow-up",
 			Prompt:          text,
 			TargetRequestID: documentTarget,
@@ -430,7 +432,9 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 				Images:   images,
 				Cwd:      documentCWD,
 			},
-		})
+		}
+		shrinkImagesToFit(&followUpReq)
+		response, err := s.bridge.ExecuteSync(ctx, followUpReq)
 		if documentCWD != "" && err == nil && (response == nil || response.Type != "result" || response.Content != "follow-up queued") {
 			err = errors.New("bridge did not acknowledge document delivery")
 		}

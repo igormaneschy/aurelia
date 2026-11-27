@@ -142,7 +142,7 @@ symlink (`setup.go` → `EnsureBridge`):
 | `npm/node_modules/{pi-mcp-adapter,pi-web-access}` | extensions de pacote (symlink por pacote) |
 
 **Nunca copiar `auth.json`/`models.json`** — cópia velha causa hang silencioso e
-`/model` divergente do `pi --list-models`. Ver `lessons/learned/`.
+`/model` divergente do `pi --list-models`. Ver `gotchas/auth-models-symlink` no ai-memory.
 
 `mcp-cache.json` e `mcp-npx-cache.json` **não** são symlinks em regime: o
 `pi-mcp-adapter` regrava-os com `writeFileSync(tmp)+renameSync`, o que substitui
@@ -205,25 +205,44 @@ Every change that goes into `main` **must** bump the version and update
 **must be approved by Igor before committing** — propose the bump and
 entry text, wait for confirmation, then commit.
 
-## Lessons Learned
+## Lessons Learned (ai-memory)
 
-Historical lessons from prior implementations live in `.opencode/lessons/learned/`. Check `lessons/index.md` before implementing changes in related areas.
+Lições aprendidas e decisões do projeto são consultadas e gravadas no **ai-memory**
+(`memory_query`; namespaces `gotchas/`, `concepts/`, `procedures/`, `decisions/`).
+Consultar o ai-memory antes de implementar mudanças em áreas relacionadas.
+A pasta `.opencode/lessons/` foi removida do repo em 2026-11-14 — todo o
+conteúdo foi migrado para o wiki do ai-memory (49 páginas novas + 11 já existentes).
 
-**Critical pattern: auth symlink:** The daemon's `~/.aurelia/pi-agent/auth.json` must be a symlink to `~/.pi/agent/auth.json` — never a copy. Stale credentials cause silent API hangs (model resolves but no events arrive). See `auth-symlink-instead-of-copy.md`.
+**Critical pattern: auth symlink:** The daemon's `~/.aurelia/pi-agent/auth.json` must be a symlink to `~/.pi/agent/auth.json` — never a copy. Stale credentials cause silent API hangs (model resolves but no events arrive). Detalhes: ai-memory `gotchas/auth-symlink` e `gotchas/auth-models-symlink`.
 
 **Critical pattern: models symlink:** The daemon's `~/.aurelia/pi-agent/models.json` must be a symlink to `~/.pi/agent/models.json` — never a stale copy. Telegram `/model` must match `pi --list-models`; a copied models file hides new PI providers/models even when caches refresh.
 
 **Critical patterns from the 2026-05-20 code review remediation:**
 
-- **Goroutine recovery**: Every background goroutine launched by a package must have `defer recover()` at the top. If it panics, the daemon dies or leaks state. See `goroutine-recovery-mandatory.md`.
-- **Redaction before truncation**: Always redact secrets (`redactSecrets`, escaping) **before** truncating/slicing data. A secret sliced in half evades regex detection. See `redaction-before-truncation.md`.
-- **Path traversal**: `filepath.Base("..")` returns `".."`. Never rely on `Base` alone for untrusted input — use `os.CreateTemp` for temp files and store original names as metadata only. See `filepath-base-traversal.md`.
-- **Post-implementation review**: Self-review + passing build is not sufficient. After non-trivial changes, trigger specialized reviewers (security + backend) with an explicit validation checklist. See `post-impl-review-gaps.md`.
+- **Goroutine recovery**: Every background goroutine launched by a package must have `defer recover()` at the top. If it panics, the daemon dies or leaks state. Detalhes: ai-memory `gotchas/goroutine-recovery`.
+- **Redaction before truncation**: Always redact secrets (`redactSecrets`, escaping) **before** truncating/slicing data. A secret sliced in half evades regex detection. Detalhes: ai-memory `concepts/redaction-before-truncation`.
+- **Path traversal**: `filepath.Base("..")` returns `".."`. Never rely on `Base` alone for untrusted input — use `os.CreateTemp` for temp files and store original names as metadata only. Detalhes: ai-memory `gotchas/path-traversal-filepath-base`.
+- **Post-implementation review**: Self-review + passing build is not sufficient. After non-trivial changes, trigger specialized reviewers (security + backend) with an explicit validation checklist. Detalhes: ai-memory `procedures/post-impl-review-gaps`.
 
 ## Reference
 
 - Architecture and codebase details: `.specs/codebase/`
 - Project vision and roadmap: `.specs/project/`
-- Lessons learned index: `.opencode/lessons/index.md`
+- Lições aprendidas e decisões: **ai-memory** (`memory_query` — namespaces `gotchas/`, `concepts/`, `procedures/`, `decisions/`)
 
 
+
+<!-- opencode:codegraph:start -->
+## Codegraph (enabled for this project)
+
+The codegraph MCP is enabled here. For code navigation prefer its tools:
+get_architecture for layout; search first, then snippet / callers / callees
+(they return compact TSV refs — read code only via snippet). Never guess a
+qualified_name: always pass search output verbatim; if search returns no hits,
+say so and fall back to grep/read. Check status/detect_changes before trusting
+a region, and refresh via the MCP tool — never the codegraph CLI while the
+MCP is active. Enumerate every page via the has_more/cursor trailer. Grep wins
+for literal strings; a missing edge is not proof of no call (dynamic dispatch,
+DI and reflection are honestly dropped). dead_code results are candidates —
+confirm with grep. Codegraph is navigation evidence, not compile proof.
+<!-- opencode:codegraph:end -->

@@ -64,6 +64,13 @@ func (s *Service) executeQuery(
 		}
 	}
 
+	// An oversize request is rejected locally before reaching any provider.
+	// The fallback would re-send the identical payload and fail the same way,
+	// so surface the error directly instead of attempting a doomed retry.
+	if cat == ErrRequestTooLarge {
+		return nil, false, result.err
+	}
+
 	return s.tryQueryFallback(ctx, req, onNotify, chatID, threadID, userID)
 }
 
