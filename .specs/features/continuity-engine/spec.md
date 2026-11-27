@@ -1,6 +1,12 @@
 # Continuity Engine — Specification
 
-**Status:** Implemented (MVP)  
+> **Histórico/superseded (2026-11-27):** o `internal/continuity` e o estado
+> local de continuidade foram removidos na consolidação de memória de
+> 2026-11-08. Este documento fica como registo histórico; não reabrir nem
+> implementar a partir dele. O contrato actual está em
+> `openspec/specs/ai-memory-context/spec.md`.
+
+**Status:** Implemented (MVP) — histórico, removido em 2026-11-08
 **Motivação:** reduzir perda de contexto entre rodadas, resets, timeouts, empty results e restarts.  
 **Complementa:** `project-binding`, `project-memory`, `learning-nudge`, `bridge-recovery`, `pi-resilience`.
 

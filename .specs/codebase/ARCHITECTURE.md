@@ -3,8 +3,11 @@
 > **Memory contract superseded (2026-11-07):** the legacy `internal/memoryux`,
 > `internal/dream`, `internal/continuity` and `cwd_overlay`/`topic`/`user_global`
 > layers were removed. ai-memory is the durable memory/handoff source and
-> Aurelia injects a bounded working set. See
-> `openspec/changes/memory-consolidation/` and `docs/NAS_OPERATIONS.md` §15.
+> Aurelia injects a bounded working set.
+>
+> **Current contract:** `openspec/specs/ai-memory-context/spec.md`. Historical
+> migration record: `openspec/changes/archive/2026-11-08-memory-consolidation/`;
+> operations: `docs/NAS_OPERATIONS.md` §15.
 
 **Pattern:** Modular Monolith — single binary with well-separated internal packages
 
@@ -158,7 +161,8 @@
 - `pkg/stt/` — Speech-to-text client (Groq)
 - `bridge/` — TypeScript source for the PI SDK adapter (`@earendil-works/pi-coding-agent`)
 
-**Memory layers** (canonical paths as of D0):
+**Memory layers** (historical paths as of D0 — these layers were removed; see
+the current contract at `openspec/specs/ai-memory-context/spec.md`):
 
 | Layer | Path | Scope |
 |---|---|---|

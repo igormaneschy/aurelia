@@ -1,5 +1,12 @@
 # Project Work State — Continuidade cross-surface (Telegram ↔ TUI)
 
+> **Histórico/superseded (2026-11-27):** este spec descreve trabalho que foi
+> implementado em Julho de 2026 e removido na consolidação de memória de
+> 2026-11-08. Não é trabalho pendente nem deve ser reimplementado. O contrato
+> actual de memória/continuidade está em
+> `openspec/specs/ai-memory-context/spec.md`; a prioridade actual está em
+> `.specs/project/REVIEW_2026_11.md`.
+
 **Roadmap step:** 5.6 (pós Project-Scoped Memory)
 **Status:** Draft — 2026-06-30
 **Track:** `.specs/features/multi-sdk/` Phase **A** (primeiro passo do track multi-SDK)
