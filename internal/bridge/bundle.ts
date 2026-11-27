@@ -573,6 +573,14 @@ function sanitizeOutEvent(obj: OutEvent): OutEvent {
       out[key] = value === "warning" || value === "urgent" ? value : "unknown";
     } else if (key === "error_class") {
       out[key] = value === "compaction_error" ? value : "unknown";
+    } else if (key === "follow_up_status") {
+      // Typed follow-up outcome (AUR-002). Only the allowlist crosses the
+      // wire; anything else is dropped so prose alone can never confirm.
+      if (value === "queued" || value === "no_active_session") out[key] = value;
+    } else if (key === "code") {
+      // Structured error code (AUR-003). Only session_resume_missing is
+      // defined; anything else is dropped.
+      if (value === SESSION_RESUME_MISSING) out[key] = value;
     } else {
       out[key] = sanitizeOutValue(value);
     }
@@ -2172,33 +2180,115 @@ async function createModelRuntime(agentDir: string): Promise<ModelRuntime> {
   });
 }
 
-async function resolveSessionManager(opts: RequestOptions | undefined): Promise<SessionManager> {
+export const SESSION_RESUME_MISSING = "session_resume_missing";
+
+/** SessionResumeMissingError marks an explicit opts.resume that cannot be
+ * opened (deleted, corrupt, or unknown ID). The bridge must fail the request
+ * with this typed code instead of silently creating and adopting a new
+ * session. */
+export class SessionResumeMissingError extends Error {
+  readonly code = SESSION_RESUME_MISSING;
+  constructor(target: string, reason: string) {
+    super(`session resume target is unavailable (${reason}): ${redactSDKError(target)}`);
+    this.name = "SessionResumeMissingError";
+  }
+}
+
+/** The subset of RequestOptions that drives session resolution. Kept
+ * structural so tests can drive resolution without a full request. */
+export interface SessionResolutionOptions {
+  resume?: string;
+  continue?: boolean;
+  cwd?: string;
+  persist_session?: boolean;
+}
+
+/** Injectable SessionManager surface so resolution order and the
+ * explicit-resume-missing contract are testable hermetically. */
+export interface SessionManagerDeps {
+  existsSync: (path: string) => boolean;
+  /** Structural subset of PI's SessionInfo: the resolution only needs
+   * id and path. */
+  listAll: () => Promise<Array<{ id: string; path: string }>>;
+  open: (file: string, cwd: string) => SessionManager;
+  create: (cwd: string) => SessionManager;
+  inMemory: (cwd: string) => SessionManager;
+  sessionByID: ReadonlyMap<string, SessionLookup>;
+  log?: (message: string) => void;
+}
+
+export function productionSessionManagerDeps(): SessionManagerDeps {
+  return {
+    existsSync: (path: string) => existsSync(path),
+    listAll: () => SessionManager.listAll(),
+    open: (file: string, cwd: string) => SessionManager.open(file, undefined, cwd),
+    create: (cwd: string) => SessionManager.create(cwd),
+    inMemory: (cwd: string) => SessionManager.inMemory(cwd),
+    sessionByID,
+    log: redactedLog,
+  };
+}
+
+// openResumeTarget opens a resolved session file. For an explicit resume an
+// open failure (e.g. corrupt file) becomes SessionResumeMissingError; an
+// implicit continuation target keeps the raw SDK error and never falls back
+// to a created session (unchanged legacy behavior).
+async function openResumeTarget(deps: SessionManagerDeps, file: string, cwd: string, explicit: boolean): Promise<SessionManager> {
+  try {
+    return deps.open(file, cwd);
+  } catch (err: unknown) {
+    if (!explicit) throw err;
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new SessionResumeMissingError(file, reason);
+  }
+}
+
+/** resolveSessionManagerWith resolves the session manager for one request.
+ * Resolution order for a target: cached session file → direct path →
+ * session-ID match via listAll. When the target came from an explicit
+ * opts.resume and none resolves or opens, it fails with
+ * SessionResumeMissingError and never creates a session. Implicit
+ * continuation (Continue/lastSessionID) keeps the legacy create fallback,
+ * and requests without a target still create a session normally. */
+export async function resolveSessionManagerWith(
+  deps: SessionManagerDeps,
+  opts: SessionResolutionOptions | undefined,
+  implicitTarget: string,
+): Promise<SessionManager> {
   const cwd = opts?.cwd || process.cwd();
   if (opts?.persist_session === false) {
-    return SessionManager.inMemory(cwd);
+    return deps.inMemory(cwd);
   }
 
-  const target = opts?.resume || (opts?.continue ? lastSessionID : "");
+  const explicitResume = opts?.resume || "";
+  const target = explicitResume || (opts?.continue ? implicitTarget : "");
   if (target) {
-    const cached = sessionByID.get(target);
-    if (cached?.file && existsSync(cached.file)) {
-      return SessionManager.open(cached.file, undefined, cwd);
+    const cached = deps.sessionByID.get(target);
+    if (cached?.file && deps.existsSync(cached.file)) {
+      return openResumeTarget(deps, cached.file, cwd, Boolean(explicitResume));
     }
 
-    if (existsSync(target)) {
-      return SessionManager.open(target, undefined, cwd);
+    if (deps.existsSync(target)) {
+      return openResumeTarget(deps, target, cwd, Boolean(explicitResume));
     }
 
-    const sessions = await SessionManager.listAll();
+    const sessions = await deps.listAll();
     const match = sessions.find((session) => session.id === target || session.id.startsWith(target));
     if (match) {
-      return SessionManager.open(match.path, undefined, cwd);
+      return openResumeTarget(deps, match.path, cwd, Boolean(explicitResume));
     }
 
-    redactedLog(`session not found for resume=${redactSDKError(target)}; starting a new session`);
+    if (explicitResume) {
+      throw new SessionResumeMissingError(explicitResume, "not found as a cached file, path, or session id");
+    }
+    deps.log?.(`session not found for resume=${redactSDKError(target)}; starting a new session`);
   }
 
-  return SessionManager.create(cwd);
+  return deps.create(cwd);
+}
+
+async function resolveSessionManager(opts: RequestOptions | undefined): Promise<SessionManager> {
+  return resolveSessionManagerWith(productionSessionManagerDeps(), opts, lastSessionID);
 }
 
 // ── Create PI Session ───────────────────────────────────────────────────────
@@ -2420,6 +2510,20 @@ export function createBridgeSessionRequestLifecycle(): BridgeSessionRequestLifec
     bindSession,
     cancel,
   };
+}
+
+/** terminalErrorEvent maps a query-level error to its terminal NDJSON event.
+ * SessionResumeMissingError carries the structured code the Go layer maps to
+ * its cold-resume sentinel; billing errors keep the translated message. */
+export function terminalErrorEvent(err: unknown): OutEvent {
+  if (err instanceof SessionResumeMissingError) {
+    return { event: "error", code: SESSION_RESUME_MISSING, message: redactSDKError(err.message) };
+  }
+  const rawErrMsg = err instanceof Error ? err.message : String(err);
+  const userFriendlyMsg = isBillingError(rawErrMsg)
+    ? "Provider sem créditos suficientes. Troque o modelo com /model ou adicione créditos."
+    : rawErrMsg;
+  return { event: "error", message: redactSDKError(userFriendlyMsg) };
 }
 
 // ── Handle a single query command ────────────────────────────────────────────
@@ -2991,12 +3095,9 @@ async function handleQuery(req: Request): Promise<void> {
     }
     if (!terminalEmitted) {
       const rawErrMsg = err instanceof Error ? err.message : String(err);
-      const isBilling = isBillingError(rawErrMsg);
-      const userFriendlyMsg = isBilling
-        ? "Provider sem créditos suficientes. Troque o modelo com /model ou adicione créditos."
-        : rawErrMsg;
       redactedLog(`query error: rid=${reqId} ${rawErrMsg}`);
-      emitTerminalError(userFriendlyMsg);
+      terminalEmitted = true;
+      emitReq(terminalErrorEvent(err));
     }
   } finally {
     if (timeout) clearTimeout(timeout);
@@ -3092,6 +3193,80 @@ export async function queueTargetedFollowUp<T extends {
   }
 }
 
+/** Typed outcome of one follow-up delivery attempt (AUR-002). Only "queued"
+ * is a queue confirmation; result prose alone never confirms. */
+export type FollowUpDelivery =
+  | { status: "no_active_session" }
+  | { status: "queued" }
+  | { status: "error"; message: string };
+
+export interface FollowUpInput {
+  prompt: string;
+  images?: ImageContent[];
+  targetRequestID?: string;
+  cwd?: string;
+}
+
+/** Structural session target required for follow-up delivery. ChatSessionState
+ * satisfies this; tests use minimal fakes. */
+export interface FollowUpTarget {
+  session: { followUp(prompt: string, images?: ImageContent[]): Promise<"queued" | "handled"> };
+  currentReqId: string;
+  cwd: string;
+}
+
+/** deliverFollowUp performs one follow-up delivery and returns its typed
+ * outcome. Targeted document deliveries reuse queueTargetedFollowUp's strict
+ * request/cwd match; every delivery requires the SDK's "queued" disposition
+ * before reporting queued. A missing session key is a typed
+ * no_active_session (or a hard error when the follow-up was targeted). */
+export async function deliverFollowUp(
+  sessions: ReadonlyMap<string, FollowUpTarget>,
+  key: string,
+  input: FollowUpInput,
+): Promise<FollowUpDelivery> {
+  const target = sessions.get(key);
+  if (!target) {
+    if (input.targetRequestID) {
+      return { status: "error", message: "document target session is no longer active; resend the document" };
+    }
+    return { status: "no_active_session" };
+  }
+  try {
+    if (input.targetRequestID) {
+      await queueTargetedFollowUp(sessions, key, input.targetRequestID, input.cwd || "", input.prompt);
+    } else if ((input.images?.length ?? 0) > 0) {
+      const disposition = await target.session.followUp(input.prompt, input.images);
+      if (disposition !== "queued") {
+        return { status: "error", message: "follow-up was not queued; resend the message" };
+      }
+    } else {
+      const disposition = await target.session.followUp(input.prompt);
+      if (disposition !== "queued") {
+        return { status: "error", message: "follow-up was not queued; resend the message" };
+      }
+    }
+    return { status: "queued" };
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return { status: "error", message: errMsg };
+  }
+}
+
+/** followUpReplyEvent maps a typed delivery to its NDJSON event. The legacy
+ * prose stays for old callers; follow_up_status is the only field the Go
+ * caller may use to confirm queueing. */
+export function followUpReplyEvent(delivery: FollowUpDelivery): OutEvent {
+  switch (delivery.status) {
+    case "queued":
+      return { event: "result", content: "follow-up queued", follow_up_status: "queued" };
+    case "no_active_session":
+      return { event: "result", content: "no active session", follow_up_status: "no_active_session" };
+    default:
+      return { event: "error", message: redactSDKError(delivery.message) };
+  }
+}
+
 async function handleFollowUp(req: Request): Promise<void> {
   const reqId = req.request_id || "";
   const chatID = req.options?.chat_id || req.options?.security?.chat_id || 0;
@@ -3102,9 +3277,11 @@ async function handleFollowUp(req: Request): Promise<void> {
 
   const cs = chatSessions.get(cKey);
   if (!cs) {
+    // A follow-up with no active session is a typed outcome, never prose
+    // that the Go caller could mistake for a queue confirmation.
     emitReq(req.target_request_id
       ? { event: "error", message: "document target session is no longer active; resend the document" }
-      : { event: "result", content: "no active session" });
+      : followUpReplyEvent({ status: "no_active_session" }));
     return;
   }
 
@@ -3113,14 +3290,16 @@ async function handleFollowUp(req: Request): Promise<void> {
 
   try {
     const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp");
-    if (req.target_request_id) {
-      await queueTargetedFollowUp(chatSessions, cKey, req.target_request_id, req.options?.cwd || "", req.prompt);
-    } else if (imageBlocks.length > 0) {
-      await cs.session.followUp(req.prompt, imageBlocks);
-    } else {
-      await cs.session.followUp(req.prompt);
+    const delivery = await deliverFollowUp(chatSessions, cKey, {
+      prompt: req.prompt,
+      images: imageBlocks,
+      targetRequestID: req.target_request_id,
+      cwd: req.options?.cwd || "",
+    });
+    if (delivery.status === "error") {
+      redactedLog(`followUp error: rid=${reqId} ${delivery.message}`);
     }
-    emitReq({ event: "result", content: "follow-up queued" });
+    emitReq(followUpReplyEvent(delivery));
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
     redactedLog(`followUp error: rid=${reqId} ${errMsg}`);

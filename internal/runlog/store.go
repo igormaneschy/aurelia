@@ -36,7 +36,17 @@ type Store interface {
 	Prune(ctx context.Context, opts PruneOptions) (PruneResult, error)
 
 	// Latest returns the most recent run for a given chat/thread, or nil if none.
+	// It is deliberately chat-wide (any user, including legacy user_id=0 rows):
+	// callers must choose it explicitly for owner/chat-wide diagnostics.
+	// User-facing state (prompt recovery, /status, Desktop panels) must use
+	// LatestForUser instead so another user's checkpoint can never leak.
 	Latest(ctx context.Context, chatID int64, threadID int) (*RunRecord, error)
+
+	// LatestForUser returns the most recent run made by the given user in a
+	// chat/thread, or nil if none. Legacy rows (user_id=0) are never matched:
+	// an unattributed row cannot safely become a user's state. When userID is
+	// 0 no row matches by contract.
+	LatestForUser(ctx context.Context, chatID int64, threadID int, userID int64) (*RunRecord, error)
 
 	// RecordEvent persists a single run event to the timeline.
 	// Best-effort: errors are logged, never block the caller.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -370,6 +371,14 @@ Documents:
 - Multiple documents can be attached before sending`)
 }
 
+// shouldSurfaceProcessError reports whether a Process error still needs a
+// user-visible SendError on the TUI surface. Typed outcomes the pipeline
+// already surfaced itself (AUR-002 no-active-session notice) are excluded so
+// the user never sees a duplicate message.
+func shouldSurfaceProcessError(err error) bool {
+	return !errors.Is(err, pipeline.ErrNoActiveSession)
+}
+
 // handleTUISend processes a TUI send message through the pipeline.
 func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
 	chatID, threadID, userID := msg.ChatID, int(msg.ThreadID), msg.UserID
@@ -464,7 +473,12 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 	}
 	if pipeErr != nil {
 		log.Printf("tui: pipeline process error: %s", pipeline.RedactSecrets(pipeErr.Error()))
-		_ = output.SendError(chatID, threadID, pipeline.RedactSecrets(pipeErr.Error()))
+		// AUR-002: a no-active-session follow-up already produced the
+		// pipeline's actionable notice; surfacing the raw error here too
+		// would duplicate the message on the Desktop surface.
+		if shouldSurfaceProcessError(pipeErr) {
+			_ = output.SendError(chatID, threadID, pipeline.RedactSecrets(pipeErr.Error()))
+		}
 	}
 
 	// Wait for pipeline completion or context cancellation (client
@@ -739,8 +753,9 @@ func handleTUIProjectState(ctx context.Context, a *app, msg ipc.IPCMessage, emit
 	// Memory status via the ai-memory adapter.
 	fillTUIProjectMemory(ctx, a, chatID, threadID, payload.CWD, &payload)
 
-	// Latest run log entry.
-	fillTUIProjectRunLog(ctx, a, chatID, threadID, &payload)
+	// Latest run log entry (user-scoped: makeTUIHandler already forced msg.UserID
+	// to the persona-resolved user for MsgTypeProjectState).
+	fillTUIProjectRunLog(ctx, a, chatID, threadID, userID, &payload)
 
 	// Live session context/cost (best-effort).
 	fillTUIProjectUsage(ctx, a, chatID, threadID, userID, &payload)
@@ -849,11 +864,13 @@ func fillTUIProjectMemory(ctx context.Context, a *app, chatID int64, threadID in
 }
 
 // fillTUIProjectRunLog populates payload latest run from the run log store.
-func fillTUIProjectRunLog(ctx context.Context, a *app, chatID int64, threadID int, payload *ipc.ProjectStatePayload) {
+// The read is user-scoped with the persona-resolved user of the request so
+// another user's checkpoint can never reach the Desktop panel.
+func fillTUIProjectRunLog(ctx context.Context, a *app, chatID int64, threadID int, userID int64, payload *ipc.ProjectStatePayload) {
 	if a.runLog == nil {
 		return
 	}
-	rec, err := a.runLog.Latest(ctx, chatID, threadID)
+	rec, err := a.runLog.LatestForUser(ctx, chatID, threadID, userID)
 	if err != nil {
 		log.Printf("tui: project state runlog error: %v", err)
 		return

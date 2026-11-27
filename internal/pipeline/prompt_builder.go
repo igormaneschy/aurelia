@@ -401,10 +401,18 @@ func (bc *Service) buildLastRunStateSection(chatID int64, threadID int, userText
 		return ""
 	}
 
-	// Query persisted latest run
+	// Recovery state is user-scoped (AUR-001): in a shared chat/thread only
+	// the requesting user's own run may inform the prompt. Unattributed
+	// turns (userID 0) get no checkpoint — an unattributed row cannot
+	// safely become anyone's state.
+	if userID == 0 {
+		return ""
+	}
+
+	// Query persisted latest run for this user
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	record, err := bc.runLog.Latest(ctx, chatID, threadID)
+	record, err := bc.runLog.LatestForUser(ctx, chatID, threadID, userID)
 	if err != nil || record == nil || record.Checkpoint == "" {
 		return ""
 	}

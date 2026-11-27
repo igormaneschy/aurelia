@@ -1,18 +1,25 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   bindBridgeSessionExtensions,
   boundSessionHistoryPayload,
   createBridgeSessionRequestLifecycle,
+  deliverFollowUp,
   disposeBridgeSession,
+  followUpReplyEvent,
   installSecurityHook,
   queueTargetedFollowUp,
   removeSessionIfOwner,
   registerSessionIfOwner,
   resolveModel,
+  resolveSessionManagerWith,
   SecurityContext,
+  SessionResumeMissingError,
+  terminalErrorEvent,
   waitForPendingMessageCount,
 } from "./index.ts";
 
@@ -588,5 +595,226 @@ describe("security beforeToolCall lifecycle", () => {
 
     restore();
     assert.strictEqual(agent.beforeToolCall, original);
+  });
+});
+
+// ── Typed follow-up delivery (AUR-002) ───────────────────────────────────────
+
+class RecordingFollowUpSession {
+  prompts: string[] = [];
+  images: unknown[][] = [];
+  constructor(private disposition: "queued" | "handled" = "queued") {}
+  async followUp(prompt: string, images?: unknown[]): Promise<"queued" | "handled"> {
+    this.prompts.push(prompt);
+    this.images.push(images ?? []);
+    return this.disposition;
+  }
+}
+
+function followUpTarget(session: RecordingFollowUpSession, reqId = "run-1", cwd = "/project-a") {
+  return { session, currentReqId: reqId, cwd };
+}
+
+describe("typed follow-up delivery", () => {
+  it("reports no_active_session (typed, not prose-only) when the key has no session", async () => {
+    const delivery = await deliverFollowUp(new Map(), "chat", { prompt: "more" });
+    assert.deepStrictEqual(delivery, { status: "no_active_session" });
+
+    const evt = followUpReplyEvent(delivery);
+    assert.strictEqual(evt.event, "result");
+    assert.strictEqual(evt.follow_up_status, "no_active_session");
+    assert.strictEqual(evt.content, "no active session");
+  });
+
+  it("reports queued only after the SDK queues the follow-up, and keeps legacy content", async () => {
+    const session = new RecordingFollowUpSession("queued");
+    const sessions = new Map([["chat", followUpTarget(session)]]);
+    const delivery = await deliverFollowUp(sessions, "chat", { prompt: "more" });
+    assert.deepStrictEqual(delivery, { status: "queued" });
+    assert.deepStrictEqual(session.prompts, ["more"]);
+
+    const evt = followUpReplyEvent(delivery);
+    assert.strictEqual(evt.event, "result");
+    assert.strictEqual(evt.follow_up_status, "queued");
+    assert.strictEqual(evt.content, "follow-up queued");
+  });
+
+  it("passes images through to the session follow-up", async () => {
+    const session = new RecordingFollowUpSession("queued");
+    const sessions = new Map([["chat", followUpTarget(session)]]);
+    const images = [{ type: "image", source: { data: "x" } }];
+    const delivery = await deliverFollowUp(sessions, "chat", { prompt: "look", images: images as never });
+    assert.deepStrictEqual(delivery, { status: "queued" });
+    assert.strictEqual(session.images[0], images as never);
+  });
+
+  it("errors on a targeted follow-up with no session and never reports a status", async () => {
+    const delivery = await deliverFollowUp(new Map(), "chat", { prompt: "doc", targetRequestID: "run-1", cwd: "/project-a" });
+    assert.strictEqual(delivery.status, "error");
+    if (delivery.status === "error") {
+      assert.match(delivery.message, /no longer active/);
+    }
+
+    const evt = followUpReplyEvent(delivery);
+    assert.strictEqual(evt.event, "error");
+    assert.strictEqual(evt.follow_up_status, undefined);
+  });
+
+  it("errors on a targeted mismatch without queue confirmation", async () => {
+    const session = new RecordingFollowUpSession("queued");
+    const sessions = new Map([["chat", followUpTarget(session, "run-2", "/project-a")]]);
+    const delivery = await deliverFollowUp(sessions, "chat", { prompt: "doc", targetRequestID: "run-1", cwd: "/project-a" });
+    assert.strictEqual(delivery.status, "error");
+    assert.deepStrictEqual(session.prompts, []);
+
+    const evt = followUpReplyEvent(delivery);
+    assert.strictEqual(evt.event, "error");
+    assert.strictEqual(evt.follow_up_status, undefined);
+  });
+
+  it("treats a non-queued SDK disposition as a queue rejection error", async () => {
+    const session = new RecordingFollowUpSession("handled");
+    const sessions = new Map([["chat", followUpTarget(session)]]);
+    const delivery = await deliverFollowUp(sessions, "chat", { prompt: "more" });
+    assert.strictEqual(delivery.status, "error");
+    if (delivery.status === "error") {
+      assert.match(delivery.message, /not queued/);
+    }
+
+    const evt = followUpReplyEvent(delivery);
+    assert.strictEqual(evt.event, "error");
+    assert.strictEqual(evt.follow_up_status, undefined);
+  });
+});
+
+// ── Explicit resume resolution (AUR-003) ──────────────────────────────────────
+
+interface FakeResolverCalls {
+  open: Array<{ file: string; cwd: string }>;
+  create: string[];
+  inMemory: string[];
+}
+
+function fakeResolverDeps(calls: FakeResolverCalls, existing: Set<string>, listed: { id: string; path: string }[], opts: { openThrows?: boolean } = {}) {
+  return {
+    existsSync: (p: string) => existing.has(p),
+    listAll: async () => listed,
+    open: (file: string, cwd: string) => {
+      calls.open.push({ file, cwd });
+      if (opts.openThrows) throw new Error("session file is corrupt");
+      return {} as unknown as SessionManager;
+    },
+    create: (cwd: string) => {
+      calls.create.push(cwd);
+      return {} as unknown as SessionManager;
+    },
+    inMemory: (cwd: string) => {
+      calls.inMemory.push(cwd);
+      return {} as unknown as SessionManager;
+    },
+    sessionByID: new Map<string, { id: string; file?: string }>(),
+    log: () => {},
+  };
+}
+
+describe("explicit resume resolution", () => {
+  it("fails with session_resume_missing and creates no session for a missing explicit resume", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(), []);
+
+    await assert.rejects(
+      resolveSessionManagerWith(deps, { resume: "/gone/session.jsonl", cwd: "/project-a" }, ""),
+      (err: unknown) => err instanceof SessionResumeMissingError && err.code === "session_resume_missing",
+    );
+    assert.deepStrictEqual(calls.open, []);
+    assert.deepStrictEqual(calls.create, []);
+  });
+
+  it("opens the cached session file before any other resolution", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(["./cached/session.jsonl"]), []);
+    deps.sessionByID.set("sess-1", { id: "sess-1", file: "./cached/session.jsonl" });
+
+    await resolveSessionManagerWith(deps, { resume: "sess-1", cwd: "/project-a" }, "");
+    assert.deepStrictEqual(calls.open, [{ file: "./cached/session.jsonl", cwd: "/project-a" }]);
+    assert.deepStrictEqual(calls.create, []);
+  });
+
+  it("opens a direct path resume", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(["/sessions/direct.jsonl"]), []);
+
+    await resolveSessionManagerWith(deps, { resume: "/sessions/direct.jsonl", cwd: "/project-b" }, "");
+    assert.deepStrictEqual(calls.open, [{ file: "/sessions/direct.jsonl", cwd: "/project-b" }]);
+    assert.deepStrictEqual(calls.create, []);
+  });
+
+  it("resolves a session-ID match via listAll", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(), [{ id: "0199-abcd", path: "/pi/sessions/0199-abcd.jsonl" }]);
+
+    await resolveSessionManagerWith(deps, { resume: "0199-abcd", cwd: "/project-a" }, "");
+    assert.deepStrictEqual(calls.open, [{ file: "/pi/sessions/0199-abcd.jsonl", cwd: "/project-a" }]);
+    assert.deepStrictEqual(calls.create, []);
+  });
+
+  it("maps an open failure (corrupt file) to session_resume_missing without deleting or creating", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "aurelia-resume-"));
+    const corruptPath = join(directory, "corrupt.jsonl");
+    writeFileSync(corruptPath, "not a session at all", "utf8");
+
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set([corruptPath]), [], { openThrows: true });
+
+    await assert.rejects(
+      resolveSessionManagerWith(deps, { resume: corruptPath, cwd: "/project-a" }, ""),
+      (err: unknown) => err instanceof SessionResumeMissingError && err.code === "session_resume_missing",
+    );
+    assert.strictEqual(existsSync(corruptPath), true, "the corrupt file must be left in place");
+    assert.deepStrictEqual(calls.create, []);
+  });
+
+  it("still creates a session when no explicit resume is requested", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(), []);
+
+    await resolveSessionManagerWith(deps, { cwd: "/project-a" }, "");
+    assert.deepStrictEqual(calls.create, ["/project-a"]);
+    assert.deepStrictEqual(calls.open, []);
+  });
+
+  it("keeps the legacy create fallback for an implicit continuation target that cannot be found", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(), []);
+
+    await resolveSessionManagerWith(deps, { continue: true, cwd: "/project-a" }, "gone-implicit-session");
+    assert.deepStrictEqual(calls.create, ["/project-a"]);
+    assert.deepStrictEqual(calls.open, []);
+  });
+
+  it("uses an in-memory session when persist_session is false", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(), []);
+
+    await resolveSessionManagerWith(deps, { persist_session: false, cwd: "/project-a" }, "");
+    assert.deepStrictEqual(calls.inMemory, ["/project-a"]);
+    assert.deepStrictEqual(calls.create, []);
+  });
+});
+
+describe("terminal error event mapping", () => {
+  it("carries code session_resume_missing only for the typed resume error", () => {
+    const evt = terminalErrorEvent(new SessionResumeMissingError("/gone/session.jsonl"));
+    assert.strictEqual(evt.event, "error");
+    assert.strictEqual(evt.code, "session_resume_missing");
+
+    const plain = terminalErrorEvent(new Error("provider unavailable"));
+    assert.strictEqual(plain.event, "error");
+    assert.strictEqual(plain.code, undefined);
+  });
+
+  it("keeps the billing translation for credit errors", () => {
+    const evt = terminalErrorEvent(new Error("insufficient credits: 402 payment required"));
+    assert.match(String(evt.message), /Provider sem créditos suficientes/);
   });
 });

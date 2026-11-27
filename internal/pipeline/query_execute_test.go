@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/session"
 )
 
 func newQueryTestService(queryFn func(ctx context.Context, req bridge.Request) (<-chan bridge.Event, error)) *Service {
@@ -272,6 +273,69 @@ func TestExecuteQuery_CancelDuringRetry(t *testing.T) {
 	_, _, err := s.executeQuery(ctx, req, nil)
 	if err != context.Canceled {
 		t.Fatalf("expected context canceled, got: %v", err)
+	}
+}
+
+// resumeMissingEvent builds the terminal error the bridge emits when an
+// explicitly requested session_file cannot be opened (deleted or corrupt).
+func resumeMissingEvent(message string) bridge.Event {
+	return bridge.Event{Type: "error", Code: "session_resume_missing", Message: message}
+}
+
+// TestQueryResumeMissing pins AUR-003: a session_resume_missing error maps
+// to ErrSessionResumeMissing without retries or OpenRouter fallback, and the
+// stored session pointer stays untouched (no silent adoption).
+func TestQueryResumeMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		resume     string
+		storedFile string
+	}{
+		{name: "deleted session file", resume: "/tmp/deleted-session.jsonl", storedFile: "/tmp/deleted-session.jsonl"},
+		{name: "corrupt session file", resume: "/tmp/corrupt-session.jsonl", storedFile: "/tmp/corrupt-session.jsonl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			s := newQueryTestService(func(ctx context.Context, r bridge.Request) (<-chan bridge.Event, error) {
+				calls++
+				ch := make(chan bridge.Event, 1)
+				ch <- resumeMissingEvent("session not found for resume=" + tc.resume)
+				close(ch)
+				return ch, nil
+			})
+			s.openRouterAPIKey = "sk-test"
+			s.sessions = session.NewStore()
+			s.sessions.SetSession(7, 0, 70, tc.storedFile)
+
+			req := bridge.Request{
+				Command: "query",
+				Prompt:  "hello",
+				Options: bridge.RequestOptions{
+					Provider: "kimi",
+					Model:    "kimi-k2",
+					ChatID:   7,
+					ThreadID: 0,
+					UserID:   70,
+					Resume:   tc.resume,
+				},
+			}
+
+			_, usedFallback, err := s.executeQuery(context.Background(), req, nil)
+			if !errors.Is(err, ErrSessionResumeMissing) {
+				t.Fatalf("error = %v, want ErrSessionResumeMissing", err)
+			}
+			if usedFallback {
+				t.Fatal("a missing resume target must never fall back to OpenRouter")
+			}
+			if calls != 1 {
+				t.Fatalf("bridge called %d times, want exactly 1 (deterministic failure, no retries)", calls)
+			}
+
+			// The stored pointer is preserved: no new session was adopted.
+			if got := s.sessions.GetSession(7, 0, 70); got != tc.storedFile {
+				t.Fatalf("stored session = %q, want unchanged %q", got, tc.storedFile)
+			}
+		})
 	}
 }
 

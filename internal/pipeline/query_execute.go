@@ -17,6 +17,12 @@ import (
 // process-death recovery must handle it, not the retry/fallback path.
 var errProcessDeath = errors.New("bridge process exited without producing a terminal event")
 
+// ErrSessionResumeMissing marks a turn whose explicitly requested session
+// file could not be opened by the bridge (deleted or corrupt). The stored
+// session pointer must be preserved and the user directed to /new; the turn
+// must never silently continue from a freshly created session.
+var ErrSessionResumeMissing = errors.New("session resume target is missing or unreadable")
+
 const (
 	defaultQueryMaxRetries   = 3
 	defaultQueryRetryBackoff = 2 * time.Second
@@ -50,6 +56,13 @@ func (s *Service) executeQuery(
 	}
 
 	if errors.Is(result.err, errProcessDeath) {
+		return nil, false, result.err
+	}
+
+	// A missing explicit resume target is deterministic state: no OpenRouter
+	// fallback (the fallback would answer from a session the user did not
+	// ask for) and no error-classification translation.
+	if errors.Is(result.err, ErrSessionResumeMissing) {
 		return nil, false, result.err
 	}
 
@@ -101,6 +114,11 @@ func (s *Service) executeWithRetry(ctx context.Context, req bridge.Request, chat
 				return queryResult{events: validated}
 			}
 			lastErr = valErr
+			// A missing explicit resume target is deterministic state, not a
+			// transient provider failure: never retry it.
+			if errors.Is(valErr, ErrSessionResumeMissing) {
+				return queryResult{err: valErr}
+			}
 			if !ClassifyError(valErr.Error()).IsRetryable() {
 				return queryResult{err: valErr}
 			}
@@ -121,6 +139,15 @@ func (s *Service) bridgeQuery(ctx context.Context, req bridge.Request) (<-chan b
 		return s.testBridgeQuery(ctx, req)
 	}
 	return s.bridge.Execute(ctx, req)
+}
+
+// executeSync sends a synchronous bridge command (follow-up, abort, ...),
+// honoring the test seam.
+func (s *Service) executeSync(ctx context.Context, req bridge.Request) (*bridge.Event, error) {
+	if s.testBridgeExecuteSync != nil {
+		return s.testBridgeExecuteSync(ctx, req)
+	}
+	return s.bridge.ExecuteSync(ctx, req)
 }
 
 func (s *Service) validateChannel(ctx context.Context, src <-chan bridge.Event) (<-chan bridge.Event, error) {
@@ -153,6 +180,9 @@ func (s *Service) validateChannel(ctx context.Context, src <-chan bridge.Event) 
 					}
 					if msg == "" {
 						msg = "unknown bridge error"
+					}
+					if ev.Code == bridge.CodeSessionResumeMissing {
+						return nil, fmt.Errorf("%w: %s", ErrSessionResumeMissing, msg)
 					}
 					return nil, fmt.Errorf("%s", msg)
 				}

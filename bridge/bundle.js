@@ -332,6 +332,10 @@ function sanitizeOutEvent(obj) {
       out[key] = value === "warning" || value === "urgent" ? value : "unknown";
     } else if (key === "error_class") {
       out[key] = value === "compaction_error" ? value : "unknown";
+    } else if (key === "follow_up_status") {
+      if (value === "queued" || value === "no_active_session") out[key] = value;
+    } else if (key === "code") {
+      if (value === SESSION_RESUME_MISSING) out[key] = value;
     } else {
       out[key] = sanitizeOutValue(value);
     }
@@ -1375,28 +1379,63 @@ async function createModelRuntime(agentDir) {
     allowModelNetwork: false
   });
 }
-async function resolveSessionManager(opts) {
+var SESSION_RESUME_MISSING = "session_resume_missing";
+var SessionResumeMissingError = class extends Error {
+  code = SESSION_RESUME_MISSING;
+  constructor(target, reason) {
+    super("session resume target is unavailable (".concat(reason, "): ").concat(redactSDKError(target)));
+    this.name = "SessionResumeMissingError";
+  }
+};
+function productionSessionManagerDeps() {
+  return {
+    existsSync: (path) => existsSync(path),
+    listAll: () => SessionManager.listAll(),
+    open: (file, cwd) => SessionManager.open(file, void 0, cwd),
+    create: (cwd) => SessionManager.create(cwd),
+    inMemory: (cwd) => SessionManager.inMemory(cwd),
+    sessionByID,
+    log: redactedLog
+  };
+}
+async function openResumeTarget(deps, file, cwd, explicit) {
+  try {
+    return deps.open(file, cwd);
+  } catch (err) {
+    if (!explicit) throw err;
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new SessionResumeMissingError(file, reason);
+  }
+}
+async function resolveSessionManagerWith(deps, opts, implicitTarget) {
   const cwd = opts?.cwd || process.cwd();
   if (opts?.persist_session === false) {
-    return SessionManager.inMemory(cwd);
+    return deps.inMemory(cwd);
   }
-  const target = opts?.resume || (opts?.continue ? lastSessionID : "");
+  const explicitResume = opts?.resume || "";
+  const target = explicitResume || (opts?.continue ? implicitTarget : "");
   if (target) {
-    const cached = sessionByID.get(target);
-    if (cached?.file && existsSync(cached.file)) {
-      return SessionManager.open(cached.file, void 0, cwd);
+    const cached = deps.sessionByID.get(target);
+    if (cached?.file && deps.existsSync(cached.file)) {
+      return openResumeTarget(deps, cached.file, cwd, Boolean(explicitResume));
     }
-    if (existsSync(target)) {
-      return SessionManager.open(target, void 0, cwd);
+    if (deps.existsSync(target)) {
+      return openResumeTarget(deps, target, cwd, Boolean(explicitResume));
     }
-    const sessions = await SessionManager.listAll();
+    const sessions = await deps.listAll();
     const match = sessions.find((session) => session.id === target || session.id.startsWith(target));
     if (match) {
-      return SessionManager.open(match.path, void 0, cwd);
+      return openResumeTarget(deps, match.path, cwd, Boolean(explicitResume));
     }
-    redactedLog("session not found for resume=".concat(redactSDKError(target), "; starting a new session"));
+    if (explicitResume) {
+      throw new SessionResumeMissingError(explicitResume, "not found as a cached file, path, or session id");
+    }
+    deps.log?.("session not found for resume=".concat(redactSDKError(target), "; starting a new session"));
   }
-  return SessionManager.create(cwd);
+  return deps.create(cwd);
+}
+async function resolveSessionManager(opts) {
+  return resolveSessionManagerWith(productionSessionManagerDeps(), opts, lastSessionID);
 }
 var piSessionLock = Promise.resolve();
 async function createPiSession(opts) {
@@ -1539,6 +1578,14 @@ function createBridgeSessionRequestLifecycle() {
     bindSession,
     cancel
   };
+}
+function terminalErrorEvent(err) {
+  if (err instanceof SessionResumeMissingError) {
+    return { event: "error", code: SESSION_RESUME_MISSING, message: redactSDKError(err.message) };
+  }
+  const rawErrMsg = err instanceof Error ? err.message : String(err);
+  const userFriendlyMsg = isBillingError(rawErrMsg) ? "Provider sem cr\xE9ditos suficientes. Troque o modelo com /model ou adicione cr\xE9ditos." : rawErrMsg;
+  return { event: "error", message: redactSDKError(userFriendlyMsg) };
 }
 async function handleQuery(req) {
   const reqId = req.request_id || "";
@@ -1987,10 +2034,9 @@ async function handleQuery(req) {
     }
     if (!terminalEmitted) {
       const rawErrMsg = err instanceof Error ? err.message : String(err);
-      const isBilling = isBillingError(rawErrMsg);
-      const userFriendlyMsg = isBilling ? "Provider sem cr\xE9ditos suficientes. Troque o modelo com /model ou adicione cr\xE9ditos." : rawErrMsg;
       redactedLog("query error: rid=".concat(reqId, " ").concat(rawErrMsg));
-      emitTerminalError(userFriendlyMsg);
+      terminalEmitted = true;
+      emitReq(terminalErrorEvent(err));
     }
   } finally {
     if (timeout) clearTimeout(timeout);
@@ -2062,6 +2108,44 @@ async function queueTargetedFollowUp(sessions, key, targetRequestID, cwd, prompt
     throw new Error("document follow-up was not queued; resend the document");
   }
 }
+async function deliverFollowUp(sessions, key, input) {
+  const target = sessions.get(key);
+  if (!target) {
+    if (input.targetRequestID) {
+      return { status: "error", message: "document target session is no longer active; resend the document" };
+    }
+    return { status: "no_active_session" };
+  }
+  try {
+    if (input.targetRequestID) {
+      await queueTargetedFollowUp(sessions, key, input.targetRequestID, input.cwd || "", input.prompt);
+    } else if ((input.images?.length ?? 0) > 0) {
+      const disposition = await target.session.followUp(input.prompt, input.images);
+      if (disposition !== "queued") {
+        return { status: "error", message: "follow-up was not queued; resend the message" };
+      }
+    } else {
+      const disposition = await target.session.followUp(input.prompt);
+      if (disposition !== "queued") {
+        return { status: "error", message: "follow-up was not queued; resend the message" };
+      }
+    }
+    return { status: "queued" };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return { status: "error", message: errMsg };
+  }
+}
+function followUpReplyEvent(delivery) {
+  switch (delivery.status) {
+    case "queued":
+      return { event: "result", content: "follow-up queued", follow_up_status: "queued" };
+    case "no_active_session":
+      return { event: "result", content: "no active session", follow_up_status: "no_active_session" };
+    default:
+      return { event: "error", message: redactSDKError(delivery.message) };
+  }
+}
 async function handleFollowUp(req) {
   const reqId = req.request_id || "";
   const chatID = req.options?.chat_id || req.options?.security?.chat_id || 0;
@@ -2071,21 +2155,23 @@ async function handleFollowUp(req) {
   const emitReq = (obj) => emit({ ...obj, request_id: reqId });
   const cs = chatSessions.get(cKey);
   if (!cs) {
-    emitReq(req.target_request_id ? { event: "error", message: "document target session is no longer active; resend the document" } : { event: "result", content: "no active session" });
+    emitReq(req.target_request_id ? { event: "error", message: "document target session is no longer active; resend the document" } : followUpReplyEvent({ status: "no_active_session" }));
     return;
   }
   clearTimeout(cs.idleTimer);
   redactedLog("followUp \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID));
   try {
     const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp");
-    if (req.target_request_id) {
-      await queueTargetedFollowUp(chatSessions, cKey, req.target_request_id, req.options?.cwd || "", req.prompt);
-    } else if (imageBlocks.length > 0) {
-      await cs.session.followUp(req.prompt, imageBlocks);
-    } else {
-      await cs.session.followUp(req.prompt);
+    const delivery = await deliverFollowUp(chatSessions, cKey, {
+      prompt: req.prompt,
+      images: imageBlocks,
+      targetRequestID: req.target_request_id,
+      cwd: req.options?.cwd || ""
+    });
+    if (delivery.status === "error") {
+      redactedLog("followUp error: rid=".concat(reqId, " ").concat(delivery.message));
     }
-    emitReq({ event: "result", content: "follow-up queued" });
+    emitReq(followUpReplyEvent(delivery));
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     redactedLog("followUp error: rid=".concat(reqId, " ").concat(errMsg));
@@ -2626,6 +2712,8 @@ await ensureHttpDispatcherAligned();
 main();
 export {
   DEFAULT_SENSITIVE_PATTERNS,
+  SESSION_RESUME_MISSING,
+  SessionResumeMissingError,
   StdoutEmissionBudget,
   ToolDurationTracker,
   bindBridgeSessionExtensions,
@@ -2633,8 +2721,10 @@ export {
   compactionEndPayload,
   compactionReason,
   createBridgeSessionRequestLifecycle,
+  deliverFollowUp,
   disposeBridgeSession,
   evaluateToolPolicy,
+  followUpReplyEvent,
   formatLogLine,
   gitHasSensitiveArgs,
   healthDecisionFor,
@@ -2647,6 +2737,7 @@ export {
   matchesEnvAccess,
   matchesSafeGit,
   measuredElapsed,
+  productionSessionManagerDeps,
   queueTargetedFollowUp,
   redactAuditPath,
   redactSDKError,
@@ -2654,9 +2745,11 @@ export {
   registerSessionIfOwner,
   removeSessionIfOwner,
   resolveModel,
+  resolveSessionManagerWith,
   sanitizeBridgeText,
   serializeOutEvent,
   stallTelemetryFor,
+  terminalErrorEvent,
   translateAllowedTools,
   validateBridgeRequest,
   waitForPendingMessageCount,

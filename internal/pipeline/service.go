@@ -132,6 +132,9 @@ type Service struct {
 	testSessionStats   func(ctx context.Context, opts bridge.RequestOptions) (*bridge.SessionStats, error)
 	testCompactSession func(ctx context.Context, chatID int64, threadID int, userID int64, opts bridge.RequestOptions) (*bridge.CompactSessionResult, error)
 	testRotateSession  func(ctx context.Context, chatID int64, threadID int, userID int64, opts bridge.RequestOptions) (*bridge.RotateSessionResult, error)
+	// testBridgeExecuteSync overrides bridge.ExecuteSync in tests when set
+	// (follow-up/abort/get-state synchronous commands).
+	testBridgeExecuteSync func(ctx context.Context, req bridge.Request) (*bridge.Event, error)
 	agents             *agents.Registry
 	profiles           *profiles.Resolver // Phase 1: canonical profile resolver
 	persona            *persona.CanonicalIdentityService

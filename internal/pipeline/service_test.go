@@ -515,6 +515,9 @@ func (s *spyRunLogStore) Prune(_ context.Context, _ runlog.PruneOptions) (runlog
 func (s *spyRunLogStore) Latest(_ context.Context, _ int64, _ int) (*runlog.RunRecord, error) {
 	return nil, nil
 }
+func (s *spyRunLogStore) LatestForUser(_ context.Context, _ int64, _ int, _ int64) (*runlog.RunRecord, error) {
+	return nil, nil
+}
 func (s *spyRunLogStore) RecordEvent(_ context.Context, ev runlog.RunEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

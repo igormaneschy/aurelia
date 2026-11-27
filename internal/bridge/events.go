@@ -39,6 +39,21 @@ const (
 	maxRequestStreamBytes = 512 * 1024
 )
 
+// Typed follow-up outcome (AUR-002) and structured error code (AUR-003).
+// These enums are shared protocol values with the TS bridge; arbitrary bridge
+// strings must never cross into Go state.
+const (
+	// FollowUpStatusQueued is the only follow-up outcome that confirms the
+	// message entered the active run's queue.
+	FollowUpStatusQueued = "queued"
+	// FollowUpStatusNoActiveSession means the follow-up key had no active PI
+	// session (the run already ended).
+	FollowUpStatusNoActiveSession = "no_active_session"
+	// CodeSessionResumeMissing marks an explicit resume target that could
+	// not be opened (deleted or corrupt session file).
+	CodeSessionResumeMissing = "session_resume_missing"
+)
+
 var (
 	bridgeAPIKeyRE  = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9]{20,}|pk-[A-Za-z0-9]{20,}|sk_live_[A-Za-z0-9]+|sk_test_[A-Za-z0-9]+|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[0-9A-Za-z_-]+|xai-[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,})`)
 	bridgeJWTRE     = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+`)
@@ -266,6 +281,19 @@ func normalizeEvent(ev Event) Event {
 	default:
 		ev.Severity = "unknown"
 	}
+	switch ev.FollowUpStatus {
+	case "", FollowUpStatusQueued, FollowUpStatusNoActiveSession:
+		// Keep the bounded follow-up enum or the absent value. Missing
+		// status keeps legacy behavior for non-no-active-session results.
+	default:
+		ev.FollowUpStatus = ""
+	}
+	switch ev.Code {
+	case "", CodeSessionResumeMissing:
+		// Keep the bounded error code or the absent value.
+	default:
+		ev.Code = ""
+	}
 	if ev.Source != "bridge_health" {
 		ev.Source = ""
 	}
@@ -404,6 +432,17 @@ type Event struct {
 	Severity string `json:"severity,omitempty"`
 	SilentMs int64  `json:"silent_ms,omitempty"`
 	Source   string `json:"source,omitempty"`
+
+	// FollowUpStatus is the typed outcome of a concurrent follow-up
+	// (AUR-002). Only "queued" allows the caller to confirm queueing;
+	// "no_active_session" means the run's PI session is gone. normalizeEvent
+	// enforces the allowlist {queued, no_active_session}.
+	FollowUpStatus string `json:"follow_up_status,omitempty"`
+
+	// Code is a structured error code (AUR-003). Only
+	// "session_resume_missing" is defined: an explicitly requested resume
+	// target could not be opened. normalizeEvent enforces the allowlist.
+	Code string `json:"code,omitempty"`
 
 	// tool_running / tool_slow telemetry (source=bridge_health). ElapsedMs is
 	// the measured time the correlated tool has been executing; Name is the

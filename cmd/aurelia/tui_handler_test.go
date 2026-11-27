@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -731,6 +732,28 @@ func TestTUIOutput_ErrorSkipsStreamEnd(t *testing.T) {
 	}
 }
 
+// TestShouldSurfaceProcessError pins the AUR-002 TUI guard: a typed
+// no-active-session Process error (bare or wrapped) is already surfaced by
+// the pipeline's own notice and must not produce a duplicate SendError;
+// every other error still surfaces.
+func TestShouldSurfaceProcessError(t *testing.T) {
+	if shouldSurfaceProcessError(pipeline.ErrNoActiveSession) {
+		t.Fatal("typed no-active-session error must not surface twice on TUI")
+	}
+	if shouldSurfaceProcessError(fmt.Errorf("document follow-up failed: %w", pipeline.ErrNoActiveSession)) {
+		t.Fatal("wrapped no-active-session error must not surface twice on TUI")
+	}
+	if !shouldSurfaceProcessError(errors.New("pipeline bridge is nil")) {
+		t.Fatal("generic pipeline errors must still surface on TUI")
+	}
+	// ErrSessionResumeMissing never crosses the Process return path (it is
+	// handled inside executeAsync's goroutine with its own user message), so
+	// the helper's generic fallback for it is never exercised in practice.
+	if !shouldSurfaceProcessError(pipeline.ErrSessionResumeMissing) {
+		t.Fatal("unknown typed errors must keep the generic surfacing default")
+	}
+}
+
 func TestTUIHandler_RequestIDInErrorOnInvalidMessage(t *testing.T) {
 	// This tests the IPC server's RequestID propagation in validation errors.
 	// Create a minimal server with StreamHandler to test RequestID in errors.
@@ -992,6 +1015,7 @@ func TestTUIHandler_ProjectStateCheckpointTruncated(t *testing.T) {
 		RunID:      "trunc-test-1",
 		ChatID:     ipc.ReservedTUIChatID,
 		ThreadID:   0,
+		UserID:     tuiPersonaUserID(a),
 		Status:     runlog.RunCompleted,
 		Checkpoint: longCheckpoint,
 		StartedAt:  time.Now().Add(-1 * time.Minute),
@@ -1053,6 +1077,7 @@ func TestTUIHandler_ProjectStateCheckpointRedacted(t *testing.T) {
 		RunID:      "redact-test-1",
 		ChatID:     ipc.ReservedTUIChatID,
 		ThreadID:   0,
+		UserID:     tuiPersonaUserID(a),
 		Status:     runlog.RunCompleted,
 		Checkpoint: "System checkpoint: sk-ant-abc123def456ghi789jkl --project finalized",
 		StartedAt:  time.Now().Add(-1 * time.Minute),
