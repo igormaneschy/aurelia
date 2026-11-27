@@ -190,6 +190,21 @@ const (
 	bridgeRetryFailedMessage = "Processador reiniciado mas não conseguiu completar. Tente novamente.\n\n" +
 		"Dica: se persistir, use /new para reiniciar a sessão."
 
+	// Typed follow-up outcomes (AUR-002). Only a bridge-confirmed queue may
+	// be acknowledged; every other outcome leaves the original message
+	// unconfirmed with an actionable notice.
+	followUpQueuedMessage = "📥 Adicionado à fila. Processo após concluir o atual."
+	followUpNoSessionMessage = "A sessão anterior já terminou; não enfileirei a mensagem.\n" +
+		"Reenvie como novo pedido para eu processar."
+	followUpDeliveryFailedMessage = "Não consegui enfileirar a mensagem.\n" +
+		"Reenvie como novo pedido para eu processar."
+
+	// Distinct cold-resume outcome (AUR-003): the explicitly requested
+	// session is unavailable; /new is the explicit recovery path.
+	sessionResumeMissingMessage = "❄️ A sessão anterior não está mais disponível (ficheiro de sessão em falta ou ilegível).\n" +
+		"Não processei este pedido para não perder o contexto da conversa.\n" +
+		"Use /new para começar uma nova sessão."
+
 	heartbeatInterval      = 10 * time.Second
 	heartbeatThreshold     = 15 * time.Second
 	heartbeatToolThreshold = 8 // include tool call count in heartbeat every N beats
@@ -419,35 +434,7 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 		}()
 
 	case concurrentEnqueue:
-		ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
-		defer cancel()
-		followUpReq := bridge.Request{
-			Command:         "follow-up",
-			Prompt:          text,
-			TargetRequestID: documentTarget,
-			Options: bridge.RequestOptions{
-				ChatID:   chatID,
-				ThreadID: threadID,
-				UserID:   userID,
-				Images:   images,
-				Cwd:      documentCWD,
-			},
-		}
-		shrinkImagesToFit(&followUpReq)
-		response, err := s.bridge.ExecuteSync(ctx, followUpReq)
-		if documentCWD != "" && err == nil && (response == nil || response.Type != "result" || response.Content != "follow-up queued") {
-			err = errors.New("bridge did not acknowledge document delivery")
-		}
-		if err != nil {
-			log.Printf("pipeline: follow-up failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
-			if documentCWD != "" {
-				return fmt.Errorf("document follow-up failed: %w", err)
-			}
-		}
-		if _, err := s.output.SendText(chatID, threadID, "📥 Adicionado à fila. Processo após concluir o atual."); err != nil {
-			log.Printf("pipeline: SendText(follow-up) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
-		}
-		s.output.ConfirmMessage(chatID, messageID)
+		return s.concurrentEnqueueFollowUp(chatID, threadID, messageID, text, images, userID, documentCWD, documentTarget)
 
 	case concurrentStatus:
 		ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
@@ -479,6 +466,119 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 	}
 
 	return nil
+}
+
+// followUpQueuedProse is the bridge's queue acknowledgement content. The
+// typed follow_up_status is the primary signal; this prose is the compatible
+// content the spec requires before confirming.
+const followUpQueuedProse = "follow-up queued"
+
+// followUpQueueAcknowledged reports whether a bridge response positively
+// confirms that a follow-up entered the active run's queue. The typed
+// follow_up_status must be "queued" (or absent, for a legacy bridge that
+// still emits the acknowledgement prose) AND the content must match —
+// prose alone is never a confirmation.
+func followUpQueueAcknowledged(ev *bridge.Event) bool {
+	if ev == nil || ev.Type != "result" {
+		return false
+	}
+	switch ev.FollowUpStatus {
+	case "", bridge.FollowUpStatusQueued:
+	default:
+		return false
+	}
+	return ev.Content == followUpQueuedProse
+}
+
+// followUpNoSession reports whether the bridge says the follow-up key has
+// no active PI session. Covers the typed no_active_session status and the
+// legacy "no active session" prose emitted by bridges without the field.
+func followUpNoSession(ev *bridge.Event) bool {
+	if ev == nil || ev.Type != "result" {
+		return false
+	}
+	if ev.FollowUpStatus == bridge.FollowUpStatusNoActiveSession {
+		return true
+	}
+	return ev.FollowUpStatus == "" && ev.Content == "no active session"
+}
+
+// concurrentEnqueueFollowUp delivers a concurrent follow-up (text and/or
+// document) to the active run's PI session. The queue is confirmed to the
+// user only when the bridge reports the typed queued outcome with
+// compatible content (AUR-002). Every other outcome leaves the original
+// message unconfirmed: no_active_session returns ErrNoActiveSession with an
+// actionable notice, and failures produce an actionable notice without
+// claiming the queue. Document-targeted follow-ups keep their hard error.
+func (s *Service) concurrentEnqueueFollowUp(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, documentCWD, documentTarget string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
+	defer cancel()
+	followUpReq := bridge.Request{
+		Command:         "follow-up",
+		Prompt:          text,
+		TargetRequestID: documentTarget,
+		Options: bridge.RequestOptions{
+			ChatID:   chatID,
+			ThreadID: threadID,
+			UserID:   userID,
+			Images:   images,
+			Cwd:      documentCWD,
+		},
+	}
+	shrinkImagesToFit(&followUpReq)
+	response, err := s.executeSync(ctx, followUpReq)
+
+	switch {
+	case err != nil:
+		// Transport/process failure: nothing was queued.
+		log.Printf("pipeline: follow-up failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		if documentCWD != "" {
+			return fmt.Errorf("document follow-up failed: %w", err)
+		}
+		s.sendFollowUpNotice(chatID, threadID, followUpDeliveryFailedMessage)
+		return nil
+
+	case followUpNoSession(response):
+		// The run's PI session is gone: never send the queue text, never
+		// confirm the message as queued.
+		log.Printf("pipeline: follow-up for chat=%d had no active session", chatID)
+		if documentCWD != "" {
+			return fmt.Errorf("document follow-up failed: %w", ErrNoActiveSession)
+		}
+		s.sendFollowUpNotice(chatID, threadID, followUpNoSessionMessage)
+		return ErrNoActiveSession
+
+	case followUpQueueAcknowledged(response):
+		if _, err := s.output.SendText(chatID, threadID, followUpQueuedMessage); err != nil {
+			log.Printf("pipeline: SendText(follow-up) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		}
+		s.output.ConfirmMessage(chatID, messageID)
+		return nil
+
+	default:
+		// Error events (targeted mismatch, queue rejection), unconfirmed
+		// result payloads, or a missing response: no queue confirmation.
+		if response == nil {
+			log.Printf("pipeline: follow-up for chat=%d: no bridge response", chatID)
+		} else if response.Type == "error" {
+			log.Printf("pipeline: follow-up rejected for chat=%d: %s", chatID, sanitizeForPersistence(response.ContentText(), maxRunlogErrorRunes))
+		} else {
+			log.Printf("pipeline: follow-up for chat=%d not acknowledged (type=%s status=%q)", chatID, response.Type, response.FollowUpStatus)
+		}
+		if documentCWD != "" {
+			return errors.New("document follow-up failed: bridge did not acknowledge document delivery")
+		}
+		s.sendFollowUpNotice(chatID, threadID, followUpDeliveryFailedMessage)
+		return nil
+	}
+}
+
+// sendFollowUpNotice posts an actionable follow-up failure notice. It never
+// confirms the message as queued.
+func (s *Service) sendFollowUpNotice(chatID int64, threadID int, message string) {
+	if _, err := s.output.SendText(chatID, threadID, message); err != nil {
+		log.Printf("pipeline: SendText(follow-up notice) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+	}
 }
 
 // processRunWithCancel starts a run with a pre-created cancel func and token-based
@@ -1217,6 +1317,12 @@ func (s *Service) handleSystemEvent(chatID int64, threadID int, ev bridge.Event,
 func eventContent(ev bridge.Event) string {
 	return ev.ContentText()
 }
+
+// ErrNoActiveSession is returned when a concurrent follow-up arrives after
+// the active run's PI session is gone (follow_up_status == no_active_session).
+// The original message stays in the chat unconfirmed; the user is told to
+// resend it as a new request.
+var ErrNoActiveSession = errors.New("no active session for follow-up")
 
 func (s *Service) handleResultEvent(chatID int64, threadID int, messageID int, ev bridge.Event, assistantText *strings.Builder, userText string, userID int64, isPrivateChat bool, vision *visionAttempt, owners ...runOwnership) Outcome {
 	ownership := firstRunOwnership(owners)

@@ -173,6 +173,25 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 				s.completeRunLog(chatID, threadID, userID, runlog.RunCanceled, "", reason, ownership)
 			}
 			return
+		} else if errors.Is(err, ErrSessionResumeMissing) {
+			// Explicit resume target unavailable (deleted/corrupt session
+			// file). Distinct cold-resume outcome: the stored pointer was
+			// preserved, nothing was adopted, and /new is the explicit
+			// recovery path (AUR-003).
+			log.Printf("pipeline: session resume missing chat=%d thread=%d user=%d: %s",
+				chatID, threadID, userID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+			if runLogStarted {
+				s.recordPipelineEvent(chatID, threadID, userID, observability.NewErrorEvent("",
+					observability.PhaseBridgeExecuteError, "session_resume_missing"), ownership)
+				runID := s.getRunID(chatID, threadID, userID, ownership)
+				s.recordPipelineEvent(chatID, threadID, userID, observability.NewErrorEvent(runID, observability.PhaseRunFailed, "session_resume_missing"), ownership)
+				s.completeRunLog(chatID, threadID, userID, runlog.RunFailed, "", "session_resume_missing", ownership)
+			}
+			if _, sendErr := s.output.SendText(chatID, threadID, sessionResumeMissingMessage); sendErr != nil {
+				log.Printf("pipeline: SendText(resume missing) failed for chat=%d: %s", chatID, sanitizeForPersistence(sendErr.Error(), maxRunlogErrorRunes))
+			}
+			s.output.ConfirmMessage(chatID, messageID)
+			return
 		} else {
 			log.Printf("Bridge execute error: %s", sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 			if runLogStarted {

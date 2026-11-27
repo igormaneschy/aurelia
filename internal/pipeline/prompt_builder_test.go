@@ -167,8 +167,17 @@ func TestEffectiveCwdForContext_InvalidDefaultCWDIgnored(t *testing.T) {
 }
 
 // fakeRunLog implements runlog.Store for testing checkpoint injection.
+// latestByUser, when set, backs LatestForUser; latest backs the chat-wide
+// Latest query.
 type fakeRunLog struct {
-	latest *runlog.RunRecord
+	latest        *runlog.RunRecord
+	latestByUser  map[int64]*runlog.RunRecord
+	latestForCall struct {
+		chatID  int64
+		thread  int
+		userID  int64
+		called  bool
+	}
 }
 
 func (f *fakeRunLog) Start(ctx context.Context, record runlog.RunRecord) error  { return nil }
@@ -185,6 +194,23 @@ func (f *fakeRunLog) Latest(ctx context.Context, chatID int64, threadID int) (*r
 		return nil, nil
 	}
 	return f.latest, nil
+}
+func (f *fakeRunLog) LatestForUser(ctx context.Context, chatID int64, threadID int, userID int64) (*runlog.RunRecord, error) {
+	f.latestForCall.chatID = chatID
+	f.latestForCall.thread = threadID
+	f.latestForCall.userID = userID
+	f.latestForCall.called = true
+	if userID == 0 {
+		// Legacy rows cannot be attributed to any user.
+		return nil, nil
+	}
+	if rec, ok := f.latestByUser[userID]; ok && rec.ChatID == chatID && rec.ThreadID == threadID {
+		return rec, nil
+	}
+	if f.latest != nil && f.latest.ChatID == chatID && f.latest.ThreadID == threadID && f.latest.UserID == userID {
+		return f.latest, nil
+	}
+	return nil, nil
 }
 func (f *fakeRunLog) RecordEvent(_ context.Context, _ runlog.RunEvent) error { return nil }
 func (f *fakeRunLog) ListEvents(_ context.Context, _ string) ([]runlog.RunEvent, error) {
@@ -207,6 +233,46 @@ func (f *fakeRunLog) MarkStaleRunsInterrupted(_ context.Context, _ time.Time) (i
 }
 func (f *fakeRunLog) Close() error { return nil }
 
+// TestBuildLastRunStateSectionUserScoped pins AUR-001: in a chat/thread
+// shared by two users, the recovery checkpoint injected into the prompt is
+// the requesting user's, never another user's, and an unattributed turn
+// (userID 0) gets no checkpoint at all.
+func TestBuildLastRunStateSectionUserScoped(t *testing.T) {
+	rl := &fakeRunLog{latestByUser: map[int64]*runlog.RunRecord{
+		10: {ChatID: 42, ThreadID: 0, UserID: 10, Status: runlog.RunFailed, Checkpoint: "checkpoint-user-A"},
+		20: {ChatID: 42, ThreadID: 0, UserID: 20, Status: runlog.RunFailed, Checkpoint: "checkpoint-user-B"},
+	}}
+	bc := &Service{runLog: rl, sessions: session.NewStore()}
+
+	gotA := bc.buildLastRunStateSection(42, 0, "continue", 10)
+	if !strings.Contains(gotA, "checkpoint-user-A") {
+		t.Fatalf("user A prompt = %q, want A's own checkpoint", gotA)
+	}
+	if strings.Contains(gotA, "checkpoint-user-B") {
+		t.Fatalf("user A prompt = %q, must never contain user B's checkpoint", gotA)
+	}
+	// The user-scoped query is what feeds the prompt, with A's userID.
+	if !rl.latestForCall.called || rl.latestForCall.userID != 10 {
+		t.Fatalf("prompt recovery must query by user, got call=%v userID=%d", rl.latestForCall.called, rl.latestForCall.userID)
+	}
+
+	gotB := bc.buildLastRunStateSection(42, 0, "continue", 20)
+	if !strings.Contains(gotB, "checkpoint-user-B") {
+		t.Fatalf("user B prompt = %q, want B's own checkpoint", gotB)
+	}
+	if strings.Contains(gotB, "checkpoint-user-A") {
+		t.Fatalf("user B prompt = %q, must never contain user A's checkpoint", gotB)
+	}
+	if rl.latestForCall.userID != 20 {
+		t.Fatalf("user B view must query with B's userID, got %d", rl.latestForCall.userID)
+	}
+
+	// Unattributed turns (userID 0, e.g. legacy rows) never inject a checkpoint.
+	if got := bc.buildLastRunStateSection(42, 0, "continue", 0); got != "" {
+		t.Fatalf("userID 0 prompt = %q, want no checkpoint injection", got)
+	}
+}
+
 func TestBuildLastRunStateSection_ReturnsEmptyWhenNoRunLog(t *testing.T) {
 	bc := &Service{}
 	got := bc.buildLastRunStateSection(1, 0, "hello", 0)
@@ -221,6 +287,7 @@ func TestBuildLastRunStateSection_CompletedRunSkipsWithoutContinuation(t *testin
 			latest: &runlog.RunRecord{
 				ChatID:     1,
 				ThreadID:   0,
+				UserID:     100,
 				Status:     runlog.RunCompleted,
 				Checkpoint: "Status: completed\nFerramentas: Read\nResposta/último resumo: done",
 			},
@@ -228,9 +295,9 @@ func TestBuildLastRunStateSection_CompletedRunSkipsWithoutContinuation(t *testin
 		sessions: session.NewStore(),
 	}
 	// Active session + completed run + casual text = skip
-	bc.sessions.Set(1, 0, "/tmp/test-session.jsonl")
+	bc.sessions.SetSession(1, 0, 100, "/tmp/test-session.jsonl")
 
-	got := bc.buildLastRunStateSection(1, 0, "good morning", 0)
+	got := bc.buildLastRunStateSection(1, 0, "good morning", 100)
 	if got != "" {
 		t.Fatalf("expected empty for completed run without continuation, got %q", got)
 	}
@@ -242,15 +309,16 @@ func TestBuildLastRunStateSection_FailedRunInjectsCheckpoint(t *testing.T) {
 			latest: &runlog.RunRecord{
 				ChatID:     1,
 				ThreadID:   0,
+				UserID:     100,
 				Status:     runlog.RunFailed,
 				Checkpoint: "Status: failed\nFerramentas: Read, Grep\nErro: timeout",
 			},
 		},
 		sessions: session.NewStore(),
 	}
-	bc.sessions.Set(1, 0, "/tmp/test-session.jsonl")
+	bc.sessions.SetSession(1, 0, 100, "/tmp/test-session.jsonl")
 
-	got := bc.buildLastRunStateSection(1, 0, "good morning", 0)
+	got := bc.buildLastRunStateSection(1, 0, "good morning", 100)
 	if got == "" {
 		t.Fatal("expected checkpoint for failed run")
 	}
@@ -268,15 +336,16 @@ func TestBuildLastRunStateSection_ContinuationTriggersInjection(t *testing.T) {
 			latest: &runlog.RunRecord{
 				ChatID:     1,
 				ThreadID:   0,
+				UserID:     100,
 				Status:     runlog.RunCompleted,
 				Checkpoint: "Status: completed\nFerramentas: Read\nResposta/último resumo: done",
 			},
 		},
 		sessions: session.NewStore(),
 	}
-	bc.sessions.Set(1, 0, "/tmp/test-session.jsonl")
+	bc.sessions.SetSession(1, 0, 100, "/tmp/test-session.jsonl")
 
-	got := bc.buildLastRunStateSection(1, 0, "continua a análise", 0)
+	got := bc.buildLastRunStateSection(1, 0, "continua a análise", 100)
 	if got == "" {
 		t.Fatal("expected checkpoint for continuation trigger")
 	}
@@ -291,15 +360,16 @@ func TestBuildLastRunStateSection_RedactsSecrets(t *testing.T) {
 			latest: &runlog.RunRecord{
 				ChatID:     1,
 				ThreadID:   0,
+				UserID:     100,
 				Status:     runlog.RunFailed,
 				Checkpoint: "Status: failed\nAPI Key: sk-test1234567890abcdef",
 			},
 		},
 		sessions: session.NewStore(),
 	}
-	bc.sessions.Set(1, 0, "/tmp/test-session.jsonl")
+	bc.sessions.SetSession(1, 0, 100, "/tmp/test-session.jsonl")
 
-	got := bc.buildLastRunStateSection(1, 0, "retoma", 0)
+	got := bc.buildLastRunStateSection(1, 0, "retoma", 100)
 	if !strings.Contains(got, "API_KEY_REDACTED") && !strings.Contains(got, "REDACTED") {
 		t.Fatalf("expected secrets to be redacted in checkpoint, got %q", got)
 	}

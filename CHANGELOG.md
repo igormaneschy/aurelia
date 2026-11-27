@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.6] - 2026-11-27
+
+### Changed
+- **Integridade de continuidade de sessão (AUR-001/002/003).** Estado de
+  recuperação do último run passa a ser por utilizador
+  (`runlog.LatestForUser`): num chat/tópico partilhado, o checkpoint de um
+  utilizador nunca entra no prompt, `/status` ou painel Desktop de outro, e
+  linhas antigas sem `user_id` nunca são atribuídas a ninguém. Follow-up
+  concorrente (texto e/ou documento) só é confirmado como enfileirado quando
+  o bridge devolve o novo `follow_up_status=queued` com conteúdo compatível;
+  `no_active_session` devolve `ErrNoActiveSession` com aviso acionável e sem
+  falsa confirmação. Resume explícito em falta/corrompido falha com o erro
+  estruturado `session_resume_missing`: nenhuma sessão nova é criada ou
+  adoptada, o ponteiro anterior é preservado e a resposta distinta oferece
+  `/new`. Campos tipados `follow_up_status` e `code` no NDJSON com allowlist
+  em ambos os lados; bridge bundle reconstruído e sincronizado.
+
 ## [0.55.5] - 2026-11-27
 
 ### Changed

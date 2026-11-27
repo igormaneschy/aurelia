@@ -7,6 +7,75 @@ import (
 	"testing"
 )
 
+// TestNormalizeEventFollowUpStatus pins the typed follow-up allowlist
+// (AUR-002): only queued/no_active_session cross the boundary; missing stays
+// empty so legacy bridges keep their prose-only behavior.
+func TestNormalizeEventFollowUpStatus(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "queued", raw: FollowUpStatusQueued, want: "queued"},
+		{name: "no_active_session", raw: "no_active_session", want: "no_active_session"},
+		{name: "missing", raw: "", want: ""},
+		{name: "hostile enum", raw: "queue\x00d", want: ""},
+		{name: "unknown value", raw: "definitely_queued", want: ""},
+		{name: "oversized value", raw: strings.Repeat("q", 4096), want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeEvent(Event{Type: "result", FollowUpStatus: tc.raw})
+			if got.FollowUpStatus != tc.want {
+				t.Fatalf("FollowUpStatus = %q, want %q", got.FollowUpStatus, tc.want)
+			}
+		})
+	}
+
+	// The NDJSON wire contract carries the field end-to-end.
+	var ev Event
+	line := `{"event":"result","content":"no active session","follow_up_status":"no_active_session"}`
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if ev.FollowUpStatus != "no_active_session" {
+		t.Fatalf("wire FollowUpStatus = %q, want no_active_session", ev.FollowUpStatus)
+	}
+}
+
+// TestNormalizeEventCode pins the structured error-code allowlist (AUR-003):
+// only session_resume_missing is honored; anything else becomes empty.
+func TestNormalizeEventCode(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "session_resume_missing", raw: "session_resume_missing", want: "session_resume_missing"},
+		{name: "missing", raw: "", want: ""},
+		{name: "unknown code", raw: "provider_error", want: ""},
+		{name: "case variant", raw: "SESSION_RESUME_MISSING", want: ""},
+		{name: "oversized value", raw: strings.Repeat("c", 4096), want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeEvent(Event{Type: "error", Code: tc.raw})
+			if got.Code != tc.want {
+				t.Fatalf("Code = %q, want %q", got.Code, tc.want)
+			}
+		})
+	}
+
+	var ev Event
+	line := `{"event":"error","code":"session_resume_missing","message":"session resume target is unavailable"}`
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if ev.Code != "session_resume_missing" {
+		t.Fatalf("wire Code = %q, want session_resume_missing", ev.Code)
+	}
+}
+
 func TestEventContent(t *testing.T) {
 	tests := []struct {
 		name string

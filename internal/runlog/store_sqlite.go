@@ -506,6 +506,9 @@ func (s *SQLiteStore) CompleteWithAggregates(ctx context.Context, runID string, 
 
 // Latest returns the most recent run for a chat/thread, ordered by started_at.
 // This uses the original SELECT list for backward compatibility with old rows.
+// Chat-wide by contract: it may return another user's or a legacy user_id=0
+// row, so user-facing state must use LatestForUser and this query stays
+// reserved for explicit owner/chat-wide diagnostics.
 func (s *SQLiteStore) Latest(ctx context.Context, chatID int64, threadID int) (*RunRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT run_id, chat_id, thread_id, request_id, session_id, cwd, prompt,
@@ -522,6 +525,43 @@ func (s *SQLiteStore) Latest(ctx context.Context, chatID int64, threadID int) (*
 	}
 	if err != nil {
 		return nil, fmt.Errorf("runlog latest chat=%d thread=%d: %w", chatID, threadID, err)
+	}
+	return rec, nil
+}
+
+// LatestForUser returns the most recent run made by the given user in a
+// chat/thread, or nil when the user has no attributed run. Legacy rows store
+// user_id=0, so a zero userID never matches: an unattributed row cannot
+// safely become a user's state.
+func (s *SQLiteStore) LatestForUser(ctx context.Context, chatID int64, threadID int, userID int64) (*RunRecord, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	row := s.db.QueryRowContext(ctx, `
+		SELECT run_id, chat_id, thread_id, request_id, session_id, cwd, prompt,
+		       status, checkpoint, tool_summary, error,
+		       started_at, updated_at, completed_at,
+		       COALESCE(user_id, 0), COALESCE(entrypoint, ''), COALESCE(agent_name, ''),
+		       COALESCE(provider, ''), COALESCE(model, ''), COALESCE(capability_profile, ''),
+		       COALESCE(duration_ms, 0), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0),
+		       COALESCE(cost_usd, 0), COALESCE(tool_count, 0),
+		       COALESCE(error_class, ''), COALESCE(timeout_origin, ''),
+		       COALESCE(used_fallback, 0), COALESCE(session_file, ''),
+		       COALESCE(parent_run_id, ''),
+		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
+		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0)
+		FROM run_journal
+		WHERE chat_id = ? AND thread_id = ? AND user_id = ?
+		ORDER BY started_at DESC, rowid DESC
+		LIMIT 1`, chatID, threadID, userID)
+
+	rec, err := scanRecordFull(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("runlog latest user chat=%d thread=%d user=%d: %w", chatID, threadID, userID, err)
 	}
 	return rec, nil
 }

@@ -617,6 +617,7 @@ func TestStatusRunLogSummary_CheckpointIncluded(t *testing.T) {
 			RunID:      "run-test-abc-123",
 			ChatID:     42,
 			ThreadID:   0,
+			UserID:     777,
 			Status:     runlog.RunFailed,
 			Checkpoint: "Status: failed\nFerramentas: Read, Grep\nErro: network timeout",
 			Error:      "network timeout",
@@ -624,7 +625,7 @@ func TestStatusRunLogSummary_CheckpointIncluded(t *testing.T) {
 		},
 	}
 
-	lines := statusRunLogSummary(rl, 42, 0)
+	lines := statusRunLogSummary(rl, 42, 0, 777)
 	if lines == nil {
 		t.Fatal("expected non-nil lines")
 	}
@@ -657,13 +658,14 @@ func TestStatusRunLogSummary_CompletedNoContinuationHint(t *testing.T) {
 			RunID:      "run-complete-001",
 			ChatID:     42,
 			ThreadID:   0,
+			UserID:     777,
 			Status:     runlog.RunCompleted,
 			Checkpoint: "Status: completed",
 			StartedAt:  time.Now().Add(-1 * time.Hour),
 		},
 	}
 
-	lines := statusRunLogSummary(rl, 42, 0)
+	lines := statusRunLogSummary(rl, 42, 0, 777)
 	if lines == nil {
 		t.Fatal("expected non-nil lines")
 	}
@@ -688,13 +690,14 @@ func TestStatusRunLogSummary_RedactsSecrets(t *testing.T) {
 		latest: &runlog.RunRecord{
 			ChatID:     42,
 			ThreadID:   0,
+			UserID:     777,
 			Status:     runlog.RunFailed,
 			Checkpoint: "Status: failed\nAPI Key: sk-test1234567890abcdef",
 			StartedAt:  time.Now().Add(-5 * time.Minute),
 		},
 	}
 
-	lines := statusRunLogSummary(rl, 42, 0)
+	lines := statusRunLogSummary(rl, 42, 0, 777)
 	joined := strings.Join(lines, "\n")
 
 	if strings.Contains(joined, "sk-test") {
@@ -994,6 +997,12 @@ func (f *fakeRunLog) Prune(_ context.Context, _ runlog.PruneOptions) (runlog.Pru
 }
 func (f *fakeRunLog) Latest(ctx context.Context, chatID int64, threadID int) (*runlog.RunRecord, error) {
 	if f.latest == nil || f.latest.ChatID != chatID || f.latest.ThreadID != threadID {
+		return nil, nil
+	}
+	return f.latest, nil
+}
+func (f *fakeRunLog) LatestForUser(ctx context.Context, chatID int64, threadID int, userID int64) (*runlog.RunRecord, error) {
+	if userID == 0 || f.latest == nil || f.latest.ChatID != chatID || f.latest.ThreadID != threadID || f.latest.UserID != userID {
 		return nil, nil
 	}
 	return f.latest, nil

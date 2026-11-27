@@ -219,6 +219,9 @@ func (f *fakeRunLogStore) Prune(_ context.Context, _ runlog.PruneOptions) (runlo
 func (f *fakeRunLogStore) Latest(_ context.Context, _ int64, _ int) (*runlog.RunRecord, error) {
 	return nil, nil
 }
+func (f *fakeRunLogStore) LatestForUser(_ context.Context, _ int64, _ int, _ int64) (*runlog.RunRecord, error) {
+	return nil, nil
+}
 func (f *fakeRunLogStore) RecordEvent(_ context.Context, _ runlog.RunEvent) error { return nil }
 func (f *fakeRunLogStore) ListEvents(_ context.Context, _ string) ([]runlog.RunEvent, error) {
 	return nil, nil

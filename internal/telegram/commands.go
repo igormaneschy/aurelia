@@ -800,12 +800,13 @@ func formatTokenCount(n int64) string {
 
 // statusRunLogSummary returns formatted lines describing the latest run state,
 // including run_id, status, provider/model, duration, cost, and a checkpoint
-// excerpt. The output is concise and redacted.
-func statusRunLogSummary(rl runlog.Store, chatID int64, threadID int) []string {
+// excerpt. The output is concise and redacted. The latest run is user-scoped:
+// in a shared chat/thread only the requesting user's own runs are shown.
+func statusRunLogSummary(rl runlog.Store, chatID int64, threadID int, userID int64) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	record, err := rl.Latest(ctx, chatID, threadID)
+	record, err := rl.LatestForUser(ctx, chatID, threadID, userID)
 	if err != nil || record == nil {
 		return nil
 	}
@@ -1720,6 +1721,9 @@ func (bc *BotController) saveDefaultModel(provider, model string) error {
 // ---------------------------------------------------------------------------
 
 // cmdDebugLast returns a formatted summary of the latest run for a chat/thread.
+// Owner-only diagnostic: it deliberately reads the chat-wide Latest row (any
+// user, including legacy user_id=0 rows) so the owner can inspect state that
+// user-scoped views intentionally hide.
 func (bc *BotController) cmdDebugLast(chatID int64, threadID int) (string, error) {
 	if bc.runLog == nil {
 		return "Observabilidade desativada (sem runlog).", nil

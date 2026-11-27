@@ -80,6 +80,83 @@ func TestSQLiteStore_StartAndLatest(t *testing.T) {
 	}
 }
 
+// TestSQLiteStore_LatestForUser pins the user-scoped last-run contract: in a
+// chat/thread shared by two users, only the requesting user's newest run is
+// returned, and legacy rows (user_id=0) are never attributed to anyone.
+func TestSQLiteStore_LatestForUser(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	base := time.Now().UTC().Add(-time.Hour)
+	seed := func(prompt string, userID int64, offset time.Duration) string {
+		runID := idgen.New()
+		rec := RunRecord{
+			RunID:     runID,
+			ChatID:    100,
+			ThreadID:  7,
+			UserID:    userID,
+			Prompt:    prompt,
+			StartedAt: base.Add(offset),
+		}
+		if err := s.Start(ctx, rec); err != nil {
+			t.Fatalf("Start %s: %v", prompt, err)
+		}
+		return runID
+	}
+
+	seed("a-old", 10, time.Minute)
+	aNew := seed("a-new", 10, 2*time.Minute)
+	seed("b-newest", 20, 3*time.Minute)
+	seed("legacy-newest", 0, 4*time.Minute)
+
+	got, err := s.LatestForUser(ctx, 100, 7, 10)
+	if err != nil {
+		t.Fatalf("LatestForUser: %v", err)
+	}
+	if got == nil || got.Prompt != "a-new" {
+		t.Fatalf("LatestForUser(10) = %+v, want user A's newest run %q", got, aNew)
+	}
+	if got.UserID != 10 {
+		t.Fatalf("LatestForUser(10).UserID = %d, want 10", got.UserID)
+	}
+
+	gotB, err := s.LatestForUser(ctx, 100, 7, 20)
+	if err != nil {
+		t.Fatalf("LatestForUser(B): %v", err)
+	}
+	if gotB == nil || gotB.Prompt != "b-newest" || gotB.UserID != 20 {
+		t.Fatalf("LatestForUser(20) = %+v, want user B's own run", gotB)
+	}
+
+	// A user with no runs in this chat gets nothing — not another user's state.
+	gotNone, err := s.LatestForUser(ctx, 100, 7, 999)
+	if err != nil {
+		t.Fatalf("LatestForUser(unknown): %v", err)
+	}
+	if gotNone != nil {
+		t.Fatalf("LatestForUser(999) = %+v, want nil", gotNone)
+	}
+
+	// Legacy rows (user_id=0) are never attributed, even to a zero userID
+	// lookup: an unattributed row cannot safely become anyone's state.
+	gotLegacy, err := s.LatestForUser(ctx, 100, 7, 0)
+	if err != nil {
+		t.Fatalf("LatestForUser(legacy): %v", err)
+	}
+	if gotLegacy != nil {
+		t.Fatalf("LatestForUser(0) = %+v, want nil (legacy rows are not user-scoped)", gotLegacy)
+	}
+
+	// A different thread never leaks into this thread's view.
+	gotOther, err := s.LatestForUser(ctx, 100, 8, 10)
+	if err != nil {
+		t.Fatalf("LatestForUser(other thread): %v", err)
+	}
+	if gotOther != nil {
+		t.Fatalf("LatestForUser(thread 8) = %+v, want nil", gotOther)
+	}
+}
+
 func TestSQLiteStore_ClearLatestCheckpoint(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
