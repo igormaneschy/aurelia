@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.4] - 2026-11-27
+
+### Changed
+- **Runbook do NAS atualizado para o estado de 2026-11-27.** A matriz de
+  versões e a seção 9 passam a refletir Aurelia v0.55.3, PI SDK 1.6.1,
+  pi-web-access 0.48.0, ai-memory 3.6.3, ai-jail 3.7.1 e bubblewrap 0.8.0. A
+  nova seção 20 registra os upgrades, backups, migrações V102–V115 do
+  ai-memory e a validação live do Telegram.
+
 ## [0.55.3] - 2026-11-27
 
 ### Changed
