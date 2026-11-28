@@ -1,20 +1,16 @@
-# Aurelia — build & operations targets.
-# See docs/OPERATIONS.md for the full guide.
+# Aurelia — build & NAS deploy targets.
+# The only daemon runtime is the NAS systemd user unit; see docs/NAS_OPERATIONS.md.
+# No local daemon is installed or managed from this Makefile.
 
 BINARY        := $(HOME)/.aurelia/bin/aurelia
 TMP_BINARY    := $(BINARY).new
 PKG           := ./cmd/aurelia
-SERVICE_LABEL := com.aurelia.agent
-SERVICE       := gui/$(shell id -u)/$(SERVICE_LABEL)
-LOG_DIR       := $(HOME)/.aurelia/logs
-STDERR_LOG    := $(LOG_DIR)/aurelia.stderr.log
-STDOUT_LOG    := $(LOG_DIR)/aurelia.stdout.log
 
 TUI_BINARY    := $(HOME)/.aurelia/bin/aurelia-tui
 TUI_PKG       := ./cmd/aurelia-tui
 TUI_TMP       := $(TUI_BINARY).new
 
-.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui desktop-dev desktop-build desktop-build-debug desktop-check desktop-clean install-desktop install-path install-service install-service-macos install-service-linux deploy restart sign stop status logs stdout uninstall-service
+.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui desktop-dev desktop-build desktop-build-debug desktop-check desktop-clean install-desktop install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
 
 help:
 	@echo "Common targets:"
@@ -36,17 +32,9 @@ help:
 	@echo "  make desktop-check    Type-check the desktop client (svelte-check)"
 	@echo "  make desktop-clean    Remove the desktop build artifacts (~9GB)"
 	@echo ""
-	@echo "Service targets:"
-	@echo "  make install-service     Auto-detect OS and install service"
-	@echo "  make install-service-macos  Install/refresh launchd plist (macOS)"
-	@echo "  make install-service-linux   Install/refresh systemd service (Linux)"
-	@echo "  make deploy              Build atomically + kick the service"
-	@echo "  make restart             Restart the service without rebuilding"
-	@echo "  make stop                Stop the service (bootout)"
-	@echo "  make status              Show service state"
-	@echo "  make logs                Tail stderr log"
-	@echo "  make stdout              Tail stdout log"
-	@echo "  make uninstall-service   Remove plist and unload"
+	@echo "Deploy target (NAS only):"
+	@echo "  make deploy              Build Linux binary, deploy to NAS over SSH, restart aurelia.service"
+	@echo "  make install-macos-nas-tunnel   Keep the Mac desktop client connected to the NAS"
 
 # --- Build ---
 
@@ -184,50 +172,20 @@ sync-pi-sdk:
 check-pi-sdk:
 	./scripts/sync-pi-sdk.sh --check
 
-# --- Service (launchd) ---
+# --- Deploy (NAS only) ---
+# The daemon runs only on the NAS as the systemd user unit aurelia.service.
+# `make deploy` cross-compiles the Linux daemon, uploads it over SSH with an
+# atomic .new -> mv swap and restarts the user unit. Host/user come from the
+# desktop tunnel config; override with `NASH=... NAS_USER=... make deploy`.
+LINUX_BINARY := $(HOME)/.aurelia/bin/aurelia-linux-amd64
+-include $(HOME)/.aurelia/nas-tunnel.env
+NASH ?= $(or $(AURELIA_NAS_HOST),aurelia-nas)
+NAS_USER ?= $(or $(AURELIA_NAS_USER),aurelia)
 
-install-service:
-ifeq ($(shell uname -s),Darwin)
-	./scripts/install-service.sh
-else
-	./scripts/install-systemd.sh
-endif
-
-install-service-macos:
-	./scripts/install-service.sh
-
-install-service-linux:
-	./scripts/install-systemd.sh
-
-# Atomic deploy: build + swap + kickstart. Use this for every change.
-# Guards the kickstart with scripts/deploy-guard.sh: if runs are active it
-# waits DRAIN_WAIT seconds, then aborts unless FORCE=1 is set. Interrupted
-# runs are marked `interrupted` in the runlog on the next daemon start.
-DRAIN_WAIT ?= 5
-
-deploy: install install-tui
-	@./scripts/deploy-guard.sh "$(BINARY)" "$(DRAIN_WAIT)" || exit 1
-	@if launchctl print $(SERVICE) >/dev/null 2>&1; then \
-		launchctl kickstart -k $(SERVICE); \
-		echo "deployed: $(BINARY) and $(TUI_BINARY) (service kicked)"; \
-	else \
-		echo "warning: service not loaded — run 'make install-service' first"; \
-		echo "binaries updated at: $(BINARY) and $(TUI_BINARY)"; \
-	fi
-
-# Manual restart without rebuilding. NOTE: unlike `make deploy`, this does
-# NOT run scripts/deploy-guard.sh — it is the manual equivalent of
-# `FORCE=1 make deploy` and will cut any in-flight run (marked `interrupted`
-# in the runlog on next start). Use `make deploy` for guarded restarts.
-restart:
-	@echo "note: make restart skips the deploy guard (equivalent to FORCE=1) — in-flight runs will be interrupted" >&2
-	@if launchctl print $(SERVICE) >/dev/null 2>&1; then \
-		launchctl kickstart -k $(SERVICE); \
-		echo "service restarted"; \
-	else \
-		echo "service not loaded — run 'make install-service' first" >&2; \
-		exit 1; \
-	fi
+deploy:
+	@chmod +x scripts/deploy-nas.sh
+	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o $(LINUX_BINARY) $(PKG)
+	@./scripts/deploy-nas.sh "$(LINUX_BINARY)" "$(NASH)" "$(NAS_USER)"
 
 CERT_NAME := Aurelia Dev
 KEYCHAIN_PATH := $(HOME)/Library/Keychains/aurelia-codesign.keychain-db
@@ -249,33 +207,6 @@ sign:
 		codesign --force --sign - -i com.aurelia.agent --options runtime "$(BINARY)"; \
 	fi
 
-stop:
-	@if launchctl print $(SERVICE) >/dev/null 2>&1; then \
-		launchctl bootout $(SERVICE); \
-		echo "service stopped"; \
-	else \
-		echo "service not loaded"; \
-	fi
-
-status:
-	@if launchctl print $(SERVICE) >/dev/null 2>&1; then \
-		launchctl print $(SERVICE) | awk '/^\tstate = |^\tpid = |^\tlast exit code = |^\tprogram = |^\tpath = /'; \
-	else \
-		echo "service not loaded"; \
-		exit 1; \
-	fi
-
-logs:
-	@test -f $(STDERR_LOG) || { echo "log not found: $(STDERR_LOG)" >&2; exit 1; }
-	tail -n 50 -f $(STDERR_LOG)
-
-stdout:
-	@test -f $(STDOUT_LOG) || { echo "log not found: $(STDOUT_LOG)" >&2; exit 1; }
-	tail -n 50 -f $(STDOUT_LOG)
-
-uninstall-service:
-	@if launchctl print $(SERVICE) >/dev/null 2>&1; then \
-		launchctl bootout $(SERVICE) || true; \
-	fi
-	rm -f $(HOME)/Library/LaunchAgents/$(SERVICE_LABEL).plist
-	@echo "service unloaded and plist removed"
+# Local daemon management targets were removed: there is no local daemon to
+# start, stop or inspect. Restart the NAS daemon with:
+#   ssh <nas-host> 'systemctl --user restart aurelia.service'
