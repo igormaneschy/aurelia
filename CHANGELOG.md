@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.56.0] - 2026-11-28
+
+### Added
+- **Revisão e autorização de execuções do cron (AUR-028).** Jobs do cron
+  passam a exigir aprovação humana em conversa privada do Telegram
+  (`/cron review <id>`), vinculada ao dono, à definição, ao modelo/provider e
+  às permissões efetivas, com token de uso único e expiração de cinco minutos;
+  `/cron revoke` remove a autorização. Jobs não aprovados, legados e `once`
+  vencidos permanecem `review-pending` sem execução nem entrega; MCP e
+  ferramentas desconhecidas ficam bloqueadas. O CLI exige dono e não aprova;
+  agentes agendados usam o dono padrão. `docs/CRON_APPROVAL.md` documenta o
+  fluxo e os limites.
+
+### Changed
+- **Schema do cron com aprovação persistida.** Novas tabelas de aprovação,
+  revisão de review e dispatch claim, mais `definition_revision` para separar
+  edição de definição de re-aprovação. A migração preserva jobs existentes como
+  não aprovados, sem apagar nem executar automaticamente.
+
 ## [0.55.7] - 2026-11-28
 
 ### Fixed
