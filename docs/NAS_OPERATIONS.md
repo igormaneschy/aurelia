@@ -1,11 +1,14 @@
 # NAS Personal Assistant — Operations Runbook
 
-Status: **live (2026-11-08), release v0.55.4 (docs-only)**. The NAS is the sole
-Telegram consumer; the Mac runs only the desktop client connected over
-Tailscale; the TUI client is disabled. The functional release is v0.55.3 (tag
-`v0.55.3`), which keeps the ai-memory-only runtime, adds the bridge request
-size guard/image downsampling and runs the PI SDK 1.6.1; v0.55.4 only
-refreshes this runbook.
+Status: **live (2026-11-28), release v0.55.7**. The NAS is the sole Telegram
+consumer; the Mac runs only the desktop client connected over Tailscale; the
+TUI client is disabled. v0.55.7 (tag `v0.55.7`) keeps the ai-memory-only
+runtime, bridge request size guard/image downsampling and PI SDK 1.6.1, and
+adds session-recovery consistency (provider fallback preserves the primary
+session pointer, process-death retry preserves partial text with a fresh loop
+detector, coalesced touch persistence with shutdown flush, and one-shot nudge
+delivered before claim plus startup evaluation). Deploys are now NAS-only via
+`make deploy` over SSH; there is no local daemon fallback.
 
 Sections 1–8 are the pre-cutover plan and validation history. Sections 9–18 are
 the current operating state, desktop access, memory-sharing rules and daily
@@ -44,8 +47,12 @@ attachments feature entered the base and the v0.53.0 release was rebased on it.
 
 | Component | Pinned version | Source / verification |
 |---|---|---|
-| Aurelia release | v0.55.4 | runbook refresh after the 2026-11-27 upgrades; docs-only |
-| Deployed release | v0.55.3 | PI SDK 1.6.1 + bridge request size guard; annotated tag `v0.55.3` |
+| Aurelia release | v0.55.7 | session-recovery consistency + NAS-only deploy; annotated tag `v0.55.7` |
+| Deployed release | v0.55.7 | validated live on the NAS 2026-11-28; see section 9 |
+| Previous release | v0.55.6 | session continuity integrity (per-user last-run state, typed follow-up/`session_resume_missing`) |
+| Previous release | v0.55.5 | application review planning docs; docs-only |
+| Previous release | v0.55.4 | runbook refresh after the 2026-11-27 upgrades; docs-only |
+| Previous release | v0.55.3 | PI SDK 1.6.1 + bridge request size guard; annotated tag `v0.55.3` |
 | Previous release | v0.55.2 | bridge request size guard + image downsampling |
 | Previous release | v0.55.1 | repository hygiene (stale TUI binary removed) |
 | Previous release | v0.55.0 | ai-memory-only runtime + NotebookLM MCP |
@@ -253,12 +260,13 @@ against hostile code. ai-jail remains accident prevention. This residual risk
 is accepted for the personal assistant; secrets and service state must still be
 excluded from agent file access wherever the runtime allows it.
 
-## 9. Current installed state (2026-11-27)
+## 9. Current installed state (2026-11-28)
 
 | Component | State |
 |---|---|
 | Node/npm | v22.23.4 / npm 10.9.9 under `/home/<nas-user>/.local/node/bin` |
-| Aurelia binary | v0.55.3 Linux amd64 under `/home/<nas-user>/.aurelia/bin/aurelia`; SHA-256 `0f6efa1cef166c5908197c16cd3ea2c380a910290363f6c71afde9e2d845388a`; built from the `v0.55.3` tag; previous binaries retained as `aurelia.pre-v0.55.3-20261127T121221Z` and `aurelia.pre-final-20261127T121918Z` |
+| Aurelia binary | v0.55.7 Linux amd64 under `/home/<nas-user>/.aurelia/bin/aurelia`; SHA-256 `99b48af680f05a76d8f100a02c5068741c18a920ebc6cfb24e760bdc01f819ae`; built from `main` at tag `v0.55.7`; the previous binary is kept as a timestamped `aurelia.pre-deploy-*` backup; older releases remain under `aurelia.pre-v0.55.*` names |
+| Deploy path | `make deploy` only — Linux build, SSH stdin-pipe upload, atomic `.new` → `mv`, `systemctl --user restart aurelia.service`; no local launchd daemon |
 | Aurelia service | **active**; Telegram and cron enabled; `ExitType=cgroup`; IPC socket listening; cron store has 0 jobs; stop logs graceful shutdown with no orphans |
 | ai-jail | 3.7.1; bubblewrap 0.8.0; `/usr/local/bin/ai-jail` and `/usr/local/lib/aurelia/aurelia-jail` are root-owned; unit `ExecStart` points to the root-owned wrapper |
 | Lingering | `Linger=yes` for `<nas-user>`; user manager running |
@@ -325,7 +333,7 @@ Residual risks accepted for this personal deployment:
 - Whether the broad personal-root grant needs a narrower review after the first
   real tasks reveal which folders are actually used.
 - Next release: accumulate the next set of changes on a new feature branch from
-  `main` v0.55.3; do not reuse the merged feature branch.
+  `main` v0.55.7; do not reuse the merged feature branch.
 
 **No return to Mac:** cutover is one-way. If the NAS fails, the service is
 stopped, data is preserved, and recovery is through backup/restore only.
@@ -339,11 +347,12 @@ stopped and disabled; the NAS is the sole Telegram consumer as of 2026-11-07
 19:05 WET. The desktop connects to the same NAS daemon through the Tailscale
 tunnel; the TUI client is disabled. No return to Mac.
 
-The v0.55.3 release keeps the ai-memory-only runtime, the bridge request size
-guard/image downsampling and the PI SDK 1.6.1. The NAS runs v0.55.3; the
-desktop and Telegram remain the supported surfaces. v0.55.4 is a docs-only
-runbook refresh. v0.55.2, v0.55.1, v0.55.0, v0.54.1 and v0.54.0 are the
-previous releases; v0.53.0 (`d44b319`) remains the historical baseline.
+The v0.55.7 release keeps the ai-memory-only runtime, the bridge request size
+guard/image downsampling and the PI SDK 1.6.1, and adds session-recovery
+consistency. The NAS runs v0.55.7; the desktop and Telegram remain the
+supported surfaces. v0.55.6 (session continuity integrity), v0.55.5 and
+v0.55.4 (docs-only), v0.55.3, v0.55.2, v0.55.1, v0.55.0, v0.54.1 and v0.54.0
+are previous releases; v0.53.0 (`d44b319`) remains the historical baseline.
 
 ## 13. Cutover window C
 
@@ -745,10 +754,10 @@ Mac. No source data is deleted during backup/restore tests.
 
 ### 16.5 Release/update
 
-**v0.55.3 is the live functional release** (tag `v0.55.3`; ai-memory-only
-runtime, bridge request size guard/image downsampling and PI SDK 1.6.1).
-v0.55.4 only refreshes this runbook. For the next functional release, use a
-new feature branch from `main`; after approval and merge:
+**v0.55.7 is the live functional release** (tag `v0.55.7`; ai-memory-only
+runtime, bridge request size guard/image downsampling, PI SDK 1.6.1 and
+session-recovery consistency). For the next functional release, use a new
+feature branch from `main`; after approval and merge:
 
 1. From the Mac, run `make deploy` (the only deploy command — there is no local
    daemon and no local fallback). It cross-compiles the Linux
@@ -819,14 +828,17 @@ ai-memory release and the GitHub release tarball for ai-jail (section 20).
 
 ## 18. Release and PR state
 
-- Released: **v0.55.4** (docs-only runbook refresh) and **v0.55.3** (PI SDK
-  1.6.1) on 2026-11-27; annotated tags `v0.55.4` and `v0.55.3`.
-- The NAS runs the v0.55.3 functional binary; the previous binaries are backed
+- Released: **v0.55.7** (session-recovery consistency + NAS-only deploy) on
+  2026-11-28; annotated tag `v0.55.7`. Earlier releases: v0.55.6 (session
+  continuity integrity), v0.55.5 and v0.55.4 (docs-only), v0.55.3 (PI SDK
+  1.6.1), on 2026-11-27; annotated tags `v0.55.6`, `v0.55.5`, `v0.55.4`,
+  `v0.55.3`.
+- The NAS runs the v0.55.7 functional binary; the previous binaries are backed
   up on the NAS.
 - Previous releases: v0.55.2 (bridge size guard), v0.55.1 (repo hygiene),
   v0.55.0 (ai-memory-only runtime + NotebookLM MCP), v0.54.1 (session
   isolation), v0.54.0 (ai-memory-only), v0.53.0 (`d44b319`, PR #88).
-- Next release: TBD; start a new feature branch from `main` v0.55.4.
+- Next release: TBD; start a new feature branch from `main` v0.55.7.
 - The TUI client remains disabled; desktop + Telegram are the supported
   personal surfaces.
 
