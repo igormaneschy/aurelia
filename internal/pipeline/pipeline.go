@@ -1298,11 +1298,21 @@ func (s *Service) ProcessBridgeEvents(chatID int64, threadID int, messageID int,
 		}
 	}
 
+	// Process death: persist the assistant text accumulated so far so a
+	// process-death retry can carry it forward (AUR-009); nothing already
+	// shown is lost, nothing is duplicated.
+	s.savePartialAssistant(chatID, threadID, userID, assistantText.String(), ownership)
 	return OutcomeProcessDeath
 }
 
 func (s *Service) handleSystemEvent(chatID int64, threadID int, ev bridge.Event, userID int64, owners ...runOwnership) {
 	if ev.SessionFile == "" {
+		return
+	}
+	ownership := firstRunOwnership(owners)
+	// Provider fallback runs emit their own (non-portable) session; it must
+	// not replace the stored primary session pointer (AUR-004).
+	if ownership.suppressSessionAdoption {
 		return
 	}
 	if !s.withRunOwnership(chatID, threadID, userID, owners, func() {
@@ -1357,7 +1367,7 @@ func (s *Service) handleResultEvent(chatID int64, threadID int, messageID int, e
 		if s.sessions != nil {
 			existing = s.sessions.GetSession(chatID, threadID, userID)
 		}
-		if existing == "" {
+		if existing == "" && !ownership.suppressSessionAdoption {
 			if !s.withCurrentRunOwnership(chatID, threadID, userID, []runOwnership{ownership}, func() {
 				if s.sessions != nil {
 					s.sessions.SetSession(chatID, threadID, userID, ev.SessionFile)

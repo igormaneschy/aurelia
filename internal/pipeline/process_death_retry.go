@@ -142,6 +142,10 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 			log.Printf("pipeline: SendText(fallback status) failed for chat=%d: %s", chatID, sanitizeForPersistence(sendErr.Error(), maxRunlogErrorRunes))
 		}
 	})
+	// Provider fallback answers this turn from a fresh, non-portable session;
+	// do not let fallback-session output overwrite the stored primary session
+	// pointer (AUR-004). The preserved primary is resumed on the next message.
+	ownership.suppressSessionAdoption = usedFallback
 	if usedFallback && runLogStarted {
 		s.recordPipelineEvent(chatID, threadID, userID, observability.NewWarnEvent("",
 			observability.PhaseFallbackResult,
@@ -253,12 +257,16 @@ func (s *Service) retryAfterProcessDeath(
 	progress ProgressReporter,
 	runLogStarted bool,
 	toolTracker *toolCallTracker,
-	loopDetect *loopDetector,
+	_ *loopDetector,
 	timeoutTracker *runTimeoutTracker,
 	execute func(ctx context.Context, req bridge.Request) (<-chan bridge.Event, error),
 	owners ...runOwnership,
 ) {
 	ownership := firstRunOwnership(owners)
+	// A process-death retry re-drives the preserved primary session, so it may
+	// adopt that run's session file again even when the dead run was a
+	// provider fallback (AUR-004).
+	ownership.suppressSessionAdoption = false
 	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
 		if runLogStarted {
 			s.cancelStartedRunLog(pipelineInput{chatID: chatID, threadID: threadID, userID: userID}, ownership)
@@ -355,6 +363,45 @@ func (s *Service) retryAfterProcessDeath(
 		}()
 	}
 
+	// AUR-009: carry the assistant text already streamed before the bridge
+	// died into the retry aggregation, and install a fresh loop detector so
+	// loop-safety state from the dead run cannot leak into the retry. The
+	// active tool state is replaced as well, clearing pending steering
+	// artifacts derived from the dead run.
+	preDeathPartial := s.retryAssistantSeedFor(chatID, threadID, userID, ownership)
+	s.setRetryAssistantPrefix(chatID, threadID, userID, preDeathPartial, ownership)
+	steerRetry := func(msg string) {
+		if s.bridge == nil {
+			return
+		}
+		steerCtx, steerCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer steerCancel()
+		_, err := s.bridge.ExecuteSync(steerCtx, bridge.Request{
+			Command: "steer",
+			Prompt:  msg,
+			Options: bridge.RequestOptions{
+				ChatID:   chatID,
+				ThreadID: threadID,
+				UserID:   userID,
+			},
+		})
+		if err != nil {
+			log.Printf("pipeline: steer failed during retry chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		}
+	}
+	// The ownership check at the top of this function happened before several
+	// blocking steps (reconnect notice, recovery snapshot). A newer run may
+	// have taken over since then; it must keep its own tool state.
+	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
+		if runLogStarted {
+			s.cancelStartedRunLog(pipelineInput{chatID: chatID, threadID: threadID, userID: userID}, ownership)
+		}
+		s.output.DeleteMessage(reconnectMsg)
+		return
+	}
+	retryLoopDetect := newLoopDetector(chatID, threadID, s.output, steerRetry)
+	s.SetActiveToolState(chatID, threadID, userID, toolTracker, retryLoopDetect)
+
 	// Intentionally uses s.bridge.Execute (not s.executeQuery) here because
 	// process-death recovery has its own retry/fallback discipline — the bridge
 	// process was restarted by s.bridge's readLoop death callback, so a single
@@ -392,22 +439,6 @@ func (s *Service) retryAfterProcessDeath(
 	if ch != nil {
 		// The retry path uses the same liveness-aware watchdog; steer is
 		// available through the bridge like the primary path.
-		steerRetry := func(msg string) {
-			steerCtx, steerCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer steerCancel()
-			_, err := s.bridge.ExecuteSync(steerCtx, bridge.Request{
-				Command: "steer",
-				Prompt:  msg,
-				Options: bridge.RequestOptions{
-					ChatID:   chatID,
-					ThreadID: threadID,
-					UserID:   userID,
-				},
-			})
-			if err != nil {
-				log.Printf("pipeline: steer failed during retry chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
-			}
-		}
 		ch = s.wrapWithLivenessTimeout(ctx, ch, chatID, threadID, userID, s.getIdleTimeout(), cancel, timeoutTracker, progress, runLogStarted, ownership, steerRetry)
 	}
 
@@ -416,7 +447,7 @@ func (s *Service) retryAfterProcessDeath(
 	// No reactive vision retry on the process-death recovery path: it
 	// re-drives an already-fragile run, and a refusal there is delivered
 	// as-is rather than opening a nested retry.
-	outcome := s.ProcessBridgeEvents(chatID, threadID, messageID, ch, progress, userText, toolUseSignal, userID, isPrivateChat, toolTracker, loopDetect, nil, ownership)
+	outcome := s.ProcessBridgeEvents(chatID, threadID, messageID, ch, progress, userText, toolUseSignal, userID, isPrivateChat, toolTracker, retryLoopDetect, nil, ownership)
 	if handled := s.handleContextOutcome(parentCtx, ctx, chatID, threadID, userID, isPrivateChat, timeoutTracker, ownership); handled {
 		s.output.ConfirmMessage(chatID, messageID)
 		return

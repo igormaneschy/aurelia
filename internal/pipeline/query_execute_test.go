@@ -394,3 +394,34 @@ func TestExecuteQuery_FallbackResetsSession(t *testing.T) {
 		t.Error("fallback request should clear continue")
 	}
 }
+
+// TestFallbackPreservesPrimarySessionResumeMissing covers AUR-004 task 1.6:
+// `session_resume_missing` still refuses OpenRouter fallback even though
+// provider fallback preserves the primary session; the stored pointer is
+// preserved and no fallback request is made.
+func TestFallbackPreservesPrimarySessionResumeMissing(t *testing.T) {
+	var fallbackCalled bool
+	queryFn := func(_ context.Context, req bridge.Request) (<-chan bridge.Event, error) {
+		if req.Options.Provider == defaultFallbackProvider {
+			fallbackCalled = true
+		}
+		ch := make(chan bridge.Event, 1)
+		ch <- bridge.Event{Type: "error", Code: bridge.CodeSessionResumeMissing, Message: "session file missing"}
+		close(ch)
+		return ch, nil
+	}
+	s := newQueryTestService(queryFn)
+	s.openRouterAPIKey = "configured"
+	s.queryMaxRetries = 0
+
+	_, usedFallback, err := s.executeQuery(context.Background(), bridge.Request{}, func(string) {})
+	if !errors.Is(err, ErrSessionResumeMissing) {
+		t.Fatalf("err = %v, want ErrSessionResumeMissing", err)
+	}
+	if usedFallback {
+		t.Fatal("usedFallback = true, want false for session_resume_missing")
+	}
+	if fallbackCalled {
+		t.Fatal("session_resume_missing triggered fallback; must refuse fallback")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/memorycontext"
 	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/runlog"
 	"github.com/igormaneschy/aurelia/internal/session"
@@ -339,5 +340,174 @@ func TestRetryAfterProcessDeath_TimeoutDuringRetryExecuteKeepsTimedOut(t *testin
 	// The checkpoint carries the timeout origin (preserved, not blank).
 	if !strings.Contains(comps[0].checkpoint, timeoutOriginIdleBridge) {
 		t.Fatalf("checkpoint = %q, want origin %q preserved", comps[0].checkpoint, timeoutOriginIdleBridge)
+	}
+}
+
+// checkpointCapturingStore wraps spyRunLogStore and records the REAL
+// checkpoint argument (arg 4) passed to CompleteWithAggregates, which the
+// base spy discards.
+type checkpointCapturingStore struct {
+	spyRunLogStore
+	checkpoint string
+}
+
+func (c *checkpointCapturingStore) CompleteWithAggregates(ctx context.Context, runID string, status runlog.RunStatus, checkpoint, errMsg, summary string, agg runlog.CompletionAggregates) error {
+	c.checkpoint = checkpoint
+	return c.spyRunLogStore.CompleteWithAggregates(ctx, runID, status, checkpoint, errMsg, summary, agg)
+}
+
+// supersedingMemoryProvider simulates a newer run taking over while the retry
+// is assembling its recovered context (between the two ownership checks).
+type supersedingMemoryProvider struct {
+	owner *activeRun
+	calls int
+}
+
+func (p *supersedingMemoryProvider) WorkingSet(context.Context, memorycontext.Scope) (memorycontext.WorkingSet, error) {
+	p.calls++
+	p.owner.mu.Lock()
+	p.owner.superseded = true
+	p.owner.mu.Unlock()
+	return memorycontext.WorkingSet{Content: "recovered context"}, nil
+}
+
+func (p *supersedingMemoryProvider) Status(context.Context, memorycontext.Scope) (memorycontext.Status, error) {
+	return memorycontext.Status{}, nil
+}
+
+// TestRetryAfterProcessDeathSupersededDuringRecovery pins the AUR-009 race
+// where a retry that lost ownership mid-recovery still installed its tool
+// state and re-drove the bridge over a newer run.
+func TestRetryAfterProcessDeathSupersededDuringRecovery(t *testing.T) {
+	s, _, runID := newRetryTestService(t, time.Now())
+	owner := newActiveRun()
+	state := s.runLogStates[runLogKey(9, 0, 900)]
+	state.owner = owner
+	owner.runLogState = state
+	s.activeSessions.Store(sessionKey(9, 0, 900), owner)
+	ownership := runOwnership{runID: runID, owner: owner}
+
+	s.sessions.SetCwd(9, 0, t.TempDir())
+	provider := &supersedingMemoryProvider{owner: owner}
+	s.memoryProvider = provider
+	executeCalled := false
+	execute := func(_ context.Context, _ bridge.Request) (<-chan bridge.Event, error) {
+		executeCalled = true
+		return nil, errors.New("retry must not run after supersession")
+	}
+
+	s.retryAfterProcessDeath(context.Background(), context.Background(), func() {},
+		9, 0, 42, bridge.Request{Command: "query", Prompt: "hello"},
+		"hello", 900, false, &fakeProgress{}, true, nil, nil,
+		newRunTimeoutTracker(), execute, ownership)
+
+	if provider.calls == 0 {
+		t.Fatal("recovery snapshot was not evaluated; test did not reach the new ownership check")
+	}
+	if executeCalled {
+		t.Fatal("retry executed after the run was superseded during recovery")
+	}
+	s.toolStateMu.Lock()
+	_, installed := s.activeToolStates[sessionKey(9, 0, 900)]
+	s.toolStateMu.Unlock()
+	if installed {
+		t.Fatal("retry installed tool state after the run was superseded")
+	}
+}
+
+// TestProcessDeathPreservesPartial covers AUR-009 task 1.1: process death
+// mid-stream after partial assistant text preserves the partial (not lost),
+// the final output is not duplicated nor truncated, and the pre-death partial
+// is carried into the retry aggregation exactly once. CHECKPOINT format is
+// unchanged.
+func TestProcessDeathPreservesPartial(t *testing.T) {
+	s, _, _ := newRetryTestService(t, time.Now().Add(-time.Second))
+	spy := &checkpointCapturingStore{}
+	s.runLog = spy
+	output := s.output.(*fakeOutput)
+
+	// Dead run: partial assistant text, then channel closes without a terminal.
+	dead := make(chan bridge.Event, 2)
+	dead <- bridge.Event{Type: "assistant", Text: "Hello "}
+	close(dead)
+	if got := s.ProcessBridgeEvents(9, 0, 42, dead, &fakeProgress{}, "hello", nil, 900, false, nil, nil, nil); got != OutcomeProcessDeath {
+		t.Fatalf("dead run outcome = %v, want OutcomeProcessDeath", got)
+	}
+
+	// Retry succeeds; final result is authoritative for the user-facing reply.
+	execute := func(_ context.Context, _ bridge.Request) (<-chan bridge.Event, error) {
+		ch := make(chan bridge.Event, 4)
+		ch <- bridge.Event{Type: "assistant", Text: "world"}
+		ch <- bridge.Event{Type: "result", Content: "Hello world", RequestID: "retry-1"}
+		close(ch)
+		return ch, nil
+	}
+	s.retryAfterProcessDeath(
+		context.Background(), context.Background(), func() {},
+		9, 0, 42, bridge.Request{Command: "query", Prompt: "hello"},
+		"hello", 900, false, &fakeProgress{}, true, nil, nil,
+		newRunTimeoutTracker(), execute,
+	)
+
+	cp := spy.checkpoint
+	if !strings.Contains(cp, "Hello world") {
+		t.Fatalf("checkpoint = %q, want final output not truncated", cp)
+	}
+	if !strings.Contains(cp, "Resposta parcial do assistente: Hello") {
+		t.Fatalf("checkpoint = %q, want pre-death partial preserved", cp)
+	}
+	if strings.Count(cp, "Resposta parcial do assistente:") != 1 {
+		t.Fatalf("checkpoint = %q, want partial section exactly once (no duplication)", cp)
+	}
+	// Final user-facing output is not duplicated nor truncated.
+	if output.lastReply != "Hello world" {
+		t.Fatalf("lastReply = %q, want %q (no duplication, no truncation)", output.lastReply, "Hello world")
+	}
+}
+
+// TestProcessDeathRetryFreshLoopDetector covers AUR-009 task 1.2: the retry
+// run starts a fresh loop detector — no state leaks from the dead run; loops
+// in the retry are detected independently.
+func TestProcessDeathRetryFreshLoopDetector(t *testing.T) {
+	s, spy, _ := newRetryTestService(t, time.Now().Add(-time.Second))
+
+	// Dead run's detector already saw a loop (warned) with repeated calls.
+	dead := newLoopDetector(9, 0, s.output, nil)
+	for i := 0; i < loopRepeatThreshold; i++ {
+		_, _ = dead.record("read", map[string]any{"path": "/x"})
+	}
+	passedDeadDetector := dead
+
+	execute := func(_ context.Context, _ bridge.Request) (<-chan bridge.Event, error) {
+		ch := make(chan bridge.Event, 4)
+		// A single repeated call in the retry must NOT trigger a loop from
+		// dead-run state; it needs `loopRepeatThreshold` fresh repeats.
+		ch <- bridge.Event{Type: "tool_use", Name: "read", Input: map[string]any{"path": "/x"}}
+		ch <- bridge.Event{Type: "result", Content: "ok", RequestID: "retry-1"}
+		close(ch)
+		return ch, nil
+	}
+	s.retryAfterProcessDeath(
+		context.Background(), context.Background(), func() {},
+		9, 0, 42, bridge.Request{Command: "query", Prompt: "hello"},
+		"hello", 900, false, &fakeProgress{}, true, nil, passedDeadDetector,
+		newRunTimeoutTracker(), execute,
+	)
+
+	// No loop detected from contamination of the dead-run detector.
+	for _, ev := range spy.recordedEvents() {
+		if ev.Phase == string(observability.PhaseLoopDetected) {
+			t.Fatalf("PhaseLoopDetected emitted; loop state leaked from dead run: %+v", ev)
+		}
+	}
+	// Active tool state for the retry is a fresh detector, not the dead one.
+	s.toolStateMu.Lock()
+	state, ok := s.activeToolStates[sessionKey(9, 0, 900)]
+	s.toolStateMu.Unlock()
+	if !ok || state.detector == nil {
+		t.Fatalf("active tool state not installed for retry: %+v", state)
+	}
+	if state.detector == passedDeadDetector {
+		t.Fatal("retry reused the dead run's loopDetector; want a fresh detector")
 	}
 }

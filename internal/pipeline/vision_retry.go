@@ -170,11 +170,15 @@ func (s *Service) retryVisionFallback(
 			fmt.Sprintf("origin=vision_refusal fallback_model=%s", fbModel)), ownership)
 	}
 
-	ch, _, err := s.executeQuery(ctx, fbReq, func(msg string) {
+	ch, usedFallback, err := s.executeQuery(ctx, fbReq, func(msg string) {
 		if _, sendErr := s.output.SendText(chatID, threadID, msg); sendErr != nil {
 			log.Printf("pipeline: SendText(vision fallback status) failed for chat=%d: %s", chatID, sanitizeForPersistence(sendErr.Error(), maxRunlogErrorRunes))
 		}
 	})
+	// A provider fallback inside the vision retry also uses a fresh,
+	// non-portable session: suppress its adoption so the primary pointer
+	// survives (AUR-004).
+	ownership.suppressSessionAdoption = usedFallback
 	if err != nil {
 		log.Printf("vision: fallback query failed chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		return s.deliverStashedRefusal(chatID, threadID, messageID, userID, runLogStarted, ownership, vision)

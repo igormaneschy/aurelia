@@ -102,35 +102,82 @@ func (s *Store) loadSnapshot(path string) error {
 	return nil
 }
 
-func (s *Store) persistLocked() {
+// maybePersistTouchLocked persists a read-triggered lastSeen/cwdSeen update.
+// It must be called with s.mu held. The first touch writes immediately; later
+// touches inside touchPersistInterval are coalesced into a pending flush so
+// write volume stays bounded (AUR-007).
+func (s *Store) maybePersistTouchLocked() {
 	if s.persistPath == "" {
 		return
+	}
+	now := time.Now()
+	interval := s.touchPersistInterval
+	if interval <= 0 {
+		interval = defaultTouchPersistInterval
+	}
+	if !s.lastTouchPersist.IsZero() && now.Sub(s.lastTouchPersist) < interval {
+		s.touchDirty = true
+		return
+	}
+	// The touch is part of the snapshot serialized below. persistLocked clears
+	// touchDirty only after a successful serialize and re-arms it on write
+	// failure, so a failed write is retried by Flush instead of being lost.
+	s.lastTouchPersist = now
+	_ = s.persistLocked()
+}
+
+// Flush persists any touch update coalesced by the throttling interval. It is
+// a no-op when nothing is pending or the store is not disk-backed. A pending
+// touch stays pending when the write fails, so a later Flush can retry it.
+func (s *Store) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.persistPath == "" || !s.touchDirty {
+		return
+	}
+	s.lastTouchPersist = time.Now()
+	_ = s.persistLocked()
+}
+
+func (s *Store) persistLocked() error {
+	if s.persistPath == "" {
+		return nil
 	}
 	// Capture a generation for this snapshot while holding s.mu (the only writer).
 	// The atomic read later under persistMu is race-free.
 	gen := s.persistGen.Add(1)
 	data, err := s.serializeLocked()
 	if err != nil {
+		// Nothing was serialized, so any pending touch is still unwritten.
+		s.touchDirty = true
 		log.Printf("Warning: failed to serialize session snapshot: %v", err)
-		return
+		return err
 	}
+	// The serialized snapshot includes every touch made so far. A touch that
+	// lands while s.mu is released for disk I/O sets touchDirty again and is
+	// therefore preserved for the next write or Flush.
+	s.touchDirty = false
 	// Release main lock during disk I/O to avoid blocking other session operations.
 	s.mu.Unlock()
 	// Serialise via persistMu so only one write at a time reaches the filesystem.
 	// The generation guard prevents an older snapshot from overwriting a newer one.
 	s.persistMu.Lock()
 	if s.persistGen.Load() != gen {
-		// A newer persistLocked already committed; skip this stale write.
+		// A newer snapshot (which includes this touch) owns the write.
 		s.persistMu.Unlock()
 		s.mu.Lock()
-		return
+		return nil
 	}
 	err = s.writeSnapshot(data)
 	s.persistMu.Unlock()
 	s.mu.Lock()
 	if err != nil {
+		// Keep the coalesced touch pending so Flush can retry the write.
+		s.touchDirty = true
 		log.Printf("Warning: failed to persist session snapshot: %v", err)
+		return err
 	}
+	return nil
 }
 
 func (s *Store) serializeLocked() ([]byte, error) {

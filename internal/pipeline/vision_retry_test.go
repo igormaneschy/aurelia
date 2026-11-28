@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -68,6 +69,50 @@ func TestNewVisionAttempt(t *testing.T) {
 	got := newVisionAttempt(other, cfg())
 	if got == nil || !got.canRetry || len(got.images) != 1 {
 		t.Fatalf("eligible turn: got %+v, want retryable attempt", got)
+	}
+}
+
+// TestVisionFallbackPreservesPrimarySession pins AUR-004 on the vision-retry
+// path: an OpenRouter fallback triggered while retrying a vision refusal must
+// not replace the stored primary session pointer.
+func TestVisionFallbackPreservesPrimarySession(t *testing.T) {
+	const primary = "/tmp/primary.jsonl"
+	const fallback = "/tmp/fallback.jsonl"
+	s, _, ownership, _ := newOwnedResultService(t, primary)
+	s.config = &config.AppConfig{VisionModel: "qwen3.5-plus", VisionProvider: "opencode-go"}
+	s.bridge = &bridge.Bridge{}
+	s.queryMaxRetries = 0
+	s.fallbackProvider = defaultFallbackProvider
+	s.fallbackModel = defaultFallbackModel
+	s.openRouterAPIKey = "configured"
+	s.testBridgeQuery = func(_ context.Context, req bridge.Request) (<-chan bridge.Event, error) {
+		ch := make(chan bridge.Event, 4)
+		if req.Options.Provider == defaultFallbackProvider {
+			ch <- bridge.Event{Type: "system", SessionFile: fallback}
+			ch <- bridge.Event{Type: "result", Content: "ok", SessionFile: fallback}
+		} else {
+			ch <- bridge.Event{Type: "error", Message: "provider unavailable"}
+		}
+		close(ch)
+		return ch, nil
+	}
+	vision := &visionAttempt{
+		images:   []bridge.ImageAttachment{{Data: "abcd", MediaType: "image/jpeg"}},
+		canRetry: true,
+	}
+	req := bridge.Request{
+		Command: "query",
+		Prompt:  "hello",
+		Options: bridge.RequestOptions{ChatID: 1, ThreadID: 0, UserID: 100, Provider: "primary", Model: "primary-model"},
+	}
+	outcome := s.retryVisionFallback(context.Background(), func() {}, 1, 0, 7, req,
+		"hello", 100, false, &fakeProgress{}, nil, nil, nil, newRunTimeoutTracker(),
+		false, ownership, nil, vision)
+	if outcome != OutcomeSuccess {
+		t.Fatalf("outcome = %v, want OutcomeSuccess", outcome)
+	}
+	if got := s.sessions.GetSession(1, 0, 100); got != primary {
+		t.Fatalf("stored session = %q, want preserved primary %q", got, primary)
 	}
 }
 

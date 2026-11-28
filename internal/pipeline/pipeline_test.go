@@ -283,3 +283,36 @@ func TestResumeMissingMessage(t *testing.T) {
 		t.Fatalf("stored session = %q, want the prior pointer preserved", got)
 	}
 }
+
+// TestFallbackPreservesPrimarySession covers AUR-004 task 1.6: a provider
+// fallback run must not overwrite the stored primary session pointer; the
+// fallback session is not adopted; next message returns to primary. Session
+// adoption suppression is carried by runOwnership.
+func TestFallbackPreservesPrimarySession(t *testing.T) {
+	const (
+		chatID   = int64(1)
+		userID   = int64(100)
+		primary  = "/tmp/primary.jsonl"
+		fallback = "/tmp/fallback.jsonl"
+	)
+	sessions := session.NewStore()
+	sessions.SetSession(chatID, 0, userID, primary)
+	s := &Service{
+		output:       &fakeOutput{},
+		sessions:     sessions,
+		runLogStates: make(map[string]*runLogState),
+	}
+
+	ch := make(chan bridge.Event, 8)
+	ch <- bridge.Event{Type: "system", SessionFile: fallback}
+	ch <- bridge.Event{Type: "assistant", Text: "hi"}
+	ch <- bridge.Event{Type: "result", Content: "hi", SessionFile: fallback}
+	close(ch)
+
+	ownership := runOwnership{suppressSessionAdoption: true}
+	s.ProcessBridgeEvents(chatID, 0, 0, ch, &fakeProgress{}, "hello", nil, userID, false, nil, nil, nil, ownership)
+
+	if got := sessions.GetSession(chatID, 0, userID); got != primary {
+		t.Fatalf("stored session = %q, want preserved primary %q (fallback not adopted)", got, primary)
+	}
+}

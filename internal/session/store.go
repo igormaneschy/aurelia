@@ -44,7 +44,20 @@ type Store struct {
 	// under persistMu is race-free.
 	persistMu  sync.Mutex
 	persistGen atomic.Int64
+
+	// Touch persistence (AUR-007): reads update lastSeen/cwdSeen and are
+	// persisted with a leading-edge write plus a bounded coalescing interval,
+	// so a restart does not lose them without amplifying write volume.
+	touchPersistInterval time.Duration
+	lastTouchPersist     time.Time
+	touchDirty           bool
 }
+
+// defaultTouchPersistInterval bounds how often a read-triggered touch update
+// reaches disk. The first touch persists immediately (leading edge); later
+// touches within the window are coalesced and flushed by Flush or the next
+// touch after the window.
+const defaultTouchPersistInterval = time.Second
 
 type entry struct {
 	sessionFile         string
@@ -60,6 +73,9 @@ type entry struct {
 	// shown for this session file. Reset when the session file changes (new
 	// session, /new, rotate) so a fresh conversation can be nudged again.
 	longSessionNudged bool
+	// nudgeClaim identifies the current one-shot nudge claim. A failed send
+	// releases only the claim it made, never a newer claim for a new session.
+	nudgeClaim uint64
 }
 
 // Info is a read-only view of a stored PI session.
@@ -102,7 +118,9 @@ func (s *Store) Get(chatID int64, threadID int) string {
 		return ""
 	}
 	e.lastSeen = time.Now()
-	return e.sessionFile
+	file := e.sessionFile
+	s.maybePersistTouchLocked()
+	return file
 }
 
 func (s *Store) GetWithState(chatID int64, threadID int) (sessionID string, active bool) {
@@ -114,7 +132,9 @@ func (s *Store) GetWithState(chatID int64, threadID int) (sessionID string, acti
 		return "", false
 	}
 	e.lastSeen = time.Now()
-	return e.sessionFile, e.active
+	file, isActive := e.sessionFile, e.active
+	s.maybePersistTouchLocked()
+	return file, isActive
 }
 
 func (s *Store) Set(chatID int64, threadID int, sessionFile string) {
@@ -231,6 +251,7 @@ func (s *Store) GetCwd(chatID int64, threadID int) string {
 	key := ConversationKey{ChatID: chatID, ThreadID: threadID}
 	if cwd, ok := s.cwds[key]; ok {
 		s.cwdSeen[key] = time.Now()
+		s.maybePersistTouchLocked()
 		return cwd
 	}
 	// Fall back to general topic (thread=0) cwd
@@ -238,6 +259,7 @@ func (s *Store) GetCwd(chatID int64, threadID int) string {
 		generalKey := ConversationKey{ChatID: chatID, ThreadID: 0}
 		if cwd, ok := s.cwds[generalKey]; ok {
 			s.cwdSeen[generalKey] = time.Now()
+			s.maybePersistTouchLocked()
 			return cwd
 		}
 	}
@@ -272,7 +294,9 @@ func (s *Store) GetSession(chatID int64, threadID int, userID int64) string {
 		return ""
 	}
 	e.lastSeen = time.Now()
-	return e.sessionFile
+	file := e.sessionFile
+	s.maybePersistTouchLocked()
+	return file
 }
 
 // GetSessionWithState returns the session ID and active state for a specific chat, thread, and user.
@@ -285,7 +309,9 @@ func (s *Store) GetSessionWithState(chatID int64, threadID int, userID int64) (s
 		return "", false
 	}
 	e.lastSeen = time.Now()
-	return e.sessionFile, e.active
+	file, isActive := e.sessionFile, e.active
+	s.maybePersistTouchLocked()
+	return file, isActive
 }
 
 // RecentColdSessions returns inactive sessions seen within maxAge.
@@ -296,6 +322,29 @@ func (s *Store) RecentColdSessions(maxAge time.Duration) []Info {
 	infos := make([]Info, 0)
 	for key, e := range s.sessions {
 		if e == nil || e.active || e.sessionFile == "" || e.lastSeen.Before(cutoff) {
+			continue
+		}
+		infos = append(infos, Info{
+			ChatID:      key.ChatID,
+			ThreadID:    key.ThreadID,
+			UserID:      key.UserID,
+			SessionFile: e.sessionFile,
+			Active:      e.active,
+			LastSeen:    e.lastSeen,
+		})
+	}
+	return infos
+}
+
+// AllSessions returns a read-only view of every stored session (active or
+// cold) that still has a session file. Used by the startup nudge evaluation
+// after a cold restart, when restored sessions are intentionally inactive.
+func (s *Store) AllSessions() []Info {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	infos := make([]Info, 0, len(s.sessions))
+	for key, e := range s.sessions {
+		if e == nil || e.sessionFile == "" {
 			continue
 		}
 		infos = append(infos, Info{
@@ -337,19 +386,43 @@ func (s *Store) SetSession(chatID int64, threadID int, userID int64, sessionFile
 // false when it was already sent — exactly-once under concurrent runs. A
 // conversation the store does not know fails closed (no nudge).
 func (s *Store) MarkLongSessionNudged(chatID int64, threadID int, userID int64) bool {
+	_, claimed := s.ClaimLongSessionNudge(chatID, threadID, userID)
+	return claimed
+}
+
+// ClaimLongSessionNudge is MarkLongSessionNudged with a claim token. The token
+// lets a failed delivery release exactly its own claim (AUR-010).
+func (s *Store) ClaimLongSessionNudge(chatID int64, threadID int, userID int64) (uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := SessionKey{ChatID: chatID, ThreadID: threadID, UserID: userID}
 	e, ok := s.sessions[key]
-	if !ok {
-		return false
+	if !ok || e == nil {
+		return 0, false
 	}
 	if e.longSessionNudged {
-		return false
+		return 0, false
 	}
 	e.longSessionNudged = true
+	e.nudgeClaim++
+	token := e.nudgeClaim
 	s.persistLocked()
-	return true
+	return token, true
+}
+
+// ReleaseLongSessionNudge undoes a one-shot long-session nudge claim when
+// delivery failed, so the nudge can be retried later instead of being
+// silently consumed (AUR-010). A stale token cannot clear a newer claim.
+func (s *Store) ReleaseLongSessionNudge(chatID int64, threadID int, userID int64, token uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := SessionKey{ChatID: chatID, ThreadID: threadID, UserID: userID}
+	e, ok := s.sessions[key]
+	if !ok || e == nil || !e.longSessionNudged || e.nudgeClaim != token {
+		return
+	}
+	e.longSessionNudged = false
+	s.persistLocked()
 }
 
 // ClearSessionForUser removes the session for a specific chat, thread, and user.

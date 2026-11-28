@@ -528,7 +528,11 @@ func (s *Service) maybeNudgeLongSession(chatID int64, threadID int, userID int64
 	if s == nil || s.sessions == nil || s.output == nil {
 		return
 	}
-	if !s.sessions.MarkLongSessionNudged(chatID, threadID, userID) {
+	// Claim first to keep exactly-once under concurrency, but only a
+	// successful delivery consumes it: on SendText failure release the claim
+	// so the one-shot nudge can be redelivered later (AUR-010).
+	claim, claimed := s.sessions.ClaimLongSessionNudge(chatID, threadID, userID)
+	if !claimed {
 		return
 	}
 	usage := fmt.Sprintf("%.0f%% da janela", contextPct)
@@ -538,6 +542,39 @@ func (s *Service) maybeNudgeLongSession(chatID int64, threadID int, userID int64
 	msg := fmt.Sprintf("📈 Esta conversa está longa (%s). Posso seguir normalmente; se quiser um começo limpo, use /new (o histórico da conversa fica salvo).", usage)
 	if _, err := s.output.SendText(chatID, threadID, msg); err != nil {
 		log.Printf("pipeline: SendText(long-session nudge) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		s.sessions.ReleaseLongSessionNudge(chatID, threadID, userID, claim)
+	}
+}
+
+// EvaluatePendingNudgesAtStartup evaluates long-session nudge eligibility once
+// at daemon boot / cold-restart session restore, after the session store has
+// loaded (AUR-010). Exactly-once is shared with the per-turn path via the
+// atomic claim, so no duplicate is fired. Requires warnPct > 0; a session
+// already nudged, not long enough, or without context stats is skipped.
+func (s *Service) EvaluatePendingNudgesAtStartup(ctx context.Context) {
+	if s == nil || s.sessions == nil || s.output == nil {
+		return
+	}
+	if s.config != nil && !s.config.SessionLifecycle.Enabled {
+		return
+	}
+	warnPct := longSessionAttentionPct(s.getLifecyclePolicy())
+	if warnPct <= 0 {
+		return
+	}
+	for _, info := range s.sessions.AllSessions() {
+		signals := s.sessions.GetHealthSignals(info.ChatID, info.ThreadID, info.UserID)
+		req := bridge.Request{Options: bridge.RequestOptions{
+			ChatID:   info.ChatID,
+			ThreadID: info.ThreadID,
+			UserID:   info.UserID,
+			Resume:   info.SessionFile,
+		}}
+		signals = s.enrichLifecycleSignals(ctx, &req, signals)
+		if signals.ContextUsagePct <= 0 || signals.ContextUsagePct < float64(warnPct) {
+			continue
+		}
+		s.maybeNudgeLongSession(info.ChatID, info.ThreadID, info.UserID, signals.ContextTokens, signals.ContextWindow, signals.ContextUsagePct)
 	}
 }
 

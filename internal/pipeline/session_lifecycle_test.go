@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -495,5 +496,102 @@ func TestBuildTimeoutMessage_AllOrigins(t *testing.T) {
 				t.Errorf("buildTimeoutMessage(%q) = %q, want substring %q", tt.origin, msg, tt.want)
 			}
 		})
+	}
+}
+
+// failingNudgeOutput is an Output whose SendText always fails; used to prove
+// a failed nudge delivery does not consume the one-shot claim (AUR-010).
+type failingNudgeOutput struct {
+	*fakeOutput
+	err error
+}
+
+func (f failingNudgeOutput) SendText(_ int64, _ int, _ string) (transport.MessageHandle, error) {
+	return nil, f.err
+}
+
+// TestNudgeNotLostOnSendFailure covers AUR-010 task 1.3: SendText failure does
+// not lose the one-shot nudge — the claim is not consumed; it can be
+// redelivered later.
+func TestNudgeNotLostOnSendFailure(t *testing.T) {
+	sessions := session.NewStore()
+	sessions.SetSession(1, 0, 100, "/tmp/session-a.jsonl")
+	good := &fakeOutput{}
+	s := &Service{output: failingNudgeOutput{fakeOutput: good, err: errors.New("telegram down")}, sessions: sessions}
+
+	// First attempt: delivery fails; claim must be released.
+	s.maybeNudgeLongSession(1, 0, 100, 90_000, 1_000_000, 90)
+	if got := len(good.sentTexts); got != 0 {
+		t.Fatalf("sent texts on failed output = %d, want 0", got)
+	}
+	token, claimed := sessions.ClaimLongSessionNudge(1, 0, 100)
+	if !claimed {
+		t.Fatal("claim was consumed despite SendText failure; nudge would be lost")
+	}
+	// The probe above re-claimed the nudge; release that claim so the
+	// redelivery check starts from an unclaimed nudge.
+	sessions.ReleaseLongSessionNudge(1, 0, 100, token)
+
+	// Redelivery later with working output succeeds exactly once.
+	s.output = good
+	s.maybeNudgeLongSession(1, 0, 100, 90_000, 1_000_000, 90)
+	if good.sentTextCount() != 1 {
+		t.Fatalf("redelivery sentTextCount = %d, want 1", good.sentTextCount())
+	}
+	s.maybeNudgeLongSession(1, 0, 100, 90_000, 1_000_000, 90)
+	if good.sentTextCount() != 1 {
+		t.Fatalf("nudge repeated after success; sentTextCount = %d, want 1", good.sentTextCount())
+	}
+}
+
+// TestNudgeReleaseLeavesNewerClaimIntact pins the AUR-010 edge case where a
+// delayed send failure for an old session released a newer claim (e.g. after
+// /new), allowing the one-shot nudge to fire twice.
+func TestNudgeReleaseLeavesNewerClaimIntact(t *testing.T) {
+	sessions := session.NewStore()
+	sessions.SetSession(1, 0, 100, "/tmp/session-a.jsonl")
+	oldToken, claimed := sessions.ClaimLongSessionNudge(1, 0, 100)
+	if !claimed {
+		t.Fatal("first nudge claim failed")
+	}
+
+	// A new session file rearms the nudge and a newer claim is made.
+	sessions.SetSession(1, 0, 100, "/tmp/session-b.jsonl")
+	newToken, claimed := sessions.ClaimLongSessionNudge(1, 0, 100)
+	if !claimed {
+		t.Fatal("new-session nudge claim failed")
+	}
+	if oldToken == newToken {
+		t.Fatalf("claim token did not advance: %d", newToken)
+	}
+
+	sessions.ReleaseLongSessionNudge(1, 0, 100, oldToken)
+	if sessions.MarkLongSessionNudged(1, 0, 100) {
+		t.Fatal("stale release cleared the newer claim; nudge can fire twice")
+	}
+}
+
+// TestNudgeEvaluatedAtStartup covers AUR-010 task 1.4: cold restart evaluates
+// nudge eligibility at startup, not only on the next active turn with stats,
+// and does not fire duplicates with the per-turn path (exactly-once).
+func TestNudgeEvaluatedAtStartup(t *testing.T) {
+	output := &fakeOutput{}
+	sessions := session.NewStore()
+	sessions.SetSession(1, 0, 100, "/tmp/session-a.jsonl")
+	sessions.DeactivateSession(1, 0, 100) // cold-restart restores sessions inactive
+	s := &Service{output: output, sessions: sessions}
+	s.testSessionStats = func(_ context.Context, _ bridge.RequestOptions) (*bridge.SessionStats, error) {
+		return &bridge.SessionStats{ContextUsagePct: 80, ContextTokens: 800, ContextWindow: 1000}, nil
+	}
+
+	s.EvaluatePendingNudgesAtStartup(context.Background())
+	if output.sentTextCount() != 1 {
+		t.Fatalf("startup evaluation sentTextCount = %d, want 1 (eligible session nudged at startup)", output.sentTextCount())
+	}
+	// No duplicate on a second startup pass or with the per-turn path.
+	s.EvaluatePendingNudgesAtStartup(context.Background())
+	s.maybeNudgeLongSession(1, 0, 100, 800, 1000, 80)
+	if output.sentTextCount() != 1 {
+		t.Fatalf("duplicate nudge fired; sentTextCount = %d, want 1", output.sentTextCount())
 	}
 }
