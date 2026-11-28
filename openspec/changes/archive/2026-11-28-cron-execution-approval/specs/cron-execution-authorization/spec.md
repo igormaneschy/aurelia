@@ -1,3 +1,7 @@
+## Purpose
+
+Garantir que execuções de cron com efeitos colaterais só ocorram após revisão e autorização explícitas de um humano autenticado, mantendo jobs não aprovados e legados em estado pendente e fail-closed.
+
 ## ADDED Requirements
 
 ### Requirement: Cron execution authorization is independent of job text

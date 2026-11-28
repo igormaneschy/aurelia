@@ -47,7 +47,7 @@ non-blocking and were addressed (owner flag embedded in the pipeline scheduling
 examples, timeout and warning ordering in scheduled-agent refresh, redaction
 note documented). Live
 NAS/Telegram validation is complete and the change was promoted to `main` as
-v0.56.0 on 2026-11-28. The OpenSpec change is not archived yet.
+v0.56.0 on 2026-11-28. The OpenSpec change was archived on 2026-11-28.
 
 ## 0. Blocking threat model and implementation design
 
@@ -78,4 +78,4 @@ v0.56.0 on 2026-11-28. The OpenSpec change is not archived yet.
 - [x] 3.1 Run targeted regression and race tests, `go build ./...`, `go test ./... -short`, `go vet ./...`, `git diff --check`, and strict OpenSpec validation. Last recorded run 2026-11-28: `go test -race ./internal/cron ./internal/telegram ./internal/pipeline ./cmd/aurelia -short`, `go test ./... -short`, build, vet and strict change validation passed. `git diff --check` checked tracked changes; new untracked files were checked with `gofmt -l` and a trailing-whitespace scan. Re-run all gates after further edits.
 - [x] 3.2 Perform explicit security and backend reviews against the validation contract and resolve findings. Both reviews (DeepSeek V4 Pro, 2026-11-28) returned **Approved**. The security callback-format HIGH was withdrawn as a false positive after the telebot contract was verified; the backend duplicate-dispatch HIGH was closed with `definition_revision`. Remaining notes were non-blocking and addressed or documented.
 - [x] 3.3 After committing code on the feature branch, deploy to the NAS via `make deploy`; verify the systemd service and test approved, rejected and pending jobs through the actual supported surface. Do not run a local daemon. Deployed 2026-11-28 from feature commit `afa2434`: `aurelia.service` is active and the schema migration created the approval tables/triggers/`definition_revision`. Live Telegram acceptance passed: the approved Bitcoin one-shot ran 19:39–19:40 UTC and delivered (status `success`); a one-shot that became due without approval stayed `review-pending`, with no claim, execution or delivery; an approved-then-revoked one-shot had its approval removed and stayed pending. No cron/approval errors in the journal.
-- [x] 3.4 Promote to stable after successful live validation; obtain user approval before merging to main and before version/changelog release bookkeeping. Promoted to `main` as **v0.56.0** on 2026-11-28 after live validation; tag created locally. Push to `origin` pending confirmation.
+- [x] 3.4 Promote to stable after successful live validation; obtain user approval before merging to main and before version/changelog release bookkeeping. Promoted to `main` as **v0.56.0** on 2026-11-28 after live validation; tag and branches pushed to `origin`.
