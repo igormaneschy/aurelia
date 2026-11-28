@@ -606,7 +606,8 @@ Full guide (authoritative): [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md)
 
 ## Current State
 
-- **v0.55.7** on `main` (released 2026-11-28) — see [CHANGELOG.md](CHANGELOG.md)
+- **v0.56.0** on `main` (released 2026-11-28) — see [CHANGELOG.md](CHANGELOG.md)
+- Cron jobs require human approval via private Telegram `/cron review <id>` before execution; see [docs/CRON_APPROVAL.md](docs/CRON_APPROVAL.md)
 - Deploy runs only on the NAS via `make deploy` (SSH → systemd user unit); there is no local daemon fallback
 - Next release: TBD
 - Canonical repository: `https://github.com/igormaneschy/aurelia`
