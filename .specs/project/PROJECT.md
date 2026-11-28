@@ -52,12 +52,12 @@ The strategic differentiator is the persistent Telegram/desktop product layer: i
 - **Cross-platform** — CI and development target macOS, Windows, and Linux
 - **No Docker** — Single binary deployment, no container orchestration
 
-## Current State (June 2026 — v0.39.0)
+## Current State (2026-11-28 — v0.56.0)
 
 ### Core operational
 - **Pipeline:** message → prompt assembly → bridge (PI SDK) → reply (Telegram/desktop). No planning mode, no `aurelia-plan`, no Aurelia-side orchestrator.
 - Persona: IDENTITY + SOUL + USER; Prompt Profiles via `/mode`, `@profile`, `/agents` (Phase 2: user-private profiles, TUI parity — v0.39.0)
-- Cron, multi-modal input (text/photo/voice/docs), session resume via PI `session_file`
+- Cron with human approval before execution (v0.56.0), multi-modal input (text/photo/voice/docs), session resume via PI `session_file`
 - TUI Sprint J complete: IPC, multi-session, vision, attachments, tool activity (`v0.35.0+`)
 - Tool monitoring, observability (`run_id`, run_events), security guard-rails, project binding
 
@@ -67,13 +67,15 @@ The strategic differentiator is the persistent Telegram/desktop product layer: i
 ### Removed (v0.38.0)
 - `internal/orchestrator/`, `aurelia-plan` interception, pending plans, `/execute` — PI SDK owns agentic execution
 
-### Prioridade actual (2026-11-27) — remediação antes de Multi-SDK
+### Prioridade atual (2026-11-28, v0.56.0) — remediação antes de Multi-SDK
 
-A prioridade é executar as correções de `.specs/project/REVIEW_2026_11.md`,
-começando pela change `session-continuity-integrity` (AUR-001/002/003). O track
-Multi-SDK só é reavaliado depois das workstreams de `REVIEW_2026_11.md`
-(integrity → recovery/runtime → context/observability → desktop parity →
-cross-surface fase 1).
+A prioridade é continuar a remediação de `.specs/project/REVIEW_2026_11.md`.
+`session-continuity-integrity` (AUR-001/002/003, v0.55.6),
+`session-recovery-consistency` (AUR-004/007/008/009/010, v0.55.7) e
+`cron-execution-approval` (AUR-028, v0.56.0) estão concluídas. A próxima
+workstream é `runtime-cron-hardening` (first slice AUR-025/029/030/031/032);
+depois context/observability, desktop parity e cross-surface fase 1. O track
+Multi-SDK só é reavaliado depois destas workstreams.
 
 **Multi-SDK — histórico/deferido.** Plano unificado:
 `.specs/features/multi-sdk/`. A Phase A (`ProjectWorkState`) foi implementada em
@@ -101,7 +103,8 @@ Ver `.specs/project/ROADMAP.md`. Resumo:
 
 ```
 Foundation + TUI + cwd_overlay por slug  →  ✅
-Remediação REVIEW_2026_11 (AUR-001/002/003) →  📋 próximo
+Remediação REVIEW_2026_11:
+  integrity ✅ → recovery ✅ → cron runtime 🚧 próximo
 Reavaliar Multi-SDK                        →  depois da remediação
 Phase B–D (engine/harness/2º harness)      →  deferidas
 ```

@@ -20,11 +20,16 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 
 ## Current Evolution Track
 
-> **Prioridade actual (2026-11-27):** executar as correções de
-> `.specs/project/REVIEW_2026_11.md` — começando por
-> `session-continuity-integrity` — antes de reavaliar o track Multi-SDK.
-> Phase A **não** é trabalho pendente: `ProjectWorkState` foi implementado em
-> Julho de 2026 e removido na consolidação de memória de 2026-11-08. Ver §13.
+> **Prioridade actual (2026-11-28, v0.56.0):** continuar a remediação de
+> `.specs/project/REVIEW_2026_11.md`. `session-continuity-integrity` (v0.55.6),
+> `session-recovery-consistency` (v0.55.7) e `cron-execution-approval`
+> (AUR-028, v0.56.0) estão concluídas. A próxima workstream é
+> `runtime-cron-hardening` — primeira slice AUR-025/029/030/031/032; o
+> restante (incluindo concorrência AUR-024 e retry AUR-027) fica para
+> follow-ups depois de medição/decisão. O track Multi-SDK permanece deferido até a
+> remediação. Phase A **não** é trabalho pendente: `ProjectWorkState` foi
+> implementado em Julho de 2026 e removido na consolidação de memória de
+> 2026-11-08. Ver §13.
 
 Aurelia continua sendo um **personal agent persistente via Telegram e TUI**, com PI SDK como motor de execução agentica e Go como camada de produto: Telegram/TUI UX, identidade/persona, memória operacional, scheduling, project binding, governância e continuidade.
 
@@ -427,7 +432,10 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 | Phase | Priority | Spec | Status | Entrega |
 |-------|:--------:|------|:------:|---------|
 | — | — | `project-scoped-memory/` | ✅ | `cwd_overlay` por `projectSlug` |
-| — | **P0 actual** | `.specs/project/REVIEW_2026_11.md` + `session-continuity-integrity` | 🚧 Planeada | Correções AUR-001/002/003 primeiro |
+| — | ✅ | `session-continuity-integrity` | ✅ v0.55.6 | AUR-001/002/003 |
+| — | ✅ | `session-recovery-consistency` | ✅ v0.55.7 | AUR-004/007/008/009/010 |
+| — | ✅ | `cron-execution-approval` | ✅ v0.56.0 | AUR-028 |
+| — | **P0 actual** | `runtime-cron-hardening` — first slice | 🚧 Proposta | AUR-025/029/030/031/032; AUR-024/026/027/033–041 em follow-ups |
 | **A** | — | `project-work-state/` | 🗄️ Histórica | `ProjectWorkState` implementado em Julho/2026 e removido em 2026-11-08; não reimplementar |
 | **B** | Deferida | `bridge-adapter-interface/` | 📋 Draft | Reavaliar Multi-SDK após a remediação |
 | **C** | Deferida | `prompt-profiles/` Phase 3 + `multi-sdk/design.md` | 🟡 Partial | Reavaliar Multi-SDK após a remediação |
@@ -435,10 +443,11 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 | — | P2 | `long-flow-ux-v2/` | Proposed | Polish sessões longas Telegram |
 | — | P3 | Efficiency audit | Partial | project index roots, receipts rotation |
 
-**Ordem:** `REVIEW_2026_11.md` (integrity → recovery/runtime por risco →
-context/observability depois de medir → desktop parity → cross-surface fase 1
-via ai-memory) → reavaliar Multi-SDK → B → C → (D). B e C podem paralelizar com
-cuidado (ficheiros distintos) apenas depois da reavaliação.
+**Ordem:** `REVIEW_2026_11.md` — integrity ✅ → recovery ✅ →
+runtime-cron-hardening (próxima) → context/observability depois de medir →
+desktop parity → cross-surface fase 1 via ai-memory → reavaliar Multi-SDK →
+B → C → (D). B e C podem paralelizar com cuidado (ficheiros distintos) apenas
+depois da reavaliação.
 
 **Superseded specs (do not implement):** `agent-orchestration-execution/`, `plan-mode-architecture/`, `auto-skills/`, `agent-comms/`, `wiki-memory/` (gateway interno).
 
