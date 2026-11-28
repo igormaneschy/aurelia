@@ -8,7 +8,7 @@ import (
 func scanCronJob(scanner interface{ Scan(dest ...any) error }) (*CronJob, error) {
 	var job CronJob
 	var runAt, lastRunAt, nextRunAt sql.NullTime
-	var active int
+	var active, approvalRecorded int
 	err := scanner.Scan(
 		&job.ID,
 		&job.OwnerUserID,
@@ -28,11 +28,15 @@ func scanCronJob(scanner interface{ Scan(dest ...any) error }) (*CronJob, error)
 		&job.LastError,
 		&job.CreatedAt,
 		&job.UpdatedAt,
+		&job.definitionRevision,
+		&job.reviewRevision,
+		&approvalRecorded,
 	)
 	if err != nil {
 		return nil, err
 	}
 	job.Active = active == 1
+	job.ApprovalRecorded = approvalRecorded == 1
 	if runAt.Valid {
 		ts := runAt.Time
 		job.RunAt = &ts

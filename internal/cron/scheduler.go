@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -92,6 +93,9 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 	jobCtx, jobCancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer jobCancel()
 	result, runErr := s.runtime.ExecuteJob(jobCtx, job)
+	if errors.Is(runErr, ErrApprovalRequired) {
+		return nil
+	}
 	finishedAt := s.clock.Now().UTC()
 
 	exec := CronExecution{

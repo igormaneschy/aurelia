@@ -1,0 +1,120 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"gopkg.in/telebot.v3"
+
+	"github.com/igormaneschy/aurelia/internal/cron"
+)
+
+func formatCronApproval(review *cron.ApprovalReview) (string, error) {
+	if review == nil {
+		return "", fmt.Errorf("cron review is missing")
+	}
+	job := review.Job
+	schedule := job.CronExpr
+	if job.ScheduleType == "once" && job.RunAt != nil {
+		schedule = job.RunAt.Format(time.RFC3339)
+	}
+	model := review.Model
+	if model == "" {
+		model = "padrão do daemon"
+	}
+	provider := review.Provider
+	if provider == "" {
+		provider = "padrão"
+	}
+	destination := fmt.Sprintf("chat %d, tópico %d", job.TargetChatID, job.TargetThreadID)
+	if job.TargetChatID == 0 {
+		destination = "sem entrega no Telegram (job interno)"
+	}
+	prompt := review.Prompt
+	if prompt == "" {
+		prompt = job.Prompt
+	}
+	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n\nATENÇÃO: se o horário já passou, o job pode executar imediatamente. O bridge adiciona as ferramentas web code_search, fetch_content e get_search_content quando não forem negadas; elas acessam a rede. Ferramentas MCP estão bloqueadas nesta versão; esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
+		job.ID, job.OwnerUserID, destination, job.ScheduleType, schedule,
+		job.Timezone, job.AgentName, model, provider, review.Security.Cwd, prompt, review.Security.Profile,
+		review.Security.Mode, strings.Join(review.AllowedTools, ", "), strings.Join(review.DeniedTools, ", "),
+		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "))
+	if len(text) > 3500 || containsHiddenReviewCharacters(text) {
+		return "", fmt.Errorf("cron job cannot be displayed in full for approval")
+	}
+	return text, nil
+}
+
+func containsHiddenReviewCharacters(text string) bool {
+	for _, r := range text {
+		if unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && r != '\n' && r != '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+func (bc *BotController) sendCronReview(c telebot.Context, jobID string) error {
+	if c.Chat().Type != telebot.ChatPrivate || bc.cronReviews == nil || c.Sender() == nil || !bc.isAllowedUser(c.Sender().ID) {
+		return c.Send("Revisão disponível somente em conversa privada com o bot.")
+	}
+	owner := strconv.FormatInt(safeSenderID(c.Sender()), 10)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	review, err := bc.cronReviews.Begin(ctx, jobID, owner)
+	if err != nil {
+		return c.Send("Não foi possível revisar esse agendamento. Confira o ID completo e o proprietário.")
+	}
+	text, err := formatCronApproval(review)
+	if err != nil {
+		return c.Send("Não é possível mostrar o agendamento completo com segurança. A aprovação foi recusada.")
+	}
+	menu := &telebot.ReplyMarkup{}
+	menu.Inline(menu.Row(menu.Data("Aprovar este job", "cron_approve", review.Token)))
+	return c.Send(text, menu)
+}
+
+func (bc *BotController) revokeCronApproval(c telebot.Context, jobID string) error {
+	if c.Chat().Type != telebot.ChatPrivate || bc.cronReviews == nil || c.Sender() == nil || !bc.isAllowedUser(c.Sender().ID) {
+		return c.Send("Revogação disponível somente em conversa privada autorizada.")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := bc.cronReviews.Revoke(ctx, jobID, strconv.FormatInt(c.Sender().ID, 10)); err != nil {
+		return c.Send("Aprovação não encontrada para esse agendamento.")
+	}
+	return c.Send("Aprovação revogada para execuções futuras. Uma execução já iniciada não é cancelada.")
+}
+
+// parseCronApprovalToken accepts the bare payload delivered by telebot's
+// unique-handler dispatch and, defensively, the raw "\f<unique>|<payload>"
+// form some callback paths expose. The token itself remains a 32-char hex map
+// key; anything else is rejected by Confirm.
+func parseCronApprovalToken(data string) string {
+	data = strings.TrimPrefix(data, "\f")
+	if idx := strings.LastIndexByte(data, '|'); idx >= 0 {
+		data = data[idx+1:]
+	}
+	return data
+}
+
+func (bc *BotController) handleCronApproval(c telebot.Context) error {
+	if c.Callback() == nil || c.Chat() == nil || c.Chat().Type != telebot.ChatPrivate || c.Sender() == nil || !bc.isAllowedUser(c.Sender().ID) || bc.cronReviews == nil {
+		return nil
+	}
+	_ = c.Respond(&telebot.CallbackResponse{})
+	data := parseCronApprovalToken(c.Data())
+	if len(data) != 32 {
+		return c.Send("Confirmação inválida.")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := bc.cronReviews.Confirm(ctx, data, strconv.FormatInt(c.Sender().ID, 10)); err != nil {
+		return c.Send("Revisão expirada ou alterada. Revise o job novamente.")
+	}
+	return c.Edit("Agendamento aprovado. Ele executará conforme o agendamento e as permissões revisadas.")
+}

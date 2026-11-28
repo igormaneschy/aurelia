@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/cron"
 	"github.com/igormaneschy/aurelia/internal/runtime"
 )
@@ -41,13 +42,16 @@ func runCronCLI(args []string) error {
 		expr := args[1]
 		prompt := args[2]
 		chatID := parseChatIDFlag(args[3:])
-		ownerUserID := parseOwnerUserIDFlag(args[3:])
+		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[3:]))
+		if err != nil {
+			return err
+		}
 		cwd := parseCwdFlag(args[3:])
 		jobID, err := svc.AddRecurringJob(ctx, ownerUserID, chatID, 0, expr, prompt, cwd, "")
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Cron job created: %s\n", jobID)
+		fmt.Printf("Cron job created: %s. Review in a private Telegram chat with /cron review %s before execution.\n", jobID, jobID)
 		return nil
 
 	case "once":
@@ -58,13 +62,16 @@ func runCronCLI(args []string) error {
 		timestamp := args[1]
 		prompt := args[2]
 		chatID := parseChatIDFlag(args[3:])
-		ownerUserID := parseOwnerUserIDFlag(args[3:])
+		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[3:]))
+		if err != nil {
+			return err
+		}
 		cwd := parseCwdFlag(args[3:])
 		jobID, err := svc.AddOnceJob(ctx, ownerUserID, chatID, 0, timestamp, prompt, cwd)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("One-time job created: %s\n", jobID)
+		fmt.Printf("One-time job created: %s. Review in a private Telegram chat with /cron review %s before execution.\n", jobID, jobID)
 		return nil
 
 	case "list":
@@ -92,7 +99,11 @@ func runCronCLI(args []string) error {
 			if j.Cwd != "" {
 				cwd = fmt.Sprintf("  cwd=%s", j.Cwd)
 			}
-			fmt.Printf("  %s  [%s]  active=%t  schedule=%s%s  prompt=%s\n", shortID(j.ID), j.ScheduleType, j.Active, schedule, cwd, j.Prompt)
+			approval := "review-pending"
+			if j.ApprovalRecorded {
+				approval = "review-recorded"
+			}
+			fmt.Printf("  %s  [%s]  active=%t  approval=%s  schedule=%s%s  prompt=%s\n", j.ID, j.ScheduleType, j.Active, approval, schedule, cwd, j.Prompt)
 		}
 		return nil
 
@@ -129,6 +140,24 @@ func runCronCLI(args []string) error {
 	default:
 		return printCronUsage()
 	}
+}
+
+// resolveCronOwnerUserID requires a human owner so the job can be reviewed.
+// An explicit flag wins; otherwise the configured default owner is used.
+// A job without an owner could never be approved and must not be created.
+func resolveCronOwnerUserID(resolver *runtime.PathResolver, flagValue string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	cfg, err := config.Load(resolver)
+	if err != nil {
+		return "", fmt.Errorf("load config to resolve default owner: %w", err)
+	}
+	ownerID := cfg.DefaultOwnerUserIDOrFallback()
+	if ownerID <= 0 {
+		return "", fmt.Errorf("--owner-user-id is required: no default owner is configured")
+	}
+	return strconv.FormatInt(ownerID, 10), nil
 }
 
 func parseChatIDFlag(args []string) int64 {
@@ -175,6 +204,9 @@ func printCronUsage() error {
 		"  aurelia cron del <job-id> [--owner-user-id <id>]",
 		"  aurelia cron pause <job-id> [--owner-user-id <id>]",
 		"  aurelia cron resume <job-id> [--owner-user-id <id>]",
+		"",
+		"Approval is granted only in a private Telegram chat: /cron review <full job id>.",
+		"CLI flags cannot approve a job; jobs without recorded review do not execute.",
 	}
 	fmt.Println(strings.Join(usage, "\n"))
 	return nil

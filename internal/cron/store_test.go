@@ -230,6 +230,13 @@ func TestSQLiteCronStore_ListDueJobs_ReturnsOnlyActiveDueJobsOrderedByNextRun(t 
 		if err := store.CreateJob(ctx, job); err != nil {
 			t.Fatalf("CreateJob(%s) error = %v", job.ID, err)
 		}
+		fingerprint, err := approvalFingerprint(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.saveApproval(ctx, job.ID, job.OwnerUserID, fingerprint, fingerprint); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	dueJobs, err := store.ListDueJobs(ctx, now, 10)

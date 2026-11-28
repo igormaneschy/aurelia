@@ -76,6 +76,7 @@ func (bc *BotController) registerContentRoutes() {
 	bc.bot.Handle("/forgetme", bc.handleForgetMeCommand)
 	bc.bot.Handle("\fforget_me_confirm", bc.handleForgetMeConfirm)
 	bc.bot.Handle("\fforget_me_cancel", bc.handleForgetMeCancel)
+	bc.bot.Handle("\fcron_approve", bc.handleCronApproval)
 	bc.bot.Handle(telebot.OnCallback, bc.handleModelCallback)
 	bc.bot.Handle(telebot.OnText, bc.handleText)
 	bc.bot.Handle(telebot.OnPhoto, bc.handlePhoto)
@@ -342,6 +343,12 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 	chatID := c.Chat().ID
 	threadID := c.Message().ThreadID
 	text := c.Message().Text
+	if strings.HasPrefix(text, "/cron review ") {
+		return bc.sendCronReview(c, strings.TrimSpace(strings.TrimPrefix(text, "/cron review ")))
+	}
+	if strings.HasPrefix(text, "/cron revoke ") {
+		return bc.revokeCronApproval(c, strings.TrimSpace(strings.TrimPrefix(text, "/cron revoke ")))
+	}
 
 	// Resolve sender's profile timezone for recurring cron jobs.
 	// userTimezone validates the IANA name and falls back to UTC on any

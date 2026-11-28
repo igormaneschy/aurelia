@@ -40,6 +40,7 @@ type BotController struct {
 	persona            *persona.CanonicalIdentityService
 	stt                stt.Transcriber
 	cronHandler        *CronCommandHandler
+	cronReviews        *cron.ApprovalReviews
 	sessions           *session.Store
 	resolver           *runtime.PathResolver
 	personasDir        string
@@ -193,6 +194,10 @@ func NewBotController(
 // user changes the default model via /model. The callback is expected to
 // re-export the API key env vars for the new provider so the bridge picks
 // them up on the next query.
+func (bc *BotController) SetCronApprovalReviews(reviews *cron.ApprovalReviews) {
+	bc.cronReviews = reviews
+}
+
 func (bc *BotController) SetProviderEnvRefresher(f func()) {
 	bc.refreshProviderEnv = f
 }

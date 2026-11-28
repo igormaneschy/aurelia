@@ -2,6 +2,7 @@ package cron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +20,9 @@ import (
 // BridgeCronRuntime executes cron jobs via the Claude Code bridge,
 // resolving agent config from the registry and injecting persona prompt.
 type bridgeSyncFunc func(ctx context.Context, req bridge.Request) (*bridge.Event, error)
+type approvalVerifier func(context.Context, CronJob, bridge.Request) (bool, error)
+
+var ErrApprovalRequired = errors.New("cron job requires human approval")
 
 type BridgeCronRuntime struct {
 	execute         bridgeSyncFunc
@@ -31,6 +35,7 @@ type BridgeCronRuntime struct {
 	exePath         string // path to the aurelia binary for CLI instructions
 	userResolver    persona.UserPromptResolver
 	secCfg          *security.SecurityConfig
+	verifyApproval  approvalVerifier
 }
 
 // AgentRegistry resolves agent definitions by name.
@@ -70,6 +75,29 @@ func NewBridgeCronRuntime(
 // SetDelivery configures a callback invoked after each job execution.
 func (r *BridgeCronRuntime) SetDelivery(fn DeliveryFunc) {
 	r.deliver = fn
+}
+
+// SetApprovalStore configures verification of a reviewed job and request.
+// Without a store cron execution stays blocked.
+func (r *BridgeCronRuntime) SetApprovalStore(store *SQLiteCronStore) {
+	if store == nil {
+		r.verifyApproval = nil
+		return
+	}
+	r.verifyApproval = func(ctx context.Context, job CronJob, request bridge.Request) (bool, error) {
+		fingerprint, err := approvalRequestFingerprint(request)
+		if err != nil {
+			return false, err
+		}
+		approved, err := store.claimApprovedDispatch(ctx, job, fingerprint)
+		if err != nil || approved {
+			return approved, err
+		}
+		if err := store.discardMismatchedApproval(ctx, job, fingerprint); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
 }
 
 // SetExePath configures the path to the aurelia binary used in the cron
@@ -168,7 +196,7 @@ func validateCronCwd(raw string) (string, error) {
 // instructions and global memory, then executes via Bridge.
 func (r *BridgeCronRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
 	result, err := r.runJob(ctx, job)
-	if r.deliver != nil {
+	if r.deliver != nil && !errors.Is(err, ErrApprovalRequired) {
 		if deliverErr := r.deliver(ctx, job, result, err); deliverErr != nil {
 			return result, deliverErr
 		}
@@ -180,6 +208,33 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 	if r.execute == nil {
 		return nil, fmt.Errorf("bridge is required")
 	}
+	request, err := r.prepareJobRequest(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	if r.verifyApproval == nil {
+		return nil, ErrApprovalRequired
+	}
+	approved, err := r.verifyApproval(ctx, job, request)
+	if err != nil {
+		return nil, fmt.Errorf("%w: verify approval: %w", ErrApprovalRequired, err)
+	}
+	if !approved {
+		return nil, ErrApprovalRequired
+	}
+	ev, err := r.execute(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("bridge execute: %w", err)
+	}
+	if ev.Type == "error" {
+		return nil, fmt.Errorf("bridge error: %s", ev.Message)
+	}
+	return &ExecutionResult{
+		Output: ev.Content, SessionID: ev.SessionID, CostUSD: ev.CostUSD, NumTurns: ev.NumTurns,
+	}, nil
+}
+
+func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) (bridge.Request, error) {
 	var basePrompt string
 	var err error
 	if r.userResolver != nil && job.OwnerUserID != "" {
@@ -196,7 +251,7 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 		basePrompt, err = r.persona.BuildPrompt()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("build persona prompt: %w", err)
+		return bridge.Request{}, fmt.Errorf("build persona prompt: %w", err)
 	}
 
 	sections := []string{basePrompt}
@@ -389,25 +444,15 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 	opts.ThreadID = job.TargetThreadID
 	opts.UserID = ownerNumeric
 	opts.AllowedTools = allowedTools
+	if err := constrainCronTools(&opts); err != nil {
+		return bridge.Request{}, err
+	}
 
-	ev, err := r.execute(ctx, bridge.Request{
+	return bridge.Request{
 		Command:  "query",
 		Prompt:   scrubbedPrompt,
 		Options:  opts,
 		Priority: bridge.PriorityCron,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("bridge execute: %w", err)
-	}
-	if ev.Type == "error" {
-		return nil, fmt.Errorf("bridge error: %s", ev.Message)
-	}
-
-	return &ExecutionResult{
-		Output:    ev.Content,
-		SessionID: ev.SessionID,
-		CostUSD:   ev.CostUSD,
-		NumTurns:  ev.NumTurns,
 	}, nil
 }
 
@@ -443,6 +488,8 @@ Use the Aurelia cron CLI for ALL scheduling. Internal scheduling tools die with 
 - Recurring: `+"`%s cron add \"<cron-expr>\" \"<prompt>\" %s`"+`
 - One-time: `+"`%s cron once \"<ISO-timestamp>\" \"<prompt>\" %s`"+`
 - List: `+"`%s cron list %s`"+` | Delete: `+"`%s cron del <id>`"+`
+
+Follow-up jobs require the user's review before execution. They stay pending until the user approves them in a private Telegram chat with /cron review <id>. Always tell the user the full job ID and that /cron review is required.
 
 Cron prompts are ACTION instructions (not content). They run in isolated sessions with no history. Prefer --cwd for project jobs instead of encoding "Set cwd to ..." inside the prompt. The --chat-id flag is required.%s`,
 		bin, flags,

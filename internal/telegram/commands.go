@@ -650,9 +650,9 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 
 	switch parsed.Type {
 	case "cron":
-		return fmt.Sprintf("Agendamento recorrente criado (`%s`)\nSchedule: `%s`\nPrompt: %s", jobID, parsed.CronExpr, parsed.Prompt), nil
+		return fmt.Sprintf("Agendamento recorrente criado (`%s`)\nSchedule: `%s`\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.CronExpr, parsed.Prompt, jobID), nil
 	default:
-		return fmt.Sprintf("Agendamento pontual criado (`%s`)\nQuando: %s\nPrompt: %s", jobID, parsed.RunAt, parsed.Prompt), nil
+		return fmt.Sprintf("Agendamento pontual criado (`%s`)\nQuando: %s\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.RunAt, parsed.Prompt, jobID), nil
 	}
 }
 

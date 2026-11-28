@@ -25,7 +25,26 @@ func (s *SQLiteCronStore) initialize() error {
 		last_status TEXT NOT NULL DEFAULT 'idle',
 		last_error TEXT NOT NULL DEFAULT '',
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		definition_revision INTEGER NOT NULL DEFAULT 0
+	);
+
+	CREATE TABLE IF NOT EXISTS cron_job_approvals (
+		job_id TEXT PRIMARY KEY REFERENCES cron_jobs(id) ON DELETE CASCADE,
+		owner_user_id TEXT NOT NULL,
+		definition_hash TEXT NOT NULL,
+		policy_hash TEXT NOT NULL,
+		approved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS cron_job_review_versions (
+		job_id TEXT PRIMARY KEY REFERENCES cron_jobs(id) ON DELETE CASCADE,
+		revision INTEGER NOT NULL DEFAULT (abs(random()))
+	);
+
+	CREATE TABLE IF NOT EXISTS cron_job_dispatch_claims (
+		job_id TEXT PRIMARY KEY REFERENCES cron_jobs(id) ON DELETE CASCADE,
+		claimed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
 
 	CREATE TABLE IF NOT EXISTS cron_executions (
@@ -57,11 +76,53 @@ func (s *SQLiteCronStore) initialize() error {
 		"ALTER TABLE cron_jobs ADD COLUMN cwd TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE cron_jobs ADD COLUMN agent_name TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE cron_jobs ADD COLUMN timezone TEXT DEFAULT ''",
+		"ALTER TABLE cron_jobs ADD COLUMN definition_revision INTEGER NOT NULL DEFAULT 0",
 	} {
 		_, err := s.db.Exec(col)
 		if err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return fmt.Errorf("migration: %w", err)
 		}
+	}
+
+	_, err = s.db.Exec(`CREATE TRIGGER IF NOT EXISTS cron_job_definition_invalidates_approval
+		AFTER UPDATE OF owner_user_id, target_chat_id, target_thread_id, cwd, agent_name,
+			timezone, schedule_type, cron_expr, run_at, prompt ON cron_jobs
+		WHEN OLD.owner_user_id IS NOT NEW.owner_user_id
+			OR OLD.target_chat_id IS NOT NEW.target_chat_id
+			OR OLD.target_thread_id IS NOT NEW.target_thread_id
+			OR OLD.cwd IS NOT NEW.cwd OR OLD.agent_name IS NOT NEW.agent_name
+			OR OLD.timezone IS NOT NEW.timezone OR OLD.schedule_type IS NOT NEW.schedule_type
+			OR OLD.cron_expr IS NOT NEW.cron_expr OR OLD.run_at IS NOT NEW.run_at
+			OR OLD.prompt IS NOT NEW.prompt
+		BEGIN
+			DELETE FROM cron_job_approvals WHERE job_id = NEW.id;
+		END`)
+	if err != nil {
+		return fmt.Errorf("create cron approval invalidation trigger: %w", err)
+	}
+
+	// definition_revision isolates "the job definition changed" from approval
+	// bookkeeping. Approving the same definition again must not make an
+	// in-flight completion look stale and cause a duplicate dispatch.
+	_, err = s.db.Exec(`CREATE TRIGGER IF NOT EXISTS cron_job_definition_revision_on_change
+		AFTER UPDATE OF owner_user_id, target_chat_id, target_thread_id, cwd, agent_name,
+			timezone, schedule_type, cron_expr, run_at, prompt ON cron_jobs
+		WHEN OLD.owner_user_id IS NOT NEW.owner_user_id
+			OR OLD.target_chat_id IS NOT NEW.target_chat_id
+			OR OLD.target_thread_id IS NOT NEW.target_thread_id
+			OR OLD.cwd IS NOT NEW.cwd OR OLD.agent_name IS NOT NEW.agent_name
+			OR OLD.timezone IS NOT NEW.timezone OR OLD.schedule_type IS NOT NEW.schedule_type
+			OR OLD.cron_expr IS NOT NEW.cron_expr OR OLD.run_at IS NOT NEW.run_at
+			OR OLD.prompt IS NOT NEW.prompt
+		BEGIN
+			UPDATE cron_jobs SET definition_revision = definition_revision + 1 WHERE id = NEW.id;
+		END`)
+	if err != nil {
+		return fmt.Errorf("create cron definition revision trigger: %w", err)
+	}
+
+	if err := s.initializeReviewVersions(); err != nil {
+		return err
 	}
 
 	// Index for ListDueJobs query
