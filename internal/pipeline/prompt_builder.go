@@ -80,7 +80,7 @@ func (bc *Service) buildSystemPrompt(userText string, profile *profiles.PromptPr
 	}
 
 	// Cron scheduling instructions
-	cronSection := bc.buildCronInstructions(chatID)
+	cronSection := bc.buildCronInstructions(chatID, userID)
 	sections = append(sections, cronSection)
 
 	// Surface interaction instructions — dispatch by entrypoint
@@ -579,12 +579,20 @@ func escapeUntrusted(s string) string {
 }
 
 // buildCronInstructions returns the system prompt section for cron scheduling.
-func (bc *Service) buildCronInstructions(chatID int64) string {
+// The owner flag is embedded when the authenticated user is known, so a
+// follow-up job is attributed to its requester instead of the default owner.
+func (bc *Service) buildCronInstructions(chatID, userID int64) string {
 	bin := "aurelia"
 	if bc.exePath != "" {
 		bin = bc.exePath
 	}
 	chatFlag := fmt.Sprintf("--chat-id %d", chatID)
+	createFlags := chatFlag
+	ownerNote := "The --chat-id flag is required. If scheduling for yourself, include --owner-user-id <your_user_id>."
+	if userID > 0 {
+		createFlags = fmt.Sprintf("%s --owner-user-id %d", chatFlag, userID)
+		ownerNote = "The --chat-id and --owner-user-id flags are required."
+	}
 
 	return fmt.Sprintf(`## Scheduling Tasks
 
@@ -594,10 +602,12 @@ Use the Aurelia cron CLI for ALL scheduling. Internal scheduling tools die with 
 - One-time: `+"`%s cron once \"<ISO-timestamp>\" \"<prompt>\" %s`"+`
 - List: `+"`%s cron list %s`"+` | Delete: `+"`%s cron del <id>`"+` | Pause/Resume: `+"`%s cron pause|resume <id>`"+`
 
-Cron prompts are ACTION instructions (not content). They run in isolated sessions with no history. The --chat-id flag is required. If scheduling for yourself, include --owner-user-id <your_user_id>.`,
+Follow-up jobs require the user's review before execution. They stay pending until the user approves them in a private Telegram chat with /cron review <id>. Always tell the user the full job ID and that /cron review is required.
+
+Cron prompts are ACTION instructions (not content). They run in isolated sessions with no history. %s`,
+		bin, createFlags,
+		bin, createFlags,
 		bin, chatFlag,
-		bin, chatFlag,
-		bin, chatFlag,
-		bin, bin,
+		bin, bin, ownerNote,
 	)
 }

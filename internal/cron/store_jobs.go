@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -39,32 +40,27 @@ func (s *SQLiteCronStore) CreateJob(ctx context.Context, job CronJob) error {
 }
 
 // UpdateJobTx updates a cron job within an existing transaction.
+// A concurrent definition edit or pause wins over stale run completion.
+// Re-approval of the same definition does not, otherwise a once job could be
+// dispatched twice when its owner approves it again while the first run is
+// still finishing.
 func (s *SQLiteCronStore) UpdateJobTx(ctx context.Context, tx *sql.Tx, job CronJob) error {
-	_, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		UPDATE cron_jobs
-		SET owner_user_id = ?, target_chat_id = ?, target_thread_id = ?, cwd = ?, agent_name = ?, timezone = ?, schedule_type = ?, cron_expr = ?, run_at = ?, prompt = ?, active = ?,
-			last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-	`,
-		job.OwnerUserID,
-		job.TargetChatID,
-		job.TargetThreadID,
-		job.Cwd,
-		job.AgentName,
-		job.Timezone,
-		job.ScheduleType,
-		job.CronExpr,
-		job.RunAt,
-		job.Prompt,
-		boolToInt(job.Active),
-		job.LastRunAt,
-		job.NextRunAt,
-		job.LastStatus,
-		job.LastError,
-		job.ID,
-	)
+		SET active = ?, last_run_at = ?, next_run_at = ?, last_status = ?,
+		    last_error = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND active = 1 AND definition_revision = ?
+	`, boolToInt(job.Active), job.LastRunAt, job.NextRunAt, job.LastStatus,
+		job.LastError, job.ID, job.definitionRevision)
 	if err != nil {
 		return fmt.Errorf("update cron job: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify cron job update: %w", err)
+	}
+	if updated == 0 {
+		log.Printf("cron: job %s changed or paused during execution; completion state not applied", job.ID)
 	}
 	return nil
 }
@@ -144,7 +140,10 @@ func (s *SQLiteCronStore) ResolveJobID(ctx context.Context, prefix string) (stri
 func (s *SQLiteCronStore) GetJob(ctx context.Context, jobID string) (*CronJob, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at
+		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
+		       definition_revision,
+		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
+		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
 		FROM cron_jobs WHERE id = ?
 	`, jobID)
 	job, err := scanCronJob(row)
@@ -160,7 +159,10 @@ func (s *SQLiteCronStore) GetJob(ctx context.Context, jobID string) (*CronJob, e
 func (s *SQLiteCronStore) ListJobsByChat(ctx context.Context, chatID int64) ([]CronJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at
+		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
+		       definition_revision,
+		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
+		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
 		FROM cron_jobs
 		WHERE target_chat_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -177,7 +179,10 @@ func (s *SQLiteCronStore) ListJobsByChat(ctx context.Context, chatID int64) ([]C
 func (s *SQLiteCronStore) ListJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at
+		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
+		       definition_revision,
+		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
+		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
 		FROM cron_jobs
 		WHERE owner_user_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -195,7 +200,10 @@ func (s *SQLiteCronStore) ListJobsByOwner(ctx context.Context, ownerUserID strin
 func (s *SQLiteCronStore) GetJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) (*CronJob, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at
+		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
+		       definition_revision,
+		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
+		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
 		FROM cron_jobs WHERE id = ? AND owner_user_id = ?
 	`, jobID, ownerUserID)
 	job, err := scanCronJob(row)
@@ -264,9 +272,13 @@ func (s *SQLiteCronStore) ListDueJobs(ctx context.Context, now time.Time, limit 
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at
+		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
+		       definition_revision,
+		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
+		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
 		FROM cron_jobs
 		WHERE active = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
+		AND EXISTS (SELECT 1 FROM cron_job_approvals a WHERE a.job_id = cron_jobs.id)
 		ORDER BY next_run_at ASC, id ASC
 		LIMIT ?
 	`, now.UTC(), limit)

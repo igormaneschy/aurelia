@@ -281,7 +281,7 @@ func bootstrapApp() (*app, error) {
 		}
 	})
 
-	scheduler, err := setupCronScheduler(cronStore, br, agentReg, personaSvc, bot, resolver.Memory(), cfg.DefaultProvider, cfg.DefaultModel, exePath, users.NewResolver(resolver.Root()), &cfg.SecurityConfig)
+	scheduler, err := setupCronScheduler(cronStore, br, agentReg, personaSvc, bot, resolver.Memory(), cfg.DefaultProvider, cfg.DefaultModel, exePath, users.NewResolver(resolver.Root()), cfg.DefaultOwnerUserIDOrFallback(), &cfg.SecurityConfig)
 	if err != nil {
 		if closeErr := onboardingStore.Close(); closeErr != nil {
 			log.Printf("Warning: failed to close onboarding store: %v", closeErr)
@@ -407,6 +407,7 @@ func setupCronScheduler(
 	defaultModel string,
 	exePath string,
 	userResolver *users.Resolver,
+	defaultOwnerUserID int64,
 	secCfg *security.SecurityConfig,
 ) (*cron.Scheduler, error) {
 	if agentReg == nil {
@@ -423,6 +424,8 @@ func setupCronScheduler(
 	)
 	cronRuntime.SetExePath(exePath)
 	cronRuntime.SetSecurityConfig(secCfg)
+	cronRuntime.SetApprovalStore(cronStore)
+	bot.SetCronApprovalReviews(cron.NewApprovalReviews(cronStore, cronRuntime, nil))
 	if userResolver != nil {
 		cronRuntime.SetUserResolver(userResolver)
 	}
@@ -439,7 +442,7 @@ func setupCronScheduler(
 		return nil, err
 	}
 
-	registerScheduledAgents(cronStore, agentReg)
+	registerScheduledAgents(cronStore, agentReg, defaultOwnerUserID)
 	return scheduler, nil
 }
 
@@ -855,35 +858,59 @@ func buildTranscriber(cfg *config.AppConfig) (stt.Transcriber, error) {
 // registerScheduledAgents syncs agent schedules into the cron store.
 // Uses a deterministic job ID derived from agent name so that restarts
 // skip agents that already have a job registered (idempotent).
-func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry) {
+//
+// Jobs are bound to the configured default owner so the human can review
+// them with /cron review. Registration never creates approval: every
+// scheduled-agent job remains pending until explicitly reviewed.
+func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, defaultOwnerUserID int64) {
 	if reg == nil {
 		return
 	}
+	scheduled := reg.Scheduled()
+	if defaultOwnerUserID <= 0 {
+		for _, a := range scheduled {
+			log.Printf("Warning: scheduled agent %q not registered: no default owner user ID configured, so the job cannot be reviewed", a.Name)
+		}
+		return
+	}
+	owner := strconv.FormatInt(defaultOwnerUserID, 10)
 	svc := cron.NewService(store, nil)
-	for _, a := range reg.Scheduled() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, a := range scheduled {
 		jobID := "scheduled-agent-" + a.Name
 
 		// Skip if a job with this ID already exists.
-		existing, err := store.GetJob(context.Background(), jobID)
+		existing, err := store.GetJob(ctx, jobID)
 		if err != nil {
 			log.Printf("Warning: failed to check existing job for agent %q: %v", a.Name, err)
 			continue
 		}
 		if existing != nil {
+			changed := existing.OwnerUserID != owner || existing.AgentName != a.Name ||
+				existing.Cwd != a.Cwd || existing.ScheduleType != "cron" ||
+				existing.CronExpr != a.Schedule || existing.Prompt != a.Prompt
+			invalidatesApproval := existing.ApprovalRecorded && changed
+			existing.OwnerUserID = owner
 			existing.AgentName = a.Name
 			existing.Cwd = a.Cwd
 			existing.ScheduleType = "cron"
 			existing.CronExpr = a.Schedule
 			existing.Prompt = a.Prompt
-			if err := store.UpdateJob(context.Background(), *existing); err != nil {
+			if err := store.UpdateJob(ctx, *existing); err != nil {
 				log.Printf("Warning: failed to refresh scheduled agent %q metadata: %v", a.Name, err)
+				continue
 			}
-			log.Printf("Scheduled agent %q already registered (job %s), refreshed metadata", a.Name, jobID)
+			if invalidatesApproval {
+				log.Printf("Warning: scheduled agent %q definition changed; its prior approval was invalidated and review is required", a.Name)
+			}
+			log.Printf("Scheduled agent %q already registered (job %s), refreshed metadata; human review is required", a.Name, jobID)
 			continue
 		}
 
-		_, err = svc.CreateJob(context.Background(), cron.CronJob{
+		_, err = svc.CreateJob(ctx, cron.CronJob{
 			ID:           jobID,
+			OwnerUserID:  owner,
 			AgentName:    a.Name,
 			Cwd:          a.Cwd,
 			ScheduleType: "cron",

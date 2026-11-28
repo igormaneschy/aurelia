@@ -48,6 +48,7 @@ func (f *fakePersona) BuildPromptForUser(_ int64, _ persona.UserPromptResolver, 
 
 func testBridgeCronRuntime(executor *fakeBridgeExecutor, registry *fakeRegistry, p *fakePersona, memoryDir, provider, model string) *BridgeCronRuntime {
 	r := NewBridgeCronRuntime(nil, registry, p, memoryDir, provider, model)
+	r.verifyApproval = func(context.Context, CronJob, bridge.Request) (bool, error) { return true, nil }
 	if executor != nil {
 		r.execute = executor.Execute
 	}
@@ -149,6 +150,9 @@ func TestBridgeCronRuntime_InjectsCronInstructionsForTargetChat(t *testing.T) {
 	}
 	if !contains(sp, "/opt/aurelia/bin/aurelia cron add") {
 		t.Fatalf("expected exePath in scheduling instructions:\n%s", sp)
+	}
+	if !contains(sp, "/cron review <id>") {
+		t.Fatalf("expected approval instructions in scheduling instructions:\n%s", sp)
 	}
 }
 
@@ -757,8 +761,8 @@ func TestBridgeCronRuntime_ForwardsSensitivePathsAndAllowedOutsideCWD(t *testing
 	persona := &fakePersona{prompt: "base"}
 
 	cfg := &security.SecurityConfig{
-		Mode:                  security.PolicyWarn,
-		SensitivePathPatterns: []string{".env", "secret"},
+		Mode:                   security.PolicyWarn,
+		SensitivePathPatterns:  []string{".env", "secret"},
 		AllowedOutsideCWDPaths: []string{"/tmp/external"},
 	}
 	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")

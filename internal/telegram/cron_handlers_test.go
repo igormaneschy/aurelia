@@ -3,8 +3,10 @@ package telegram
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/cron"
 )
@@ -284,5 +286,40 @@ func TestCronCommandHandler_HandleText_PropagatesServiceError(t *testing.T) {
 	_, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron add "bad expr" "prompt"`, "")
 	if !errors.Is(err, expectedErr) {
 		t.Fatalf("expected service error %v, got %v", expectedErr, err)
+	}
+}
+
+func TestCronCommandHandler_AddCreatesPendingJob(t *testing.T) {
+	ctx := context.Background()
+	store, err := cron.NewSQLiteCronStore(filepath.Join(t.TempDir(), "cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	handler := NewCronCommandHandler(cron.NewService(store, nil))
+
+	reply, err := handler.HandleText(ctx, "42", 12345, 0, `/cron add "0 9 * * *" "prepare report" --cwd /tmp`, "")
+	if err != nil {
+		t.Fatalf("HandleText() error = %v", err)
+	}
+	if !strings.Contains(reply, "/cron review") {
+		t.Fatalf("creation reply does not point to review: %q", reply)
+	}
+	jobs, err := store.ListJobsByOwner(ctx, "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(jobs))
+	}
+	if jobs[0].ApprovalRecorded {
+		t.Fatal("Telegram-created job started approved")
+	}
+	due, err := store.ListDueJobs(ctx, time.Now().UTC().Add(7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 0 {
+		t.Fatalf("unapproved Telegram job entered the due queue: %+v", due)
 	}
 }

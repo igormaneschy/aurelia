@@ -57,7 +57,7 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Job cron criado com sucesso: `%s`", jobID), nil
+		return fmt.Sprintf("Job cron criado: `%s`. Revise em conversa privada com /cron review %s antes da execução.", jobID, jobID), nil
 	case strings.HasPrefix(rest, "once "):
 		args := splitCronArgs(strings.TrimSpace(strings.TrimPrefix(rest, "once")))
 		if len(args) < 2 {
@@ -67,7 +67,7 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Job pontual criado com sucesso: `%s`", jobID), nil
+		return fmt.Sprintf("Job pontual criado: `%s`. Revise em conversa privada com /cron review %s antes da execução.", jobID, jobID), nil
 	case strings.HasPrefix(rest, "pause "):
 		jobID := strings.TrimSpace(strings.TrimPrefix(rest, "pause"))
 		if jobID == "" {
@@ -101,7 +101,7 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 }
 
 func cronUsage() string {
-	return "Uso: /cron list | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] | /cron pause <id> | /cron resume <id> | /cron del <id>"
+	return "Uso: /cron list | /cron review <id completo> | /cron revoke <id completo> | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] | /cron pause <id> | /cron resume <id> | /cron del <id>"
 }
 
 func splitCronArgs(input string) []string {
@@ -160,7 +160,11 @@ func formatCronJobs(jobs []cron.CronJob) string {
 		if job.Cwd != "" {
 			cwd = fmt.Sprintf(" cwd=%s", job.Cwd)
 		}
-		lines = append(lines, fmt.Sprintf("- `%s` [%s] active=%t status=%s schedule=%s%s prompt=%s", job.ID, job.ScheduleType, job.Active, job.LastStatus, schedule, cwd, job.Prompt))
+		review := "revisão pendente"
+		if job.ApprovalRecorded {
+			review = "revisão registrada; sujeita à validação ao executar"
+		}
+		lines = append(lines, fmt.Sprintf("- `%s` [%s] active=%t status=%s (%s) schedule=%s%s prompt=%s", job.ID, job.ScheduleType, job.Active, job.LastStatus, review, schedule, cwd, job.Prompt))
 	}
 	return strings.Join(lines, "\n")
 }
