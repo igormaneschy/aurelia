@@ -30,12 +30,20 @@ cp bundle.js ../internal/bridge/bundle.js
 
 ## Branch Policy
 
-**All implementations must be done in dedicated branches.** Never commit
-directly to `main`. Changes only reach `main` after:
+**All implementations must be in dedicated branches.** Application code must never
+be committed directly to `main`. Implementation changes reach `main` only after:
 
 1. Implementation in a feature/fix branch
-2. Live validation on the daemon
-3. Explicit promotion by the user
+2. Live validation on the daemon, then promotion to a `stable/*` branch
+3. Explicit user promotion to `main`
+
+**Documentation-only exception.** Changes affecting only Markdown
+documentation/planning artifacts and OpenSpec Markdown
+proposals/designs/tasks/specs may be committed directly to `main` without
+feature/stable branching, live validation, version bump, or a `CHANGELOG.md`
+entry, when the user explicitly approves the commit. Never mix application code
+with documentation in such a direct commit. Run `git diff --check` and the relevant
+OpenSpec validation for OpenSpec changes.
 
 Branch lifecycle:
 ```
@@ -46,7 +54,8 @@ feature/xxx  →  stable/xxx  →  main
 - **feature/*** — Active development. May be rebased, force-pushed, discarded.
 - **stable/*** — Validated and deployed. Only bug fixes during validation.
   Merged to `main` when the user approves promotion.
-- **main** — Production. Only updated via merge from a `stable/*` branch.
+- **main** — Production. Implementation updates only via merge from a `stable/*`
+  branch, except for the trivial-fix exception below.
 
 ## Workflow
 
@@ -54,8 +63,10 @@ feature/xxx  →  stable/xxx  →  main
 2. **Branch** — Create a `feature/<name>` branch from the latest `main`
 3. **Execute** — One atomic task at a time, test-first, commit to feature branch
 4. **Validate** — Run tests, verify completion criteria
-5. **Deploy & Test live** — Rebuild, restart daemon, send a test message in
-   Telegram, verify the change works end-to-end
+5. **Deploy & Test live** — Run `make deploy` (SSH → NAS systemd user unit),
+   send a test message in Telegram, verify the change works end-to-end. Never
+   validate a change with a local launchd deploy — that daemon is disabled and
+   is not the bot.
 6. **Promote to stable** — When feature is working live, merge into a
    `stable/<name>` branch for final validation
 7. **User approval** — The user tests and approves
@@ -74,7 +85,7 @@ commits/pushes to `main` are allowed here, other repos keep the guard.
 # Create stable branch (first time)
 git checkout -b stable/<name> feature/<name>
 
-# Deploy from stable for live validation
+# Deploy from stable for live validation (SSH -> NAS systemd user unit)
 make deploy
 
 # After user approval, merge to main
@@ -95,28 +106,41 @@ git push origin vX.Y.Z
 git push origin stable/<name>
 ```
 
-### Step 6: Build & Restart (mandatory after every commit)
+### Step 6: Deploy to the NAS (mandatory after every code change)
 
-After every commit that changes Go or Bridge code, the binary **must** be rebuilt and the daemon restarted before considering the work done. This prevents testing with a stale binary.
+**Aurelia runs only on the NAS**, as the systemd user unit `aurelia.service`.
+The Mac has no daemon at all — the old launchd agent `com.aurelia.agent` was
+stopped and disabled at the 2026-11-07 cutover, and the Mac only runs the
+desktop client over an SSH streamlocal tunnel. There is no local fallback and
+no return path. Do not build, install or start a local daemon; there is no
+Makefile target for it and doing so never reaches the Telegram bot.
+
+After every commit that changes Go or Bridge code:
 
 ```bash
-# Atomic build + restart via launchd (KeepAlive so launchd respawns automatically)
 make deploy
 ```
 
-This uses `make install` (build → `.new` → `mv` — never corrupts a running binary) followed by `launchctl kickstart -k` which sends SIGTERM and lets launchd restart the daemon with the new binary.
+`make deploy` builds the Linux amd64 binary, uploads it to the NAS over SSH,
+swaps it atomically (`.new` → `mv`, with a timestamped backup of the previous
+binary) and restarts `aurelia.service` via `systemctl --user`. It reads the host
+and user from `~/.aurelia/nas-tunnel.env` (the same values as the desktop
+tunnel); override with `NASH=<host> NAS_USER=<user> make deploy`. If you edited
+`bridge/index.ts`, run `make bridge` **before** `make deploy` so the embedded
+bundle is current.
 
-> **Fallback** (if service is not loaded): `make install` then manually kill + restart via the old sequence below.
+Verify the live daemon after deploying:
 
-**Failure to rebuild + restart will produce false negatives during testing.** Treat this as part of "done".
+```bash
+ssh <nas-host> 'systemctl --user is-active aurelia.service; journalctl --user -u aurelia.service -n 50 --no-pager'
+```
 
-> **Pro tip:** A `post-commit` git hook runs `make deploy` automatically
-> after every commit. It lives in the OpenCode global hooks dir
-> (`~/.config/opencode/tools/git-hooks/post-commit`) because `core.hooksPath`
-> redirects all hooks there and `.git/hooks/post-commit` is never executed.
-> Runs async via `nohup` (never blocks git); output goes to
-> `~/.aurelia/logs/post-commit.log`. If enabled, step 6 is automatic — just
-> commit and the daemon updates itself.
+**There is no automatic deploy.** The old `post-commit` hook was renamed to
+`post-commit.cutover-disabled-20261107` at the cutover and must stay disabled.
+Always run `make deploy` explicitly.
+
+**Failure to deploy to the NAS will produce false negatives during testing.**
+Treat this as part of "done".
 
 ## Architecture constraint
 
@@ -204,6 +228,10 @@ Every change that goes into `main` **must** bump the version and update
 `CHANGELOG.md`. The version bump (patch/minor/major) and changelog entry
 **must be approved by Igor before committing** — propose the bump and
 entry text, wait for confirmation, then commit.
+
+**Documentation-only exception:** Documentation/planning-only commits on `main` do
+not require a version bump or `CHANGELOG.md` entry. A docs-only `CHANGELOG.md`
+edit itself does not trigger release bookkeeping.
 
 ## Lessons Learned (ai-memory)
 

@@ -488,6 +488,14 @@ func (a *app) start() {
 	}
 	if telegramEnabled && a.bot != nil {
 		goSafe("bot", func() { a.bot.Start() })
+		// AUR-010: evaluate long-session nudge eligibility once at startup /
+		// cold-restart after the session store has loaded, not only on the
+		// next active turn with stats. Exactly-once is shared with per-turn.
+		if pipelineSvc := a.bot.Pipeline(); pipelineSvc != nil {
+			goSafe("startup nudge evaluation", func() {
+				pipelineSvc.EvaluatePendingNudgesAtStartup(a.cronCtx)
+			})
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -632,6 +640,11 @@ func (a *app) shutdown(ctx context.Context) {
 		case <-ctx.Done():
 			log.Println("Warning: bot shutdown timed out")
 		}
+	}
+	// AUR-007: flush any touch update coalesced inside the throttling window
+	// so a graceful restart does not lose lastSeen/cwdSeen.
+	if a.sessions != nil {
+		a.sessions.Flush()
 	}
 }
 

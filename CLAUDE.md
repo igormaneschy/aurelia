@@ -19,17 +19,20 @@ make bridge              # rebuilds + copies bundle into internal/bridge/
 
 ## Deploying changes
 
-Use the Makefile — never edit `~/.aurelia/bin/aurelia` by hand:
+**Aurelia runs only on the NAS**, as the systemd user unit `aurelia.service`.
+The Mac has no daemon — the old launchd agent `com.aurelia.agent` is disabled,
+and there is no local fallback. Use the Makefile; never edit the deployed
+binary by hand:
 
 ```bash
-make install-service     # one-time: install launchd plist
-make deploy              # build atomically + restart the daemon
-make logs                # tail daemon stderr
-make status              # check launchd state
+make deploy              # Linux build -> SSH -> atomic swap -> systemctl --user restart
 ```
 
-Full operations guide: [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — covers
-auto-restart, recovery from orphan daemons, troubleshooting, etc.
+It reads the NAS host/user from `~/.aurelia/nas-tunnel.env` (override with
+`NASH=<host> NAS_USER=<user>`). If `bridge/index.ts` changed, run `make bridge`
+first. There is no local deploy target and no auto-deploy hook.
+
+Full guide (authoritative): [`docs/NAS_OPERATIONS.md`](docs/NAS_OPERATIONS.md).
 
 ## Workflow
 

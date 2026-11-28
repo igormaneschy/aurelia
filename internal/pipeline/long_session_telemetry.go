@@ -30,10 +30,14 @@ type runLogState struct {
 	finalized        bool // terminal persistence path has completed
 	finalizer        *terminalFinalization
 	partialAssistant string // last partial assistant text, for checkpoint on timeout
-	writeToolsUsed   bool   // Write/Edit tools may have changed memory files
-	pendingEvents    []runlog.RunEvent
-	pendingBytes     int
-	pendingDropped   int
+	// retryAssistantPrefix is text already streamed before a process-death
+	// retry. New partial saves append to it so the retry keeps the pre-death
+	// output without duplicating it (AUR-009).
+	retryAssistantPrefix string
+	writeToolsUsed       bool // Write/Edit tools may have changed memory files
+	pendingEvents        []runlog.RunEvent
+	pendingBytes         int
+	pendingDropped       int
 
 	// Long-session feedback/silence tracking. Only surface-updating events
 	// (assistant, tool_use, tool_result, result, error) count as feedback;
@@ -134,6 +138,10 @@ type runOwnership struct {
 	// second callback from mutating continuity or the runlog while the first
 	// terminal path is still assembling its bounded checkpoint.
 	finalizer *terminalFinalization
+	// suppressSessionAdoption is set for a provider-fallback run (AUR-004):
+	// fallback-session output must not overwrite the stored primary session
+	// pointer. The transient fallback request itself is unaffected.
+	suppressSessionAdoption bool
 }
 
 type terminalFinalization struct{}
@@ -951,7 +959,38 @@ func (s *Service) savePartialAssistant(chatID int64, threadID int, userID int64,
 			return
 		}
 		state.mu.Lock()
-		state.partialAssistant = redactAndTruncate(text, maxCheckpointRunes)
+		state.partialAssistant = redactAndTruncate(state.retryAssistantPrefix+text, maxCheckpointRunes)
+		state.mu.Unlock()
+	})
+}
+
+// retryAssistantSeedFor returns the partial assistant text accumulated before
+// process death, read under the run's ownership, so a retry can carry it into
+// the new run's checkpoint aggregation.
+func (s *Service) retryAssistantSeedFor(chatID int64, threadID int, userID int64, ownership runOwnership) string {
+	seed := ""
+	s.withRunOwnership(chatID, threadID, userID, []runOwnership{ownership}, func() {
+		state, ok := s.runLogStateFor(chatID, threadID, userID, ownership)
+		if !ok || state == nil {
+			return
+		}
+		state.mu.Lock()
+		seed = state.partialAssistant
+		state.mu.Unlock()
+	})
+	return seed
+}
+
+// setRetryAssistantPrefix records the pre-death partial text so partial saves
+// during the retry append to it instead of replacing it.
+func (s *Service) setRetryAssistantPrefix(chatID int64, threadID int, userID int64, prefix string, ownership runOwnership) {
+	s.withRunOwnership(chatID, threadID, userID, []runOwnership{ownership}, func() {
+		state, ok := s.runLogStateFor(chatID, threadID, userID, ownership)
+		if !ok || state == nil {
+			return
+		}
+		state.mu.Lock()
+		state.retryAssistantPrefix = prefix
 		state.mu.Unlock()
 	})
 }

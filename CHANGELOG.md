@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.7] - 2026-11-28
+
+### Fixed
+- **Consistência de estado da sessão (AUR-004/007/009/010).** O fallback de
+  provider não substitui mais o ponteiro primário da sessão — inclui o retry de
+  visão e a recuperação após morte do processo. O retry preserva o texto parcial
+  já transmitido e instala um detector de loop novo. Toques em
+  `lastSeen`/`cwdSeen` passam a ser persistidos de forma coalescida, com flush
+  no shutdown. O nudge de sessão longa só é consumido após entrega bem-sucedida
+  e é reavaliado uma vez no boot. Sem migração de schema nem mudança no NDJSON
+  do bridge.
+
+### Changed
+- **Deploy passa a ser exclusivamente no NAS.** `make deploy` compila o binário
+  Linux, envia por SSH e reinicia `aurelia.service` (systemd user); os alvos
+  locais de launchd foram removidos. O upload usa pipe no stdin do SSH porque o
+  SFTP do NAS enxerga outro namespace de arquivos. Documentação e instruções do
+  agente (`AGENTS.md`, `CLAUDE.md`) alinhadas.
+
 ## [0.55.6] - 2026-11-27
 
 ### Changed

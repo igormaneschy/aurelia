@@ -307,9 +307,9 @@ cancels pending handoffs.
 
 ## Terminal TUI
 
-`aurelia-tui` is a local terminal client for the running Aurelia daemon. It
-talks to the daemon over the Unix socket at `~/.aurelia/aurelia.sock`, so the
-daemon must be installed/running first (`make deploy` or the launchd service).
+`aurelia-tui` was a local terminal client for the daemon. In the current
+deployment it is disabled: Aurelia runs only on the NAS (`make deploy`), and the
+Mac runs the desktop client over an SSH tunnel.
 
 > **Current personal deployment (2026-11-07):** the TUI client is disabled;
 > desktop (Mac, NAS mode) + Telegram are the used surfaces. The desktop still
@@ -521,7 +521,8 @@ Aurelia supports local models via [Ollama](https://ollama.com/) or any OpenAI-co
    }
    ```
 
-3. **Update Aurelia config** (`~/.aurelia/config/app.json`):
+3. **Update Aurelia config** on the NAS
+   (`/home/<nas-user>/.aurelia/config/app.json`):
    ```json
    {
      "default_provider": "ollama",
@@ -529,9 +530,9 @@ Aurelia supports local models via [Ollama](https://ollama.com/) or any OpenAI-co
    }
    ```
 
-4. **Restart the daemon**:
+4. **Deploy/restart the NAS daemon** (there is no local daemon):
    ```bash
-   make restart
+   make deploy
    ```
 
 ### Notes
@@ -574,34 +575,23 @@ To rebuild the Bridge bundle after modifying `bridge/index.ts`:
 make bridge           # bundles + copies into internal/bridge/
 ```
 
-To build/install both daemon and TUI for local service validation:
-
-```bash
-make deploy           # atomic daemon + TUI build, then service restart/kick
-```
-
 ## Running as a Service
 
-### macOS (launchd)
+**Aurelia runs only on the NAS**, as the systemd user unit `aurelia.service`.
+The Mac has no daemon — the old launchd agent `com.aurelia.agent` is disabled
+and the Mac only runs the desktop client over an SSH tunnel. There is no local
+fallback. Deploy from the Mac with:
 
 ```bash
-make install-service  # one-time: install launchd plist (auto-restart, RunAtLoad)
-make deploy           # build atomically + kick the daemon
-make logs             # tail daemon stderr
-make status           # show launchd state
+make deploy           # Linux amd64 build -> SSH -> atomic swap -> systemctl --user restart
 ```
 
-### Linux (systemd)
+Host/user come from `~/.aurelia/nas-tunnel.env` (override with
+`NASH=<host> NAS_USER=<user>`). Verify with
+`ssh <nas-host> 'systemctl --user is-active aurelia.service'`.
 
-```bash
-make install-service-linux  # one-time: install user systemd service
-make deploy                 # build atomically + restart service
-journalctl --user -u aurelia -f  # tail logs
-```
-
-Full guide: [docs/OPERATIONS.md](docs/OPERATIONS.md). For the personal NAS
-deployment (systemd user units, ai-jail, ai-memory, desktop/Tailscale tunnel),
-use [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md).
+Full guide (authoritative): [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md)
+(systemd user unit, ai-jail, ai-memory, desktop/Tailscale tunnel).
 
 ## Troubleshooting
 

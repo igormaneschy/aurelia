@@ -750,12 +750,42 @@ runtime, bridge request size guard/image downsampling and PI SDK 1.6.1).
 v0.55.4 only refreshes this runbook. For the next functional release, use a
 new feature branch from `main`; after approval and merge:
 
-1. Build the Linux binary from the merged commit and replace
-   `~/.aurelia/bin/aurelia` atomically (`.new` + `mv`).
-2. Restart `aurelia.service`; verify Telegram and the desktop can connect.
+1. From the Mac, run `make deploy` (the only deploy command — there is no local
+   daemon and no local fallback). It cross-compiles the Linux
+   amd64 binary, uploads it over SSH, swaps
+   `/home/<nas-user>/.aurelia/bin/aurelia` atomically (`.new` + `mv`, with a
+   timestamped backup) and restarts the unit. Equivalent manual sequence:
+
+   ```bash
+   # on the Mac, from the repo checkout
+   make bridge                       # only if bridge/index.ts changed
+   GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
+     -o ~/.aurelia/bin/aurelia-linux-amd64 ./cmd/aurelia
+   # Upload over the SSH stdin pipe. Do NOT use scp here: on this NAS the
+   # SFTP subsystem starts in a different filesystem namespace than the shell.
+   ssh <nas-host> 'cat > /home/<nas-user>/.aurelia/bin/aurelia.new' \
+     < ~/.aurelia/bin/aurelia-linux-amd64
+   ssh <nas-host> 'set -e
+     BIN=/home/<nas-user>/.aurelia/bin/aurelia
+     cp -p "$BIN" "$BIN.pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)"
+     mv "$BIN.new" "$BIN" && chmod 755 "$BIN"
+     systemctl --user restart aurelia.service
+     systemctl --user is-active aurelia.service'
+   ```
+
+   `make deploy` takes the SSH host/user from `~/.aurelia/nas-tunnel.env`;
+   override with `NASH=<host> NAS_USER=<user> make deploy`. Do not copy a macOS
+   (Mach-O) binary to the NAS — the unit runs the Linux ELF binary under ai-jail.
+2. Verify Telegram and the desktop can connect:
+   ```bash
+   ssh <nas-host> 'systemctl --user status aurelia.service; journalctl --user -u aurelia.service -n 50 --no-pager'
+   ```
 3. Re-run the desktop tunnel/IPC check and a Telegram reply/search check.
 4. Keep the previous binary and the pre-cutover memory backup until the new
    release is accepted.
+
+`aurelia.service` is a **user** unit: use `systemctl --user`, not plain
+`sudo systemctl` (which reports "Unit aurelia.service not found").
 
 Companion tools update on their own schedule: `ai-memory upgrade` for the
 ai-memory release and the GitHub release tarball for ai-jail (section 20).

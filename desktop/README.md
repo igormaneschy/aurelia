@@ -39,8 +39,9 @@ compartilhado pelo desktop e **não deve ser apagado**. O DM é o chat
 ## Pré-requisitos
 
 - macOS com Node.js 22+ e Rust 1.77+.
-- Um daemon do Aurelia: local (`make deploy` / launchd `com.aurelia.agent`) ou
-  no NAS, alcançado pelo túnel descrito em **Modo NAS (Tailscale)**.
+- O daemon do Aurelia roda **somente no NAS** (`make deploy`, systemd user
+  unit `aurelia.service`). O Mac não tem daemon local; o acesso é pelo túnel
+  descrito em **Modo NAS (Tailscale)**.
 - No modo local, o app deve correr como o mesmo utilizador do daemon
   (autenticação por UID do socket). No modo NAS, o `user_id` é resolvido pelo
   daemon a partir da persona canónica.
