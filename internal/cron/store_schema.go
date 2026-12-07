@@ -54,7 +54,9 @@ func (s *SQLiteCronStore) initialize() error {
 		finished_at DATETIME,
 		status TEXT NOT NULL,
 		output_summary TEXT NOT NULL DEFAULT '',
-		error_message TEXT NOT NULL DEFAULT ''
+		error_message TEXT NOT NULL DEFAULT '',
+		delivery_status TEXT NOT NULL DEFAULT '',
+		delivery_error TEXT NOT NULL DEFAULT ''
 	);
 	`
 	_, err := s.db.Exec(query)
@@ -69,6 +71,8 @@ func (s *SQLiteCronStore) initialize() error {
 	// (CREATE vs ALTER) and keeps the full schema visible in the CREATE TABLE
 	// while remaining compatible with existing databases.
 	for _, col := range []string{
+		"ALTER TABLE cron_executions ADD COLUMN delivery_status TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cron_executions ADD COLUMN delivery_error TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE cron_executions ADD COLUMN session_id TEXT DEFAULT ''",
 		"ALTER TABLE cron_executions ADD COLUMN cost_usd REAL DEFAULT 0",
 		"ALTER TABLE cron_executions ADD COLUMN tokens_used INTEGER DEFAULT 0",

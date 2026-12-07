@@ -54,13 +54,17 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	}
 
 	processed := 0
+	var persistErrs []error
 	for _, job := range jobs {
 		if err := s.runSingleJob(ctx, now, job); err != nil {
-			return processed, err
+			slog.Error("cron.scheduler: job result not persisted, continuing batch",
+				"job_id", job.ID, "error", err)
+			persistErrs = append(persistErrs, fmt.Errorf("cron job %s: %w", job.ID, err))
+			continue
 		}
 		processed++
 	}
-	return processed, nil
+	return processed, errors.Join(persistErrs...)
 }
 
 // Start begins the scheduler polling loop.
@@ -110,6 +114,8 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		exec.SessionID = result.SessionID
 		exec.CostUSD = result.CostUSD
 		exec.TokensUsed = result.NumTurns
+		exec.DeliveryStatus = result.DeliveryStatus
+		exec.DeliveryError = result.DeliveryError
 	}
 
 	if runErr != nil {

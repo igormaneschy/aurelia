@@ -552,7 +552,7 @@ func TestBridgeCronRuntime_Delivers(t *testing.T) {
 		return nil
 	})
 
-	job := CronJob{ID: "job-n1", AgentName: "test", Prompt: "test"}
+	job := CronJob{ID: "job-n1", TargetChatID: 42, AgentName: "test", Prompt: "test"}
 	result, err := runtime.ExecuteJob(context.Background(), job)
 	if err != nil {
 		t.Fatalf("ExecuteJob() error = %v", err)
@@ -562,6 +562,9 @@ func TestBridgeCronRuntime_Delivers(t *testing.T) {
 	}
 	if !delivered {
 		t.Fatal("delivery func was not called")
+	}
+	if result.DeliveryStatus != DeliveryStatusSuccess {
+		t.Fatalf("DeliveryStatus = %q, want %q", result.DeliveryStatus, DeliveryStatusSuccess)
 	}
 }
 

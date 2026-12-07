@@ -31,26 +31,38 @@ type CronJob struct {
 	definitionRevision int64
 }
 
+// Delivery outcome values recorded in CronExecution.DeliveryStatus.
+// The empty string means unknown, not attempted, or a legacy row.
+const (
+	DeliveryStatusSuccess = "success"
+	DeliveryStatusFailed  = "failed"
+	DeliveryStatusSkipped = "skipped"
+)
+
 // CronExecution records the result of a job run.
 type CronExecution struct {
-	ID            string
-	JobID         string
-	StartedAt     time.Time
-	FinishedAt    *time.Time
-	Status        string
-	OutputSummary string
-	ErrorMessage  string
-	SessionID     string
-	CostUSD       float64
-	TokensUsed    int
+	ID             string
+	JobID          string
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	Status         string
+	OutputSummary  string
+	ErrorMessage   string
+	DeliveryStatus string
+	DeliveryError  string
+	SessionID      string
+	CostUSD        float64
+	TokensUsed     int
 }
 
 // ExecutionResult holds the output and metadata from a job execution.
 type ExecutionResult struct {
-	Output    string
-	SessionID string
-	CostUSD   float64
-	NumTurns  int
+	Output         string
+	SessionID      string
+	CostUSD        float64
+	NumTurns       int
+	DeliveryStatus string
+	DeliveryError  string
 }
 
 // Store persists cron jobs and executions.
