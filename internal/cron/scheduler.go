@@ -56,6 +56,9 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	processed := 0
 	var persistErrs []error
 	for _, job := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := s.runSingleJob(ctx, now, job); err != nil {
 			slog.Error("cron.scheduler: job result not persisted, continuing batch",
 				"job_id", job.ID, "error", err)
@@ -63,6 +66,9 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 			continue
 		}
 		processed++
+	}
+	if err := ctx.Err(); err != nil {
+		persistErrs = append(persistErrs, err)
 	}
 	return processed, errors.Join(persistErrs...)
 }
@@ -73,7 +79,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if _, err := s.RunDueJobs(ctx); err != nil {
+		if _, err := s.RunDueJobs(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("cron.scheduler: RunDueJobs failed, continuing", "err", err)
 		}
 
@@ -118,17 +124,16 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		exec.DeliveryError = result.DeliveryError
 	}
 
+	exec.Status = "success"
 	if runErr != nil {
 		exec.Status = "failed"
+		if ctxErr := jobCtx.Err(); ctxErr != nil && errors.Is(runErr, ctxErr) {
+			exec.Status = "interrupted"
+		}
 		exec.ErrorMessage = runErr.Error()
-		job.LastStatus = "failed"
-		job.LastError = runErr.Error()
-	} else {
-		exec.Status = "success"
-		job.LastStatus = "success"
-		job.LastError = ""
 	}
-
+	job.LastStatus = exec.Status
+	job.LastError = exec.ErrorMessage
 	job.LastRunAt = &finishedAt
 
 	if job.ScheduleType == "once" {
@@ -160,15 +165,20 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		job.NextRunAt = nil
 	}
 
-	if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := s.store.RecordExecutionTx(ctx, tx, exec); err != nil {
+	return s.persistExecution(ctx, job, exec)
+}
+
+func (s *Scheduler) persistExecution(ctx context.Context, job CronJob, exec CronExecution) error {
+	// The terminal write must survive cancellation of the run or poll, but
+	// cannot hold shutdown open indefinitely.
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.store.WithTx(persistCtx, func(tx *sql.Tx) error {
+		if err := s.store.RecordExecutionTx(persistCtx, tx, exec); err != nil {
 			return err
 		}
-		return s.store.UpdateJobTx(ctx, tx, job)
-	}); err != nil {
-		return err
-	}
-	return nil
+		return s.store.UpdateJobTx(persistCtx, tx, job)
+	})
 }
 
 // computeNextRun calculates the next run time for a standard cron expression.

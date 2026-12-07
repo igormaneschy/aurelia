@@ -350,9 +350,11 @@ rl.on('line', (line) => {
     }
     if (req.command === "cancel") {
         const target = req.target_request_id || "";
-        active.delete(target);
-        process.stdout.write(JSON.stringify({event:"error",request_id:target,message:"request canceled"}) + "\n");
-        process.stdout.write(JSON.stringify({event:"result",request_id:rid,content:"canceled " + target}) + "\n");
+        const wasActive = active.delete(target);
+        if (wasActive) {
+            process.stdout.write(JSON.stringify({event:"error",request_id:target,message:"request canceled"}) + "\n");
+        }
+        process.stdout.write(JSON.stringify({event:"result",request_id:rid,content:wasActive ? "canceled " + target : "already inactive"}) + "\n");
         return;
     }
 });
@@ -377,10 +379,17 @@ func TestBridge_CancelRequest(t *testing.T) {
 	if err := b.CancelRequest(ctx, "query-1"); err != nil {
 		t.Fatalf("CancelRequest() error: %v", err)
 	}
+	// The interactive watcher and the stream proxy can both request cancellation.
+	if err := b.CancelRequest(ctx, "query-1"); err != nil {
+		t.Fatalf("duplicate CancelRequest() error: %v", err)
+	}
 
 	ev := <-ch
 	if ev.Type != "error" || ev.Message != "request canceled" {
 		t.Fatalf("cancel event = %+v, want request canceled error", ev)
+	}
+	if ev, open := <-ch; open {
+		t.Fatalf("unexpected extra query event after cancellation: %+v", ev)
 	}
 }
 
@@ -975,7 +984,7 @@ func TestBridge_ExecuteSync_DrainRecover(t *testing.T) {
 	}
 }
 
-func TestBridge_CleanupAfterPanic_KillsProcess(t *testing.T) {
+func TestBridge_FinishReader_KillsProcess(t *testing.T) {
 	dir := t.TempDir()
 	b := newMockBridge(t, dir, longLivedMockJS)
 
@@ -991,19 +1000,18 @@ func TestBridge_CleanupAfterPanic_KillsProcess(t *testing.T) {
 	b.mu.Unlock()
 
 	if cmd == nil || cmd.Process == nil {
-		t.Fatal("process should be running before cleanupAfterPanic")
+		t.Fatal("process should be running before reader cleanup")
 	}
 
-	// Call cleanupAfterPanic directly — this simulates what happens when
-	// readLoop panics and the deferred recover invokes cleanupAfterPanic.
-	b.cleanupAfterPanic()
+	// Simulate premature reader exit while the child is still alive.
+	b.finishReader(cmd)
 
-	// Process should be killed and reaped (Kill + Wait inside cleanupAfterPanic).
+	// Process should be killed and reaped.
 	// Note: ProcessState.Exited() returns false when killed by a signal
 	// (SIGKILL), which is correct behavior. We verify Wait() was called by
 	// checking ProcessState is non-nil.
 	if cmd.ProcessState == nil {
-		t.Fatal("ProcessState is nil — cleanupAfterPanic did not call Wait(); process may be a zombie")
+		t.Fatal("ProcessState is nil — finishReader did not call Wait(); process may be a zombie")
 	}
 	t.Logf("ProcessState=%s (exit code=%d)", cmd.ProcessState, cmd.ProcessState.ExitCode())
 
@@ -1013,10 +1021,10 @@ func TestBridge_CleanupAfterPanic_KillsProcess(t *testing.T) {
 	alive := b.cmd != nil
 	b.mu.Unlock()
 	if started {
-		t.Error("bridge should be marked as not started after cleanupAfterPanic")
+		t.Error("bridge should be marked as not started after reader cleanup")
 	}
 	if alive {
-		t.Error("bridge cmd should be nil after cleanupAfterPanic")
+		t.Error("bridge cmd should be nil after reader cleanup")
 	}
 
 	// Wait for readLoop to finish (pipe broke after Kill; scanner will exit).
