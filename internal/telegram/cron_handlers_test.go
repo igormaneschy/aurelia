@@ -95,10 +95,6 @@ func (f *fakeCronCommandService) ListJobsByOwner(ctx context.Context, ownerUserI
 	return f.jobs, nil
 }
 
-func (f *fakeCronCommandService) PauseJob(ctx context.Context, jobID string) error {
-	return nil
-}
-
 func (f *fakeCronCommandService) PauseJobByOwner(ctx context.Context, ownerUserID, jobID string) error {
 	f.pauseByOwnerCalls = append(f.pauseByOwnerCalls, struct {
 		userID string
@@ -107,20 +103,11 @@ func (f *fakeCronCommandService) PauseJobByOwner(ctx context.Context, ownerUserI
 	return nil
 }
 
-func (f *fakeCronCommandService) ResumeJob(ctx context.Context, jobID string) error {
-	return nil
-}
-
 func (f *fakeCronCommandService) ResumeJobByOwner(ctx context.Context, ownerUserID, jobID string) error {
 	f.resumeByOwnerCalls = append(f.resumeByOwnerCalls, struct {
 		userID string
 		jobID  string
 	}{userID: ownerUserID, jobID: jobID})
-	return nil
-}
-
-func (f *fakeCronCommandService) DeleteJob(ctx context.Context, jobID string) error {
-	f.deleteCalls = append(f.deleteCalls, jobID)
 	return nil
 }
 

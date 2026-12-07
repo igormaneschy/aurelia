@@ -91,13 +91,30 @@ func (f *fakeCronStore) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) e
 	return fn(nil)
 }
 
-func (f *fakeCronStore) ResolveJobID(ctx context.Context, prefix string) (string, error) {
-	for id := range f.jobs {
+func (f *fakeCronStore) ResolveJobIDForOwner(ctx context.Context, ownerUserID, prefix string) (string, error) {
+	if strings.TrimSpace(ownerUserID) == "" {
+		return "", fmt.Errorf("owner user id is required to resolve a cron job")
+	}
+	if strings.ContainsAny(prefix, "%_") {
+		return "", fmt.Errorf("invalid job id prefix: %q", prefix)
+	}
+	var matches []string
+	for id, job := range f.jobs {
+		if job.OwnerUserID != ownerUserID {
+			continue
+		}
 		if len(id) >= len(prefix) && id[:len(prefix)] == prefix {
-			return id, nil
+			matches = append(matches, id)
 		}
 	}
-	return "", fmt.Errorf("cron job %s not found", prefix)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("cron job %s not found", prefix)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("ambiguous job id prefix %q matches %d jobs", prefix, len(matches))
+	}
 }
 
 func (f *fakeCronStore) ListExecutionsByJob(ctx context.Context, jobID string) ([]CronExecution, error) {

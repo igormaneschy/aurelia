@@ -71,7 +71,7 @@ type Store interface {
 	UpdateJob(ctx context.Context, job CronJob) error
 	DeleteJob(ctx context.Context, jobID string) error
 	GetJob(ctx context.Context, jobID string) (*CronJob, error)
-	ResolveJobID(ctx context.Context, prefix string) (string, error)
+	ResolveJobIDForOwner(ctx context.Context, ownerUserID, prefix string) (string, error)
 	ListJobsByChat(ctx context.Context, chatID int64) ([]CronJob, error)
 	ListJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJob, error)
 	GetJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) (*CronJob, error)

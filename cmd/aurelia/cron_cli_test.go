@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/igormaneschy/aurelia/internal/cron"
@@ -21,6 +22,80 @@ func TestRunCronCLI_AddRequiresAnOwner(t *testing.T) {
 
 	if err := runCronCLI([]string{"add", "0 9 * * *", "report"}); err == nil {
 		t.Fatal("created a cron job without an owner, so it could never be reviewed")
+	}
+}
+
+func TestRunCronCLI_OwnerRequiredForMutations(t *testing.T) {
+	t.Setenv("AURELIA_HOME", t.TempDir())
+
+	if err := runCronCLI([]string{"add", "0 9 * * *", "report", "--chat-id", "7", "--owner-user-id", "owner-x"}); err != nil {
+		t.Fatalf("cron add: %v", err)
+	}
+	resolver, err := runtime.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID := singleJobIDForOwner(t, resolver, "owner-x")
+
+	// No --owner-user-id and no configured default owner: every mutation fails
+	// with the actionable message and leaves the job alone.
+	for _, cmd := range []string{"del", "pause", "resume"} {
+		err := runCronCLI([]string{cmd, jobID})
+		if err == nil {
+			t.Fatalf("cron %s without an owner succeeded", cmd)
+		}
+		if !strings.Contains(err.Error(), "--owner-user-id is required") {
+			t.Fatalf("cron %s error = %v, want actionable owner message", cmd, err)
+		}
+	}
+	assertJobActive(t, resolver, jobID, true)
+
+	// An explicit owner that does not own the job cannot mutate it.
+	for _, cmd := range []string{"del", "pause", "resume"} {
+		if err := runCronCLI([]string{cmd, jobID, "--owner-user-id", "owner-y"}); err == nil {
+			t.Fatalf("cron %s with another owner succeeded", cmd)
+		}
+	}
+	assertJobActive(t, resolver, jobID, true)
+}
+
+func singleJobIDForOwner(t *testing.T, resolver *runtime.PathResolver, ownerUserID string) string {
+	t.Helper()
+
+	store, err := cron.NewSQLiteCronStore(resolver.DBPath("cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	jobs, err := store.ListJobsByOwner(context.Background(), ownerUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("jobs for owner %s = %d, want 1", ownerUserID, len(jobs))
+	}
+	return jobs[0].ID
+}
+
+func assertJobActive(t *testing.T, resolver *runtime.PathResolver, jobID string, wantActive bool) {
+	t.Helper()
+
+	store, err := cron.NewSQLiteCronStore(resolver.DBPath("cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	job, err := store.GetJob(context.Background(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job == nil {
+		t.Fatalf("job %s is missing", jobID)
+	}
+	if job.Active != wantActive {
+		t.Fatalf("job %s active = %t, want %t", jobID, job.Active, wantActive)
 	}
 }
 

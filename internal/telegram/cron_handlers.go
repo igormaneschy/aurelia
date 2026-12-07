@@ -14,11 +14,8 @@ type CronCommandService interface {
 	AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string) (string, error)
 	ListJobs(ctx context.Context, chatID int64) ([]cron.CronJob, error)
 	ListJobsByOwner(ctx context.Context, ownerUserID string) ([]cron.CronJob, error)
-	PauseJob(ctx context.Context, jobID string) error
 	PauseJobByOwner(ctx context.Context, ownerUserID, jobID string) error
-	ResumeJob(ctx context.Context, jobID string) error
 	ResumeJobByOwner(ctx context.Context, ownerUserID, jobID string) error
-	DeleteJob(ctx context.Context, jobID string) error
 	DeleteJobByOwner(ctx context.Context, ownerUserID, jobID string) error
 }
 
