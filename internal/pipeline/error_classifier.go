@@ -143,8 +143,9 @@ func TranslateError(provider, model, raw string) TranslatedError {
 	default:
 		return TranslatedError{
 			Category: cat,
-			Message: "❌ Erro no processador: " + raw + "\n\n" +
-				"Se persistir, tente 'nova conversa' ou mude de modelo com 'lista modelos'.",
+			Message: "❌ Erro no processador.\n\n" +
+				"Se persistir, tente 'nova conversa' ou mude de modelo com 'lista modelos'. " +
+				"O detalhe técnico foi registado no servidor.",
 		}
 	}
 }

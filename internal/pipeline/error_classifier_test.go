@@ -55,6 +55,20 @@ func TestClassifyError(t *testing.T) {
 	}
 }
 
+func TestTranslateErrorUnknownDoesNotLeakRaw(t *testing.T) {
+	raw := "internal detail sk-secret-123 /home/user/private"
+	te := TranslateError("kimi", "kimi-k2", raw)
+	if te.Category != ErrUnknown {
+		t.Fatalf("Category = %v, want ErrUnknown", te.Category)
+	}
+	if strings.Contains(te.Message, raw) || strings.Contains(te.Message, "sk-secret-123") || strings.Contains(te.Message, "/home/user/private") {
+		t.Fatalf("user message leaked raw error: %s", te.Message)
+	}
+	if !strings.Contains(te.Message, "Erro no processador") {
+		t.Fatalf("user message lost the actionable prefix: %s", te.Message)
+	}
+}
+
 func TestIsRetryable(t *testing.T) {
 	if !ErrTransient.IsRetryable() {
 		t.Error("ErrTransient should be retryable")
