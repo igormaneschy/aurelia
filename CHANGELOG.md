@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.0] - 2026-12-08
+
+### Added
+- **Resiliência do runtime de cron (AUR-025/029/030/031/032).** O scheduler
+  passa a isolar falhas de persistência por job e a continuar o lote, com erro
+  agregado no fim. A entrega fica separada da execução em
+  `cron_executions.delivery_status`/`delivery_error` (`success`, `failed`,
+  `skipped`), com migração aditiva. A resolução de IDs por prefixo fica
+  escopada ao dono em `delete`/`pause`/`resume` e no CLI. O cancelamento de uma
+  execução envia `CancelRequest` best-effort ao bridge, evitando execuções
+  órfãs, e um `cwd` aprovado inválido falha fechado com `ErrApprovalRequired`.
+
 ## [0.56.0] - 2026-11-28
 
 ### Added
