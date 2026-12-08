@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.4] - 2026-12-08
+
+### Fixed
+- **Liveness probes sob saturação de streams (AUR-040).** O `Ping` passa a usar
+  um slot de probe reservado, separado dos 32 streams normais e do slot de
+  cancelamento. Com todos os streams normais ocupados, o `Ping` continua a
+  responder; pedidos normais continuam limitados e o cancelamento permanece
+  disponível.
+
 ## [0.57.3] - 2026-12-08
 
 ### Fixed

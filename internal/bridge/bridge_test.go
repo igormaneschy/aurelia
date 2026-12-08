@@ -348,6 +348,10 @@ rl.on('line', (line) => {
         process.stdout.write(JSON.stringify({event:"system",request_id:rid,session_id:"sess",session_file:"/tmp/sess.jsonl"}) + "\n");
         return;
     }
+    if (req.command === "ping") {
+        process.stdout.write(JSON.stringify({event:"pong",request_id:rid}) + "\n");
+        return;
+    }
     if (req.command === "cancel") {
         const target = req.target_request_id || "";
         const wasActive = active.delete(target);
@@ -413,6 +417,38 @@ func TestBridge_CancelRequest_AllowedAtOrdinaryStreamCap(t *testing.T) {
 	}
 
 	if err := b.CancelRequest(ctx, "cap-0"); err != nil {
+		t.Fatalf("CancelRequest at ordinary stream cap failed: %v", err)
+	}
+	for range streams[0] {
+	}
+}
+
+func TestBridge_PingAllowedAtOrdinaryStreamCap(t *testing.T) {
+	dir := t.TempDir()
+	b := newMockBridge(t, dir, cancelRequestMockJS)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	streams := make([]<-chan Event, 0, maxActiveRequestStreams)
+	for i := 0; i < maxActiveRequestStreams; i++ {
+		requestID := fmt.Sprintf("probe-%d", i)
+		ch, err := b.Execute(ctx, Request{Command: "query", RequestID: requestID, Prompt: "hold"})
+		if err != nil {
+			t.Fatalf("Execute(%s) error: %v", requestID, err)
+		}
+		if ev := <-ch; ev.Type != "system" {
+			t.Fatalf("first event for %s = %q, want system", requestID, ev.Type)
+		}
+		streams = append(streams, ch)
+	}
+
+	if err := b.Ping(ctx); err != nil {
+		t.Fatalf("Ping at ordinary stream cap failed: %v", err)
+	}
+	if _, err := b.Execute(ctx, Request{Command: "query", RequestID: "overflow", Prompt: "hold"}); err == nil {
+		t.Fatal("ordinary request at the cap should be rejected")
+	}
+	if err := b.CancelRequest(ctx, "probe-0"); err != nil {
 		t.Fatalf("CancelRequest at ordinary stream cap failed: %v", err)
 	}
 	for range streams[0] {

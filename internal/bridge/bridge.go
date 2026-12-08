@@ -405,18 +405,25 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 	streamBudget := b.streamBudget
 	b.mu.Unlock()
 	controlStream := req.Command == "cancel"
+	probeStream := req.Command == "ping"
 	var acquired bool
-	if controlStream {
+	switch {
+	case controlStream:
 		acquired = streamBudget.acquireControl()
-	} else {
+	case probeStream:
+		acquired = streamBudget.acquireProbe()
+	default:
 		acquired = streamBudget.acquire()
 	}
 	if !acquired {
 		return nil, fmt.Errorf("bridge: too many active request streams")
 	}
 	stream := newRequestStream(eventChannelBuffer, streamBudget)
-	if controlStream {
+	switch {
+	case controlStream:
 		stream = newControlRequestStream(eventChannelBuffer, streamBudget)
+	case probeStream:
+		stream = newProbeRequestStream(eventChannelBuffer, streamBudget)
 	}
 
 	if err := b.registerPending(child, req, stream); err != nil {
