@@ -21,6 +21,7 @@ import (
 	"github.com/igormaneschy/aurelia/internal/deps"
 	"github.com/igormaneschy/aurelia/internal/ipc"
 	"github.com/igormaneschy/aurelia/internal/memorycontext"
+	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/persona"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runlog"
@@ -86,6 +87,7 @@ func bootstrapApp() (*app, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	observability.InitLogger(observability.LoggerConfig{Level: cfg.LogLevel, Format: cfg.LogFormat})
 	setProviderEnv(cfg)
 
 	baseProvider := memorycontext.NewAIMemoryProvider(memorycontext.AIMemoryOptions{})

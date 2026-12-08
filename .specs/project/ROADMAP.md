@@ -24,9 +24,10 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 > `.specs/project/REVIEW_2026_11.md`. `session-continuity-integrity` (v0.55.6),
 > `session-recovery-consistency` (v0.55.7), `cron-execution-approval`
 > (AUR-028, v0.56.0) e a primeira slice de `runtime-cron-hardening`
-> (AUR-025/029/030/031/032, v0.57.0) e AUR-034 (shutdown/restart do cron,
-> v0.57.1) estão concluídas. A próxima prioridade é AUR-033/037/038, seguida de
-> medição para AUR-024/026/027 e AUR-035/036/039/040/041. O track Multi-SDK permanece deferido até a
+> (AUR-025/029/030/031/032, v0.57.0), AUR-034 (shutdown/restart do cron,
+> v0.57.1) e AUR-033/037/038 (hardening de runtime, v0.57.2) estão concluídas.
+> A próxima prioridade é medição/decisão para AUR-024/026/027 e repro/decisão
+> para AUR-035/036/039/040/041. O track Multi-SDK permanece deferido até a
 > remediação. Phase A **não** é trabalho pendente: `ProjectWorkState` foi
 > implementado em Julho de 2026 e removido na consolidação de memória de
 > 2026-11-08. Ver §13.

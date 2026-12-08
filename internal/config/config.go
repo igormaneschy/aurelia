@@ -531,7 +531,8 @@ func hasExplicitAutoModel(data []byte) bool {
 }
 
 func writeConfigFile(path string, cfg fileConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create app config dir: %w", err)
 	}
 
@@ -541,8 +542,30 @@ func writeConfigFile(path string, cfg fileConfig) error {
 	}
 	data = append(data, '\n')
 
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("write app config: %w", err)
+	tmp, err := os.CreateTemp(dir, ".app-config-*")
+	if err != nil {
+		return fmt.Errorf("create temp app config: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set app config permissions: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp app config: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp app config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp app config: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace app config: %w", err)
 	}
 	return nil
 }

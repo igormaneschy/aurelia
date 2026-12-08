@@ -164,16 +164,9 @@ func (s *Service) validateChannel(ctx context.Context, src <-chan bridge.Event) 
 			if ev.IsTerminal() {
 				if ev.Type == "error" {
 					// Drain src before returning to prevent the bridge writer
-					// from blocking on a full channel buffer.
-					go func() {
-						defer func() {
-							if r := recover(); r != nil {
-								slog.Error("query_execute: panic draining src after error", "error", r)
-							}
-						}()
-						for range src {
-						}
-					}()
+					// from blocking on a full channel buffer. The drain must
+					// stop with the query context if the source never closes.
+					go drainChannel(ctx, src)
 					msg := ev.Message
 					if msg == "" {
 						msg = ev.Content
@@ -190,7 +183,7 @@ func (s *Service) validateChannel(ctx context.Context, src <-chan bridge.Event) 
 				return replayBuffer(prefix), nil
 			}
 			prefix = append(prefix, ev)
-			return proxyChannel(prefix, src), nil
+			return proxyChannel(ctx, prefix, src), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -206,7 +199,7 @@ func replayBuffer(buf []bridge.Event) <-chan bridge.Event {
 	return out
 }
 
-func proxyChannel(prefix []bridge.Event, src <-chan bridge.Event) <-chan bridge.Event {
+func proxyChannel(ctx context.Context, prefix []bridge.Event, src <-chan bridge.Event) <-chan bridge.Event {
 	bufSize := cap(src)
 	if bufSize < 16 {
 		bufSize = 16
@@ -222,11 +215,44 @@ func proxyChannel(prefix []bridge.Event, src <-chan bridge.Event) <-chan bridge.
 			}
 		}()
 		defer close(out)
-		for ev := range src {
-			out <- ev
+		for {
+			select {
+			case ev, ok := <-src:
+				if !ok {
+					return
+				}
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return out
+}
+
+// drainChannel discards events until the source closes or the query context
+// ends. It prevents the bridge writer from blocking after a terminal error
+// without leaking a goroutine when the source never closes.
+func drainChannel(ctx context.Context, src <-chan bridge.Event) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("query_execute: panic draining src", "error", r)
+		}
+	}()
+	for {
+		select {
+		case _, ok := <-src:
+			if !ok {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (s *Service) tryQueryFallback(ctx context.Context, req bridge.Request, onNotify func(msg string), chatID int64, threadID int, userID int64) (<-chan bridge.Event, bool, error) {

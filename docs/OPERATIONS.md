@@ -84,6 +84,17 @@ interruption instead of silently re-running the job. `KillMode=mixed` was tested
 on 2026-12-08 and did not let ai-jail drain before the cgroup was terminated;
 keep the default unit and rely on the running-row reconciliation.
 
+## Runtime operations notes
+
+- Bridge event proxies and the terminal-error drain stop with the query context;
+  a bridge source that never closes cannot pin a goroutine after cancellation.
+- `config.Load` writes through a temporary file and atomic rename; an already
+  normalized config is not rewritten. Concurrent readers see the old or the new
+  JSON, never a partial write.
+- Structured logging starts immediately after config load. Legacy `log` lines are
+  forwarded to slog with `component=legacy_log`; lines emitted before the config
+  is read use the process defaults.
+
 ## Bridge rebuild (TypeScript)
 
 The bundle in `internal/bridge/bundle.js` is embedded into the Go binary via

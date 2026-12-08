@@ -22,6 +22,10 @@ type LoggerConfig struct {
 // Must be called once during application bootstrap, after config load.
 // Invalid Level or Format values fall back to defaults with a warning.
 func InitLogger(cfg LoggerConfig) {
+	initLogger(cfg, os.Stderr)
+}
+
+func initLogger(cfg LoggerConfig, w io.Writer) {
 	level := parseLevel(cfg.Level)
 	format := parseFormat(cfg.Format)
 
@@ -30,19 +34,37 @@ func InitLogger(cfg LoggerConfig) {
 
 	switch format {
 	case "json":
-		handler = slog.NewJSONHandler(dedupWriter(os.Stderr), opts)
+		handler = slog.NewJSONHandler(w, opts)
 	default:
-		handler = slog.NewTextHandler(dedupWriter(os.Stderr), opts)
+		handler = slog.NewTextHandler(w, opts)
 	}
 
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+	bridgeLegacyLog(logger)
 
-	// Route the standard log package through slog as well, so legacy
-	// log.Printf calls appear in the structured output when JSON mode
-	// is active. In text mode the plain log output is redundant but not
-	// harmful (it will appear as a non-JSON line alongside slog lines).
-	slog.Info("logger initialized", "level", level, "format", format)
+	logger.Info("logger initialized", "level", level, "format", format)
+}
+
+// bridgeLegacyLog sends the standard log package through the configured slog
+// handler so legacy log.Printf lines respect text/json mode instead of adding
+// a plain line to a structured stream.
+func bridgeLegacyLog(logger *slog.Logger) {
+	log.SetFlags(0)
+	log.SetPrefix("")
+	log.SetOutput(&legacyLogWriter{logger: logger})
+}
+
+type legacyLogWriter struct {
+	logger *slog.Logger
+}
+
+func (w *legacyLogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if msg != "" {
+		w.logger.Info(msg, "component", "legacy_log")
+	}
+	return len(p), nil
 }
 
 // parseLevel converts a config string to slog.Level.
@@ -75,13 +97,4 @@ func parseFormat(s string) string {
 		log.Printf("observability: invalid log_format %q, falling back to text", s)
 		return "text"
 	}
-}
-
-// dedupWriter wraps an io.Writer so that when JSON mode writes both a
-// slog event and the legacy log.Printf text about the same line, the
-// duplicate plain line is suppressed. For now it is a pass-through;
-// future work may filter plain "logger initialized" lines when JSON
-// is active by matching known slog-boot noise.
-func dedupWriter(w io.Writer) io.Writer {
-	return w
 }
