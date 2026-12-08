@@ -7,13 +7,21 @@ import (
 const (
 	// eventOverflowBuffer is the per-request spillover capacity when the fast
 	// channel buffer is full. Events beyond channel+overflow are dropped.
-	eventOverflowBuffer = 512
+	eventOverflowBuffer     = 512
 	maxActiveRequestStreams = 32
 	// maxAggregateStreamBytes bounds total queued stdout-derived bytes. It
 	// must stay comfortably above the worst-case terminal reserve
 	// (maxActiveRequestStreams × maxEventPayloadBytes) so non-terminal
 	// delivery keeps working while every ordinary stream slot is occupied.
 	maxAggregateStreamBytes = 16 * 1024 * 1024
+)
+
+type streamKind int
+
+const (
+	streamKindRequest streamKind = iota
+	streamKindControl
+	streamKindProbe
 )
 
 // aggregateStreamBudget bounds the total queued stdout-derived event bytes
@@ -24,6 +32,7 @@ type aggregateStreamBudget struct {
 	mu            sync.Mutex
 	active        int
 	controlActive int
+	probeActive   int
 	queuedBytes   int
 	reservedBytes int
 }
@@ -33,28 +42,40 @@ func newAggregateStreamBudget() *aggregateStreamBudget {
 }
 
 func (b *aggregateStreamBudget) acquire() bool {
-	return b.acquireKind(false)
+	return b.acquireKind(streamKindRequest)
 }
 
 // acquireControl reserves the dedicated control-stream slot used by cancel
 // requests. Cancellation must remain possible even when all ordinary request
 // stream slots are occupied.
 func (b *aggregateStreamBudget) acquireControl() bool {
-	return b.acquireKind(true)
+	return b.acquireKind(streamKindControl)
 }
 
-func (b *aggregateStreamBudget) acquireKind(control bool) bool {
+// acquireProbe reserves the dedicated liveness-probe slot so Ping keeps
+// working when every ordinary request stream is occupied.
+func (b *aggregateStreamBudget) acquireProbe() bool {
+	return b.acquireKind(streamKindProbe)
+}
+
+func (b *aggregateStreamBudget) acquireKind(kind streamKind) bool {
 	if b == nil {
 		return true
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if control {
+	switch kind {
+	case streamKindControl:
 		if b.controlActive >= 1 {
 			return false
 		}
 		b.controlActive++
-	} else {
+	case streamKindProbe:
+		if b.probeActive >= 1 {
+			return false
+		}
+		b.probeActive++
+	default:
 		if b.active >= maxActiveRequestStreams {
 			return false
 		}
@@ -65,25 +86,36 @@ func (b *aggregateStreamBudget) acquireKind(control bool) bool {
 }
 
 func (b *aggregateStreamBudget) releaseStream() {
-	b.releaseStreamKind(false)
+	b.releaseStreamKind(streamKindRequest)
 }
 
 func (b *aggregateStreamBudget) releaseControlStream() {
-	b.releaseStreamKind(true)
+	b.releaseStreamKind(streamKindControl)
 }
 
-func (b *aggregateStreamBudget) releaseStreamKind(control bool) {
+func (b *aggregateStreamBudget) releaseProbeStream() {
+	b.releaseStreamKind(streamKindProbe)
+}
+
+func (b *aggregateStreamBudget) releaseStreamKind(kind streamKind) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if control {
+	switch kind {
+	case streamKindControl:
 		if b.controlActive > 0 {
 			b.controlActive--
 		}
-	} else if b.active > 0 {
-		b.active--
+	case streamKindProbe:
+		if b.probeActive > 0 {
+			b.probeActive--
+		}
+	default:
+		if b.active > 0 {
+			b.active--
+		}
 	}
 	if b.reservedBytes >= maxEventPayloadBytes {
 		b.reservedBytes -= maxEventPayloadBytes
@@ -129,7 +161,7 @@ type requestStream struct {
 	queuedBytes    int
 	closed         bool
 	budget         *aggregateStreamBudget
-	controlStream  bool
+	kind           streamKind
 	budgetReleased bool
 	mu             sync.Mutex
 }
@@ -139,18 +171,22 @@ func newRequestStream(chanBuf int, budgets ...*aggregateStreamBudget) *requestSt
 	if len(budgets) > 0 {
 		budget = budgets[0]
 	}
-	return newRequestStreamKind(chanBuf, budget, false)
+	return newRequestStreamKind(chanBuf, budget, streamKindRequest)
 }
 
 func newControlRequestStream(chanBuf int, budget *aggregateStreamBudget) *requestStream {
-	return newRequestStreamKind(chanBuf, budget, true)
+	return newRequestStreamKind(chanBuf, budget, streamKindControl)
 }
 
-func newRequestStreamKind(chanBuf int, budget *aggregateStreamBudget, control bool) *requestStream {
+func newProbeRequestStream(chanBuf int, budget *aggregateStreamBudget) *requestStream {
+	return newRequestStreamKind(chanBuf, budget, streamKindProbe)
+}
+
+func newRequestStreamKind(chanBuf int, budget *aggregateStreamBudget, kind streamKind) *requestStream {
 	return &requestStream{
-		ch:            make(chan Event, chanBuf),
-		budget:        budget,
-		controlStream: control,
+		ch:     make(chan Event, chanBuf),
+		budget: budget,
+		kind:   kind,
 	}
 }
 
@@ -332,9 +368,12 @@ func (s *requestStream) close() {
 	s.closed = true
 	if !s.budgetReleased {
 		s.budgetReleased = true
-		if s.controlStream {
+		switch s.kind {
+		case streamKindControl:
 			s.budget.releaseControlStream()
-		} else {
+		case streamKindProbe:
+			s.budget.releaseProbeStream()
+		default:
 			s.budget.releaseStream()
 		}
 	}
