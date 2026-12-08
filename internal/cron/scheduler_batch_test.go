@@ -17,11 +17,11 @@ type failingExecutionStore struct {
 	failErr   error
 }
 
-func (f *failingExecutionStore) RecordExecutionTx(ctx context.Context, tx *sql.Tx, exec CronExecution) error {
+func (f *failingExecutionStore) UpdateExecutionTx(ctx context.Context, tx *sql.Tx, exec CronExecution) error {
 	if exec.JobID == f.failJobID {
 		return f.failErr
 	}
-	return f.fakeCronStore.RecordExecutionTx(ctx, tx, exec)
+	return f.fakeCronStore.UpdateExecutionTx(ctx, tx, exec)
 }
 
 func TestRunDueJobsContinuesAfterPersistenceFailure(t *testing.T) {
@@ -84,11 +84,23 @@ func TestRunDueJobsContinuesAfterPersistenceFailure(t *testing.T) {
 	if len(runtime.seen) != 2 || runtime.seen[0] != "job-persist-fails" || runtime.seen[1] != "job-after-failure" {
 		t.Fatalf("scheduler did not run both due jobs in order: %#v", runtime.seen)
 	}
-	if len(store.executions) != 1 {
-		t.Fatalf("expected exactly one persisted execution, got %#v", store.executions)
+	if len(store.executions) != 2 {
+		t.Fatalf("expected one running and one terminal execution, got %#v", store.executions)
 	}
-	if store.executions[0].JobID != "job-after-failure" {
-		t.Fatalf("execution persisted for %q, want job-after-failure", store.executions[0].JobID)
+	var failingExecution, completedExecution *CronExecution
+	for i := range store.executions {
+		switch store.executions[i].JobID {
+		case "job-persist-fails":
+			failingExecution = &store.executions[i]
+		case "job-after-failure":
+			completedExecution = &store.executions[i]
+		}
+	}
+	if failingExecution == nil || failingExecution.Status != ExecutionStatusRunning {
+		t.Fatalf("failing job execution = %+v, want a running row", failingExecution)
+	}
+	if completedExecution == nil || completedExecution.Status != ExecutionStatusSuccess {
+		t.Fatalf("completed job execution = %+v, want success", completedExecution)
 	}
 	if job := store.jobs["job-after-failure"]; job.LastStatus != "success" {
 		t.Fatalf("second job LastStatus = %q, want success", job.LastStatus)

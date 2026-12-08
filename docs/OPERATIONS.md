@@ -73,6 +73,17 @@ message in the same `chatID/threadID/userID` resumes the saved `session_file`
 as a cold session. Cold resume intentionally does not use `continue`, because
 the bridge process that held live in-memory state was restarted.
 
+## Cron recovery after restart
+
+Cron executions are recorded as `running` before dispatch. On boot, the daemon
+reconciles rows left by a previous process to `interrupted` before starting the
+scheduler: `once` jobs are deactivated, recurring jobs keep their next run and
+record `last_status=interrupted`. A graceful shutdown drains the scheduler; a
+hard cgroup kill still leaves the `running` row, so the next boot records the
+interruption instead of silently re-running the job. `KillMode=mixed` was tested
+on 2026-12-08 and did not let ai-jail drain before the cgroup was terminated;
+keep the default unit and rely on the running-row reconciliation.
+
 ## Bridge rebuild (TypeScript)
 
 The bundle in `internal/bridge/bundle.js` is embedded into the Go binary via

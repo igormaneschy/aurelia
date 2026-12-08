@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/igormaneschy/aurelia/internal/cron"
 	"github.com/igormaneschy/aurelia/internal/tuisessions"
 )
 
@@ -58,6 +60,56 @@ func (sc *storeCloser) deferCleanup(ok *bool) func() {
 		if !*ok {
 			_ = sc.store.Close()
 		}
+	}
+}
+
+func TestAppReconcilesCronExecutionsBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	store, err := cron.NewSQLiteCronStore(filepath.Join(t.TempDir(), "cron.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteCronStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	runAt := time.Now().UTC().Add(-time.Minute)
+	job := cron.CronJob{
+		ID:           "job-reconcile",
+		OwnerUserID:  "user-1",
+		ScheduleType: "once",
+		RunAt:        &runAt,
+		NextRunAt:    &runAt,
+		Prompt:       "run",
+		Active:       true,
+		LastStatus:   "idle",
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	if err := store.RecordExecution(ctx, cron.CronExecution{
+		ID:        "exec-reconcile",
+		JobID:     job.ID,
+		StartedAt: runAt,
+		Status:    cron.ExecutionStatusRunning,
+	}); err != nil {
+		t.Fatalf("RecordExecution: %v", err)
+	}
+
+	a := &app{cronStore: store}
+	a.reconcileCronExecutions()
+
+	executions, err := store.ListExecutionsByJob(ctx, job.ID)
+	if err != nil || len(executions) != 1 {
+		t.Fatalf("ListExecutionsByJob = %+v, %v; want one reconciled execution", executions, err)
+	}
+	if executions[0].Status != cron.ExecutionStatusInterrupted {
+		t.Fatalf("execution status = %q, want interrupted", executions[0].Status)
+	}
+	stored, err := store.GetJob(ctx, job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetJob = %+v, %v", stored, err)
+	}
+	if stored.Active || stored.NextRunAt != nil || stored.LastStatus != cron.ExecutionStatusInterrupted {
+		t.Fatalf("job = %+v, want inactive with interrupted status", stored)
 	}
 }
 

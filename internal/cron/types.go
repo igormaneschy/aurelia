@@ -39,6 +39,14 @@ const (
 	DeliveryStatusSkipped = "skipped"
 )
 
+// Execution status values recorded in CronExecution.Status and CronJob.LastStatus.
+const (
+	ExecutionStatusRunning     = "running"
+	ExecutionStatusSuccess     = "success"
+	ExecutionStatusFailed      = "failed"
+	ExecutionStatusInterrupted = "interrupted"
+)
+
 // CronExecution records the result of a job run.
 type CronExecution struct {
 	ID             string
@@ -81,6 +89,9 @@ type Store interface {
 	ListDueJobs(ctx context.Context, now time.Time, limit int) ([]CronJob, error)
 	RecordExecution(ctx context.Context, exec CronExecution) error
 	RecordExecutionTx(ctx context.Context, tx *sql.Tx, exec CronExecution) error
+	UpdateExecutionTx(ctx context.Context, tx *sql.Tx, exec CronExecution) error
+	DeleteExecution(ctx context.Context, executionID string) error
+	ReconcileStaleExecutions(ctx context.Context, now time.Time) (int, error)
 	UpdateJobTx(ctx context.Context, tx *sql.Tx, job CronJob) error
 	WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error
 	ListExecutionsByJob(ctx context.Context, jobID string) ([]CronExecution, error)

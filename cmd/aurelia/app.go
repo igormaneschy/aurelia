@@ -470,6 +470,9 @@ func envFlag(name string, defaultValue bool) bool {
 }
 
 func (a *app) start() {
+	// Reconcile cron executions from a previous process before the scheduler
+	// can pick up the same due job again.
+	a.reconcileCronExecutions()
 	cronEnabled := envFlag("AURELIA_ENABLE_CRON", true)
 	telegramEnabled := envFlag("AURELIA_ENABLE_TELEGRAM", true)
 
@@ -532,6 +535,28 @@ func goSafe(name string, fn func()) {
 		}()
 		fn()
 	}()
+}
+
+func (a *app) reconcileCronExecutions() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic in reconcileCronExecutions: %v", r)
+		}
+	}()
+
+	if a.cronStore == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reconciled, err := a.cronStore.ReconcileStaleExecutions(ctx, time.Now().UTC())
+	if err != nil {
+		log.Printf("Warning: cron execution reconcile failed: %v", err)
+		return
+	}
+	if reconciled > 0 {
+		log.Printf("cron: reconciled %d interrupted execution(s) after restart", reconciled)
+	}
 }
 
 func (a *app) reconcileStaleRuns() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +91,146 @@ func TestSQLiteCronStore_MigratesDeliveryColumns(t *testing.T) {
 	}
 	if executions[0].DeliveryError != "" {
 		t.Errorf("legacy DeliveryError = %q, want empty", executions[0].DeliveryError)
+	}
+}
+
+func TestUpdateExecutionPreservesFields(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newTestCronStore(t)
+	startedAt := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	job := CronJob{ID: "job-update", OwnerUserID: "user-1", ScheduleType: "once", RunAt: &startedAt, NextRunAt: &startedAt, Prompt: "run", Active: true, LastStatus: "idle"}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
+	}
+	if err := store.RecordExecution(ctx, CronExecution{ID: "exec-1", JobID: job.ID, StartedAt: startedAt, Status: ExecutionStatusRunning}); err != nil {
+		t.Fatalf("RecordExecution() error = %v", err)
+	}
+
+	finishedAt := startedAt.Add(5 * time.Second)
+	updated := CronExecution{
+		ID:             "exec-1",
+		JobID:          job.ID,
+		StartedAt:      startedAt,
+		FinishedAt:     &finishedAt,
+		Status:         ExecutionStatusSuccess,
+		OutputSummary:  "finished",
+		ErrorMessage:   "",
+		DeliveryStatus: DeliveryStatusFailed,
+		DeliveryError:  "telegram unavailable",
+		SessionID:      "session-1",
+		CostUSD:        0.42,
+		TokensUsed:     17,
+	}
+	if err := store.WithTx(ctx, func(tx *sql.Tx) error {
+		return store.UpdateExecutionTx(ctx, tx, updated)
+	}); err != nil {
+		t.Fatalf("UpdateExecutionTx() error = %v", err)
+	}
+
+	executions, err := store.ListExecutionsByJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("ListExecutionsByJob() error = %v", err)
+	}
+	if len(executions) != 1 {
+		t.Fatalf("expected 1 execution, got %d", len(executions))
+	}
+	got := executions[0]
+	if got.Status != ExecutionStatusSuccess || got.OutputSummary != "finished" || got.DeliveryStatus != DeliveryStatusFailed || got.DeliveryError != "telegram unavailable" || got.SessionID != "session-1" || got.CostUSD != 0.42 || got.TokensUsed != 17 {
+		t.Fatalf("updated execution = %+v, want all terminal fields preserved", got)
+	}
+	if got.FinishedAt == nil || !got.FinishedAt.Equal(finishedAt) {
+		t.Fatalf("FinishedAt = %v, want %v", got.FinishedAt, finishedAt)
+	}
+}
+
+func TestDeleteExecutionRemovesRow(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newTestCronStore(t)
+	startedAt := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	job := CronJob{ID: "job-delete-exec", OwnerUserID: "user-1", ScheduleType: "once", RunAt: &startedAt, NextRunAt: &startedAt, Prompt: "run", Active: true, LastStatus: "idle"}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
+	}
+	if err := store.RecordExecution(ctx, CronExecution{ID: "exec-delete", JobID: job.ID, StartedAt: startedAt, Status: ExecutionStatusRunning}); err != nil {
+		t.Fatalf("RecordExecution() error = %v", err)
+	}
+	if err := store.DeleteExecution(ctx, "exec-delete"); err != nil {
+		t.Fatalf("DeleteExecution() error = %v", err)
+	}
+	executions, err := store.ListExecutionsByJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("ListExecutionsByJob() error = %v", err)
+	}
+	if len(executions) != 0 {
+		t.Fatalf("expected no executions after delete, got %+v", executions)
+	}
+}
+
+func TestReconcileStaleExecutionsDispositions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newTestCronStore(t)
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	onceRunAt := now.Add(-time.Minute)
+	recurringNextRun := now.Add(time.Hour)
+	onceJob := CronJob{ID: "job-once-recover", OwnerUserID: "user-1", ScheduleType: "once", RunAt: &onceRunAt, NextRunAt: &onceRunAt, Prompt: "once", Active: true, LastStatus: "idle"}
+	recurringJob := CronJob{ID: "job-recurring-recover", OwnerUserID: "user-1", ScheduleType: "cron", CronExpr: "0 * * * *", NextRunAt: &recurringNextRun, Prompt: "recurring", Active: true, LastStatus: "idle"}
+	if err := store.CreateJob(ctx, onceJob); err != nil {
+		t.Fatalf("CreateJob(once) error = %v", err)
+	}
+	if err := store.CreateJob(ctx, recurringJob); err != nil {
+		t.Fatalf("CreateJob(recurring) error = %v", err)
+	}
+	for _, execution := range []CronExecution{
+		{ID: "exec-once", JobID: onceJob.ID, StartedAt: onceRunAt, Status: ExecutionStatusRunning},
+		{ID: "exec-recurring", JobID: recurringJob.ID, StartedAt: now.Add(-time.Minute), Status: ExecutionStatusRunning},
+	} {
+		if err := store.RecordExecution(ctx, execution); err != nil {
+			t.Fatalf("RecordExecution(%s) error = %v", execution.ID, err)
+		}
+	}
+
+	reconciled, err := store.ReconcileStaleExecutions(ctx, now)
+	if err != nil {
+		t.Fatalf("ReconcileStaleExecutions() error = %v", err)
+	}
+	if reconciled != 2 {
+		t.Fatalf("ReconcileStaleExecutions() = %d, want 2", reconciled)
+	}
+
+	for _, id := range []string{"exec-once", "exec-recurring"} {
+		executions, err := store.ListExecutionsByJob(ctx, map[string]string{"exec-once": onceJob.ID, "exec-recurring": recurringJob.ID}[id])
+		if err != nil || len(executions) != 1 {
+			t.Fatalf("ListExecutionsByJob(%s) = %+v, %v; want one row", id, executions, err)
+		}
+		if executions[0].Status != ExecutionStatusInterrupted {
+			t.Fatalf("%s status = %q, want interrupted", id, executions[0].Status)
+		}
+		if executions[0].FinishedAt == nil || !executions[0].FinishedAt.Equal(now) {
+			t.Fatalf("%s FinishedAt = %v, want %v", id, executions[0].FinishedAt, now)
+		}
+		if !strings.Contains(executions[0].ErrorMessage, "daemon restarted") {
+			t.Fatalf("%s ErrorMessage = %q, want restart reason", id, executions[0].ErrorMessage)
+		}
+	}
+
+	storedOnce, err := store.GetJob(ctx, onceJob.ID)
+	if err != nil || storedOnce == nil {
+		t.Fatalf("GetJob(once) = %+v, %v", storedOnce, err)
+	}
+	if storedOnce.Active || storedOnce.NextRunAt != nil || storedOnce.LastStatus != ExecutionStatusInterrupted {
+		t.Fatalf("once job = %+v, want inactive with interrupted status", storedOnce)
+	}
+	storedRecurring, err := store.GetJob(ctx, recurringJob.ID)
+	if err != nil || storedRecurring == nil {
+		t.Fatalf("GetJob(recurring) = %+v, %v", storedRecurring, err)
+	}
+	if !storedRecurring.Active || storedRecurring.NextRunAt == nil || !storedRecurring.NextRunAt.Equal(recurringNextRun) || storedRecurring.LastStatus != ExecutionStatusInterrupted {
+		t.Fatalf("recurring job = %+v, want active with preserved next run and interrupted status", storedRecurring)
 	}
 }

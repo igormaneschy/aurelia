@@ -117,20 +117,27 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 	startedAt := now
 	slog.Info("cron.scheduler: executing job", "job_id", job.ID)
 
+	exec := CronExecution{
+		ID:        idgen.New(),
+		JobID:     job.ID,
+		StartedAt: startedAt,
+		Status:    ExecutionStatusRunning,
+	}
+	if err := s.store.RecordExecution(ctx, exec); err != nil {
+		return fmt.Errorf("record execution start: %w", err)
+	}
+
 	jobCtx, jobCancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer jobCancel()
 	result, runErr := s.runtime.ExecuteJob(jobCtx, job)
 	if errors.Is(runErr, ErrApprovalRequired) {
+		if err := s.store.DeleteExecution(ctx, exec.ID); err != nil {
+			slog.Error("cron.scheduler: failed to remove provisional execution", "job_id", job.ID, "error", err)
+		}
 		return nil
 	}
 	finishedAt := s.clock.Now().UTC()
-
-	exec := CronExecution{
-		ID:         idgen.New(),
-		JobID:      job.ID,
-		StartedAt:  startedAt,
-		FinishedAt: &finishedAt,
-	}
+	exec.FinishedAt = &finishedAt
 
 	if result != nil {
 		exec.OutputSummary = result.Output
@@ -141,11 +148,11 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		exec.DeliveryError = result.DeliveryError
 	}
 
-	exec.Status = "success"
+	exec.Status = ExecutionStatusSuccess
 	if runErr != nil {
-		exec.Status = "failed"
+		exec.Status = ExecutionStatusFailed
 		if ctxErr := jobCtx.Err(); ctxErr != nil && errors.Is(runErr, ctxErr) {
-			exec.Status = "interrupted"
+			exec.Status = ExecutionStatusInterrupted
 		}
 		exec.ErrorMessage = runErr.Error()
 	}
@@ -163,7 +170,7 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 				"job_id", job.ID, "error", err)
 			job.Active = false
 			job.NextRunAt = nil
-			exec.Status = "failed"
+			exec.Status = ExecutionStatusFailed
 			// Preserve any run error and append the scheduling error.
 			schedErr := fmt.Sprintf("invalid cron expression: %v", err)
 			if exec.ErrorMessage != "" {
@@ -171,7 +178,7 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 			} else {
 				exec.ErrorMessage = schedErr
 			}
-			job.LastStatus = "failed"
+			job.LastStatus = ExecutionStatusFailed
 			job.LastError = exec.ErrorMessage
 		} else {
 			job.NextRunAt = &nextRunAt
@@ -191,7 +198,7 @@ func (s *Scheduler) persistExecution(ctx context.Context, job CronJob, exec Cron
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return s.store.WithTx(persistCtx, func(tx *sql.Tx) error {
-		if err := s.store.RecordExecutionTx(persistCtx, tx, exec); err != nil {
+		if err := s.store.UpdateExecutionTx(persistCtx, tx, exec); err != nil {
 			return err
 		}
 		return s.store.UpdateJobTx(persistCtx, tx, job)
