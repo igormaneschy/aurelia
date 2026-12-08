@@ -108,33 +108,45 @@ A operação SHALL manter backups consistentes da memória pessoal e dos documen
 - **WHEN** uma falha após o corte exige interromper o atendimento no NAS
 - **THEN** o serviço é parado, os dados do NAS são preservados e o Mac não é reativado como consumidor; a recuperação é feita por backup/restauração de dados
 
-### Requirement: Acesso do desktop ao NAS
+### Requirement: Acesso remoto autenticado ao NAS
 
 O cliente desktop no Mac SHALL acessar o daemon do NAS por um transporte
-autenticado e criptografado, sem exigir uma porta TCP pública. O cliente SHALL
-usar a identidade canónica da persona resolvida pelo daemon; a checagem de peer
-UID do socket SHALL NOT ser removida para viabilizar o acesso remoto. Um novo
-`chat_id` de desktop SHALL NOT ser tratado como continuação automática do
-transcript, da continuidade ou da camada `topic` de um thread do Telegram. A
-memória compartilhada entre superfícies SHALL ser a de projeto, derivada do
-cwd (`cwd_overlay` + projeto ai-memory), e um novo desktop session SHALL exigir
-`/cwd` explícito em vez de herdar o binding do DM ou de um tópico.
+autenticado e criptografado, sem exigir uma porta TCP pública. A checagem de
+peer UID do socket SHALL NOT ser removida para viabilizar o acesso remoto.
 
 #### Scenario: Acesso remoto pela tailnet
 - **WHEN** o Mac está na mesma tailnet do NAS e o túnel está ativo
 - **THEN** o desktop conecta ao daemon, mostra o status online e opera no cwd
   configurado sem abrir uma porta TCP pública no NAS
 
+### Requirement: Identidade canónica no desktop
+
+O cliente desktop SHALL usar a identidade canónica da persona resolvida pelo
+daemon; um UID local do Mac SHALL NOT ser aceito como identidade remota.
+
 #### Scenario: Identidade remota
 - **WHEN** o desktop envia uma requisição com `user_id=0`
 - **THEN** o daemon resolve a persona canónica e mantém a validação do peer UID;
   um UID local do Mac não é aceito como identidade remota
+
+### Requirement: Sessões desktop não herdam contexto do Telegram
+
+Um novo `chat_id` de desktop SHALL NOT ser tratado como continuação automática
+do transcript, da continuidade ou da camada `topic` de um thread do Telegram. A
+memória compartilhada entre superfícies SHALL ser a de projeto, derivada do cwd
+(`cwd_overlay` + projeto ai-memory), e um novo desktop session SHALL exigir
+`/cwd` explícito em vez de herdar o binding do DM ou de um tópico.
 
 #### Scenario: Memória de projeto compartilhada
 - **WHEN** uma sessão nova do desktop usa `/cwd` de um tópico do Telegram
 - **THEN** ela compartilha cwd, arquivos, `cwd_overlay` e o projeto ai-memory,
   mas não carrega automaticamente transcript, continuidade, camada `topic`,
   binding ou lista de sessões do tópico
+
+### Requirement: Namespace da TUI preservado
+
+O desktop SHALL operar no namespace de sessões da TUI sem remover nem migrar os
+dados existentes de `tui_sessions.db`.
 
 #### Scenario: TUI desativado
 - **WHEN** o cliente TUI não é usado no Mac
