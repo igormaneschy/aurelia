@@ -70,6 +70,10 @@ func (s *Service) executeQuery(
 	if cat.IsRetryable() {
 		log.Printf("resilience: primary %s failed after retries (%v), attempting fallback", provider, redactSecrets(result.err.Error()))
 	} else {
+		slog.Warn("provider error not retryable",
+			"provider", provider,
+			"model", model,
+			"error", redactSecrets(result.err.Error()))
 		te := TranslateError(provider, model, result.err.Error())
 		safeNotify(onNotify, te.Message)
 		if cat == ErrAuth {
