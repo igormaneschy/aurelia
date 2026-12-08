@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.5] - 2026-12-08
+
+### Fixed
+- **Prune periódico do runlog (AUR-036).** O runlog passa a aplicar a retenção
+  no arranque e depois diariamente enquanto o daemon corre. Runs `running` e
+  runs dentro da janela são preservados; `observability.retention_days: 0`
+  continua a desativar o prune automático.
+
 ## [0.57.4] - 2026-12-08
 
 ### Fixed
