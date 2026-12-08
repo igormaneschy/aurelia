@@ -40,13 +40,15 @@ type Bridge struct {
 	command string
 	args    []string
 
-	mu     sync.Mutex // guards stdin writes and process lifecycle
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	reader *bufio.Reader
+	mu        sync.Mutex // guards process lifecycle
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	writeGate chan struct{} // serializes NDJSON writes without blocking Stop
 
-	// pending maps request_id → stream for routing events.
+	// Detached IDs stay reserved until cancellation or a terminal event is
+	// confirmed, so late events cannot be attributed to a different query.
 	pending   map[string]*requestStream
+	canceling map[string]*cancelReservation
 	pendingMu sync.Mutex
 
 	started  bool
@@ -151,31 +153,30 @@ func (b *Bridge) startLocked() error {
 
 	b.cmd = cmd
 	b.stdin = stdinPipe
-	b.reader = bufio.NewReaderSize(stdoutPipe, 64*1024)
 	b.started = true
 	b.stopping = false
 	b.done = make(chan struct{})
 
-	go b.readLoop()
+	go b.readLoop(cmd, stdoutPipe, b.done)
 
 	return nil
 }
 
 // readLoop runs in a goroutine, reading stdout and routing events to pending
 // request channels. When the process exits, all pending channels are closed.
-func (b *Bridge) readLoop() {
-	defer close(b.done)
+func (b *Bridge) readLoop(child *exec.Cmd, stdout io.Reader, done chan struct{}) {
+	defer close(done)
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("bridge: panic in readLoop", "error", r)
-			b.cleanupAfterPanic()
 		}
+		b.finishReader(child)
 	}()
 
 	// Use bufio.Scanner with maxNDJSONLineSize limit to prevent OOM from
 	// oversized NDJSON lines. A token exceeding the limit produces ErrTooLong
 	// without allocating the entire line.
-	scanner := bufio.NewScanner(b.reader)
+	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), maxNDJSONLineSize)
 
 	for scanner.Scan() {
@@ -192,24 +193,17 @@ func (b *Bridge) readLoop() {
 		ev = normalizeEvent(ev)
 		rid := ev.RequestID
 
-		b.pendingMu.Lock()
-		stream, ok := b.pending[rid]
-		b.pendingMu.Unlock()
-
-		if ok {
-			if ev.IsTerminal() {
-				b.sendTerminalEvent(stream, ev, rid)
-			} else if !stream.deliver(ev) {
-				b.droppedEvents.Add(1)
-				slog.Warn("bridge: dropped event", "type", ev.Type, "rid", rid)
-			}
-
-			if ev.IsTerminal() {
-				b.pendingMu.Lock()
-				delete(b.pending, rid)
-				b.pendingMu.Unlock()
-				stream.close()
-			}
+		terminal := ev.IsTerminal()
+		stream := b.streamForEvent(child, rid, terminal)
+		if stream == nil {
+			continue
+		}
+		if terminal {
+			b.sendTerminalEvent(stream, ev, rid)
+			stream.close()
+		} else if !stream.deliver(ev) {
+			b.droppedEvents.Add(1)
+			slog.Warn("bridge: dropped event", "type", ev.Type, "rid", rid)
 		}
 	}
 
@@ -221,65 +215,6 @@ func (b *Bridge) readLoop() {
 		}
 	}
 
-	// Notify listener if this was an unexpected exit (not Stop).
-	b.mu.Lock()
-	stopping := b.stopping
-	cb := b.onDeath
-	b.mu.Unlock()
-	if !stopping && cb != nil {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("bridge: panic in onDeath callback", "error", r)
-				}
-			}()
-			cb()
-		}()
-	}
-
-	// Process exited or stdout closed — close all pending streams.
-	b.pendingMu.Lock()
-	for rid, stream := range b.pending {
-		stream.close()
-		delete(b.pending, rid)
-	}
-	b.pendingMu.Unlock()
-
-	b.mu.Lock()
-	cmd := b.cmd
-	stoppedDuringWait := b.stopping
-	b.started = false
-	b.cmd = nil
-	b.stdin = nil
-	b.reader = nil
-	b.mu.Unlock()
-
-	// Kill the child process if still alive on unexpected exit, then reap it.
-	// This handles the case where stdout closed (e.g. scanner error) but the
-	// Node process did not exit, preventing zombies.
-	// During intentional Stop(), the Stop() method already handles kill + Wait.
-	if cmd != nil && !stoppedDuringWait {
-		if cmd.Process != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
-			if err := cmd.Process.Kill(); err != nil {
-				slog.Error("bridge: failed to kill process in readLoop exit", "error", err)
-			}
-		}
-		doneWait := make(chan struct{}, 1)
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("bridge: panic in readLoop process wait", "error", r)
-				}
-			}()
-			_ = cmd.Wait()
-			doneWait <- struct{}{}
-		}()
-		select {
-		case <-doneWait:
-		case <-time.After(5 * time.Second):
-			slog.Error("bridge: timeout waiting for process exit in readLoop")
-		}
-	}
 }
 
 func (b *Bridge) sendTerminalEvent(stream *requestStream, ev Event, rid string) {
@@ -351,71 +286,61 @@ func (b *Bridge) Stop() {
 	b.stopping = false
 	b.cmd = nil
 	b.stdin = nil
-	b.reader = nil
-	b.pendingMu.Lock()
-	b.pending = make(map[string]*requestStream)
-	b.pendingMu.Unlock()
+	b.resetStreams()
 	b.mu.Unlock()
 }
 
-// cleanupAfterPanic is called from readLoop's recover to close all pending
-// channels, reset process state, and notify the death listener when the bridge
-// panics unexpectedly.
-func (b *Bridge) cleanupAfterPanic() {
-	b.pendingMu.Lock()
-	for rid, stream := range b.pending {
-		stream.close()
-		delete(b.pending, rid)
-	}
-	b.pendingMu.Unlock()
-
-	var cmd *exec.Cmd
-	var cb func()
-	var stopping bool
+// finishReader retires only its own child. During Stop, the caller of Stop
+// owns process cleanup even if it timed out waiting for this reader.
+func (b *Bridge) finishReader(child *exec.Cmd) {
 	b.mu.Lock()
-	cmd = b.cmd
-	cb = b.onDeath
-	stopping = b.stopping
+	if b.cmd != child || b.stopping {
+		b.mu.Unlock()
+		return
+	}
+	cb := b.onDeath
+	b.resetStreams()
 	b.started = false
 	b.cmd = nil
 	b.stdin = nil
-	b.reader = nil
 	b.mu.Unlock()
+	notifyBridgeDeath(cb)
+	reapReaderChild(child)
+}
 
-	// Kill the OS process if still alive (prevents zombie processes).
-	if cmd != nil && cmd.Process != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
-		if err := cmd.Process.Kill(); err != nil {
-			slog.Error("bridge: failed to kill process in cleanupAfterPanic", "error", err)
-		}
+func notifyBridgeDeath(cb func()) {
+	if cb == nil {
+		return
 	}
-	if cmd != nil {
-		doneWait := make(chan struct{})
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("bridge: panic in cleanupAfterPanic process wait", "error", r)
-				}
-			}()
-			_ = cmd.Wait()
-			close(doneWait)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("bridge: panic in onDeath callback", "error", r)
+			}
 		}()
-		select {
-		case <-doneWait:
-		case <-time.After(5 * time.Second):
-			slog.Error("bridge: timeout waiting for process exit in cleanupAfterPanic")
-		}
-	}
+		cb()
+	}()
+}
 
-	// Notify death listener only on unexpected panic (not during Stop).
-	if !stopping && cb != nil {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("bridge: panic in onDeath callback", "error", r)
-				}
-			}()
-			cb()
+func reapReaderChild(child *exec.Cmd) {
+	// EOF or a scanner error does not guarantee that the child has exited.
+	if err := child.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		slog.Error("bridge: failed to kill process after reader exit", "error", err)
+	}
+	doneWait := make(chan struct{})
+	go func() {
+		defer close(doneWait)
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("bridge: panic in reader child wait", "error", r)
+			}
 		}()
+		_ = child.Wait()
+	}()
+	select {
+	case <-doneWait:
+	case <-time.After(5 * time.Second):
+		slog.Error("bridge: timeout waiting for process after reader exit")
 	}
 }
 
@@ -428,6 +353,11 @@ func (b *Bridge) DroppedEvents() uint64 {
 // channel of events for that request. The process stays alive after the
 // request completes.
 func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error) {
+	return b.execute(ctx, req, nil)
+}
+
+// A non-nil process restricts automatic cancellation to the original child.
+func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<-chan Event, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -458,15 +388,17 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 	}
 
 	b.mu.Lock()
+	if process != nil && (!b.started || b.stopping || b.cmd != process) {
+		b.mu.Unlock()
+		return nil, errCancelProcessGone
+	}
 	if !b.started {
 		if err := b.startLocked(); err != nil {
 			b.mu.Unlock()
 			return nil, err
 		}
 	}
-	b.mu.Unlock()
-
-	b.mu.Lock()
+	child := b.cmd
 	if b.streamBudget == nil {
 		b.streamBudget = newAggregateStreamBudget()
 	}
@@ -487,52 +419,27 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 		stream = newControlRequestStream(eventChannelBuffer, streamBudget)
 	}
 
-	b.pendingMu.Lock()
-	if _, exists := b.pending[req.RequestID]; exists {
-		b.pendingMu.Unlock()
+	if err := b.registerPending(child, req, stream); err != nil {
 		stream.close()
-		return nil, fmt.Errorf("bridge: duplicate pending request_id")
+		return nil, err
 	}
-	b.pending[req.RequestID] = stream
-	b.pendingMu.Unlock()
 
 	priority := effectivePriority(req)
 	trackPriority := b.slots != nil && !commandBypassesPriorityQueue(req.Command)
 	if trackPriority {
 		if err := b.slots.acquire(ctx, priority); err != nil {
-			b.pendingMu.Lock()
-			delete(b.pending, req.RequestID)
-			b.pendingMu.Unlock()
-			stream.close()
+			b.detachPending(req.RequestID, stream, false)
 			return nil, err
 		}
 	}
 
-	// Write request to stdin (don't close stdin!).
-	b.mu.Lock()
-	if !b.started {
-		b.mu.Unlock()
+	_, hasDeadline := ctx.Deadline()
+	if err := b.writeRequest(ctx, child, controlStream && hasDeadline, payload); err != nil {
 		if trackPriority {
 			b.slots.release(priority)
 		}
-		b.pendingMu.Lock()
-		delete(b.pending, req.RequestID)
-		b.pendingMu.Unlock()
-		stream.close()
-		return nil, fmt.Errorf("bridge: process died before write")
-	}
-	_, err = b.stdin.Write(append(payload, '\n'))
-	b.mu.Unlock()
-
-	if err != nil {
-		if trackPriority {
-			b.slots.release(priority)
-		}
-		b.pendingMu.Lock()
-		delete(b.pending, req.RequestID)
-		b.pendingMu.Unlock()
-		stream.close()
-		return nil, fmt.Errorf("bridge: write request: %w", err)
+		b.detachPending(req.RequestID, stream, false)
+		return nil, err
 	}
 
 	// Wrap channel with context cancellation.
@@ -541,25 +448,33 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 	// consumer-facing proxy: eventChannelBuffer * maxEventPayloadBytes.
 	out := make(chan Event, eventChannelBuffer)
 	go func() {
-		cleanupPending := func() {
-			b.pendingMu.Lock()
-			delete(b.pending, req.RequestID)
-			b.pendingMu.Unlock()
-			stream.close()
-		}
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("bridge: panic in Execute proxy", "error", r)
+				b.detachPending(req.RequestID, stream, false)
+			}
+		}()
+		var reservation *cancelReservation
+		defer func() {
+			// Close out and release the stream and priority slot before waiting
+			// for an acknowledgement from the child.
+			if reservation != nil {
+				b.cancelDetachedQuery(child, req.RequestID, reservation)
+			}
+		}()
 		defer func() {
 			if trackPriority {
 				b.slots.release(priority)
 			}
 		}()
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("bridge: panic in Execute proxy", "error", r)
-				cleanupPending()
-			}
-		}()
 		defer stream.discardQueued()
 		defer close(out)
+
+		cancelPending := func() {
+			// Only queries are owned here. Manual compaction already has a
+			// cancellation handshake, and a cancel must not spawn another cancel.
+			reservation = b.detachPending(req.RequestID, stream, req.Command == "query")
+		}
 
 		// Hard timeout to prevent goroutine leak if bridge process hangs
 		// and never closes ch. Matches pipeline.bridgeExecutionTimeout (30m).
@@ -571,12 +486,12 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 			case out <- ev:
 				return true
 			case <-ctx.Done():
-				cleanupPending()
+				cancelPending()
 				return false
 			case <-timer.C:
 				slog.Error("bridge: Execute proxy goroutine timed out after 30 minutes",
 					"request_id", req.RequestID)
-				cleanupPending()
+				cancelPending()
 				return false
 			}
 		}
@@ -628,12 +543,12 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 					return
 				}
 			case <-ctx.Done():
-				cleanupPending()
+				cancelPending()
 				return
 			case <-timer.C:
 				slog.Error("bridge: Execute proxy goroutine timed out after 30 minutes",
 					"request_id", req.RequestID)
-				cleanupPending()
+				cancelPending()
 				return
 			}
 		}
@@ -644,15 +559,22 @@ func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error)
 
 // CancelRequest asks the bridge process to cancel an in-flight request.
 func (b *Bridge) CancelRequest(ctx context.Context, requestID string) error {
+	return b.cancelRequest(ctx, requestID, nil)
+}
+
+func (b *Bridge) cancelRequest(ctx context.Context, requestID string, process *exec.Cmd) error {
 	if !validRequestID(requestID) {
 		return fmt.Errorf("bridge: invalid cancellation request_id")
 	}
-	ev, err := b.ExecuteSync(ctx, Request{Command: "cancel", TargetRequestID: requestID})
+	ev, err := b.executeSync(ctx, Request{Command: "cancel", TargetRequestID: requestID}, process)
 	if err != nil {
 		return fmt.Errorf("bridge: cancel request %s: %w", requestID, err)
 	}
 	if ev.Type == "error" {
 		return fmt.Errorf("bridge: cancel request %s: %s", requestID, ev.Message)
+	}
+	if ev.Type != "result" {
+		return fmt.Errorf("bridge: cancel request %s: expected result, got %q", requestID, ev.Type)
 	}
 	return nil
 }
@@ -660,7 +582,14 @@ func (b *Bridge) CancelRequest(ctx context.Context, requestID string) error {
 // ExecuteSync sends a request and blocks until a terminal event (result or error)
 // is received. It returns that event. Intermediate events are discarded.
 func (b *Bridge) ExecuteSync(ctx context.Context, req Request) (*Event, error) {
-	ch, err := b.Execute(ctx, req)
+	return b.executeSync(ctx, req, nil)
+}
+
+func (b *Bridge) executeSync(ctx context.Context, req Request, process *exec.Cmd) (*Event, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch, err := b.execute(ctx, req, process)
 	if err != nil {
 		return nil, err
 	}
@@ -692,10 +621,16 @@ func (b *Bridge) ExecuteSync(ctx context.Context, req Request) (*Event, error) {
 					}
 				}
 			}()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return last, nil
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if last != nil {
 		return last, nil
 	}

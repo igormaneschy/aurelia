@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,5 +196,109 @@ func TestApprovalPersistsAcrossStoreRestart(t *testing.T) {
 	}
 	if len(dueJobs) != 1 || dueJobs[0].ID != job.ID {
 		t.Fatalf("approved job missing from due queue after restart: %+v", dueJobs)
+	}
+}
+
+func TestInvalidApprovedCwdBlocksDispatch(t *testing.T) {
+	ctx := context.Background()
+	store := newTestCronStore(t)
+
+	due := time.Now().UTC().Add(-time.Minute)
+	cwd := t.TempDir()
+	job := CronJob{
+		ID:           "job-cwd-removed",
+		OwnerUserID:  "123",
+		TargetChatID: 123,
+		Cwd:          cwd,
+		ScheduleType: "cron",
+		CronExpr:     "0 9 * * *",
+		Prompt:       "report",
+		Active:       true,
+		NextRunAt:    &due,
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+
+	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime.execute = executor.Execute
+	runtime.SetApprovalStore(store)
+
+	stored, err := store.GetJob(ctx, job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("load job: %v", err)
+	}
+	job = *stored
+
+	// Approve the effective request while the working directory still exists.
+	request, err := runtime.prepareJobRequest(ctx, job)
+	if err != nil {
+		t.Fatalf("prepareJobRequest() error = %v", err)
+	}
+	policyHash, err := approvalRequestFingerprint(request)
+	if err != nil {
+		t.Fatalf("approvalRequestFingerprint() error = %v", err)
+	}
+	definitionHash, err := approvalFingerprint(job)
+	if err != nil {
+		t.Fatalf("approvalFingerprint() error = %v", err)
+	}
+	if err := store.saveApproval(ctx, job.ID, job.OwnerUserID, definitionHash, policyHash); err != nil {
+		t.Fatal(err)
+	}
+	// Reload so the job carries the review revision bumped by the approval trigger.
+	stored, err = store.GetJob(ctx, job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("reload approved job: %v", err)
+	}
+	job = *stored
+
+	// Positive control: the approved job dispatches while the directory exists.
+	if _, err := runtime.ExecuteJob(ctx, job); err != nil {
+		t.Fatalf("approved job did not dispatch: %v", err)
+	}
+	if executor.lastReq.Command != "query" {
+		t.Fatalf("approved job was not dispatched to the bridge: %+v", executor.lastReq)
+	}
+	executor.lastReq = bridge.Request{}
+
+	if err := os.RemoveAll(cwd); err != nil {
+		t.Fatalf("remove approved cwd: %v", err)
+	}
+
+	if _, err := runtime.ExecuteJob(ctx, job); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("removed approved cwd: got %v, want approval required", err)
+	}
+	if executor.lastReq.Command != "" {
+		t.Fatal("job with removed approved cwd reached the bridge")
+	}
+	approved, err := store.matchesApproval(ctx, job, policyHash)
+	if err != nil {
+		t.Fatalf("matchesApproval() error = %v", err)
+	}
+	if approved {
+		t.Fatal("outdated approval was not discarded after the cwd changed")
+	}
+
+	after, err := store.GetJob(ctx, job.ID)
+	if err != nil || after == nil {
+		t.Fatalf("reload job: %v", err)
+	}
+	if !after.Active {
+		t.Error("job was deactivated by the blocked dispatch")
+	}
+	if after.NextRunAt == nil || !after.NextRunAt.Equal(due) {
+		t.Errorf("NextRunAt changed: got %v, want %v", after.NextRunAt, due)
+	}
+	if after.LastRunAt != nil {
+		t.Errorf("job ran despite the blocked dispatch: LastRunAt = %v", after.LastRunAt)
+	}
+	executions, err := store.ListExecutionsByJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("ListExecutionsByJob() error = %v", err)
+	}
+	if len(executions) != 0 {
+		t.Fatalf("blocked dispatch recorded %d executions", len(executions))
 	}
 }

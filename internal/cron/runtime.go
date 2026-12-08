@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -194,14 +195,40 @@ func validateCronCwd(raw string) (string, error) {
 
 // ExecuteJob builds the system prompt with persona, agent, scheduling
 // instructions and global memory, then executes via Bridge.
+//
+// The returned error describes only the agent run (including
+// ErrApprovalRequired). The delivery outcome is reported through
+// ExecutionResult.DeliveryStatus/DeliveryError so a failed send never
+// rewrites a successful run as failed.
 func (r *BridgeCronRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
-	result, err := r.runJob(ctx, job)
-	if r.deliver != nil && !errors.Is(err, ErrApprovalRequired) {
-		if deliverErr := r.deliver(ctx, job, result, err); deliverErr != nil {
-			return result, deliverErr
-		}
+	result, runErr := r.runJob(ctx, job)
+	if errors.Is(runErr, ErrApprovalRequired) {
+		return result, runErr
 	}
-	return result, err
+	deliveryStatus, deliveryErr := r.deliverResult(ctx, job, result, runErr)
+	if result == nil {
+		result = &ExecutionResult{}
+	}
+	result.DeliveryStatus = deliveryStatus
+	result.DeliveryError = deliveryErr
+	return result, runErr
+}
+
+// deliverResult delivers the job outcome and classifies it for persistence.
+// An empty status means delivery was not attempted (no delivery func and a
+// configured target).
+func (r *BridgeCronRuntime) deliverResult(ctx context.Context, job CronJob, result *ExecutionResult, runErr error) (status string, errText string) {
+	if job.TargetChatID == 0 {
+		return DeliveryStatusSkipped, ""
+	}
+	if r.deliver == nil {
+		return "", ""
+	}
+	if err := r.deliver(ctx, job, result, runErr); err != nil {
+		slog.Error("cron.runtime: delivery failed", "job_id", job.ID, "error", err)
+		return DeliveryStatusFailed, err.Error()
+	}
+	return DeliveryStatusSuccess, ""
 }
 
 func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {

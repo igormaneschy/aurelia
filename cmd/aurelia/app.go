@@ -34,22 +34,23 @@ import (
 )
 
 type app struct {
-	config         *config.AppConfig
-	resolver       *runtime.PathResolver
-	bridge         *bridge.Bridge
-	agents         *agents.Registry
-	cronStore      *cron.SQLiteCronStore
-	bindings       projectbinding.Store
-	runLog         runlog.Store
-	memoryProvider memorycontext.Provider
-	bot            *telegram.BotController
-	sessions       *session.Store
-	scheduler      *cron.Scheduler
-	cronCtx        context.Context
-	cronCancel     context.CancelFunc
-	ipcServer      *ipc.Server
-	tuiRunGuard    *tuiRunGuard
-	tuiSessions    tuisessions.Store
+	config           *config.AppConfig
+	resolver         *runtime.PathResolver
+	bridge           *bridge.Bridge
+	agents           *agents.Registry
+	cronStore        *cron.SQLiteCronStore
+	bindings         projectbinding.Store
+	runLog           runlog.Store
+	memoryProvider   memorycontext.Provider
+	bot              *telegram.BotController
+	sessions         *session.Store
+	scheduler        *cron.Scheduler
+	schedulerStarted bool
+	cronCtx          context.Context
+	cronCancel       context.CancelFunc
+	ipcServer        *ipc.Server
+	tuiRunGuard      *tuiRunGuard
+	tuiSessions      tuisessions.Store
 
 	onboardingStore *users.OnboardingStore
 }
@@ -474,6 +475,7 @@ func (a *app) start() {
 
 	if a.scheduler != nil {
 		if cronEnabled {
+			a.schedulerStarted = true
 			goSafe("cron scheduler", func() {
 				if err := a.scheduler.Start(a.cronCtx); err != nil && err != context.Canceled {
 					log.Printf("Warning: cron scheduler stopped with error: %v", err)
@@ -626,6 +628,15 @@ func (a *app) shutdown(ctx context.Context) {
 
 	if a.cronCancel != nil {
 		a.cronCancel()
+	}
+	// Drain the scheduler before closing the bridge and cron store so an
+	// in-flight job can persist its terminal interrupted/failed state.
+	if a.schedulerStarted && a.scheduler != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := a.scheduler.Wait(waitCtx); err != nil {
+			log.Printf("Warning: cron scheduler shutdown timed out: %v", err)
+		}
 	}
 	if a.bot != nil {
 		done := make(chan struct{})

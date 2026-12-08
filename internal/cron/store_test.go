@@ -325,12 +325,14 @@ func TestSQLiteCronStore_RecordExecutionAndListExecutionsByJob(t *testing.T) {
 
 	finishedAt := runAt.Add(5 * time.Second)
 	exec := CronExecution{
-		ID:            "exec-1",
-		JobID:         "job-exec",
-		StartedAt:     runAt,
-		FinishedAt:    &finishedAt,
-		Status:        "success",
-		OutputSummary: "job finished",
+		ID:             "exec-1",
+		JobID:          "job-exec",
+		StartedAt:      runAt,
+		FinishedAt:     &finishedAt,
+		Status:         "success",
+		OutputSummary:  "job finished",
+		DeliveryStatus: DeliveryStatusFailed,
+		DeliveryError:  "telegram unavailable",
 	}
 	if err := store.RecordExecution(ctx, exec); err != nil {
 		t.Fatalf("RecordExecution() error = %v", err)
@@ -348,6 +350,12 @@ func TestSQLiteCronStore_RecordExecutionAndListExecutionsByJob(t *testing.T) {
 	}
 	if executions[0].OutputSummary != "job finished" {
 		t.Fatalf("unexpected execution summary: %q", executions[0].OutputSummary)
+	}
+	if executions[0].DeliveryStatus != DeliveryStatusFailed {
+		t.Fatalf("unexpected delivery status: %q", executions[0].DeliveryStatus)
+	}
+	if executions[0].DeliveryError != "telegram unavailable" {
+		t.Fatalf("unexpected delivery error: %q", executions[0].DeliveryError)
 	}
 }
 

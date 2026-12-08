@@ -108,34 +108,37 @@ func runCronCLI(args []string) error {
 		return nil
 
 	case "del", "delete":
+		// Scoped to the explicit --owner-user-id or the configured default owner.
 		if len(args) < 2 {
 			return printCronUsage()
 		}
-		ownerUserID := parseOwnerUserIDFlag(args[2:])
-		if ownerUserID != "" {
-			return svc.DeleteJobByOwner(ctx, ownerUserID, args[1])
+		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[2:]))
+		if err != nil {
+			return err
 		}
-		return svc.DeleteJob(ctx, args[1])
+		return svc.DeleteJobByOwner(ctx, ownerUserID, args[1])
 
 	case "pause":
+		// Scoped to the explicit --owner-user-id or the configured default owner.
 		if len(args) < 2 {
 			return printCronUsage()
 		}
-		ownerUserID := parseOwnerUserIDFlag(args[2:])
-		if ownerUserID != "" {
-			return svc.PauseJobByOwner(ctx, ownerUserID, args[1])
+		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[2:]))
+		if err != nil {
+			return err
 		}
-		return svc.PauseJob(ctx, args[1])
+		return svc.PauseJobByOwner(ctx, ownerUserID, args[1])
 
 	case "resume":
+		// Scoped to the explicit --owner-user-id or the configured default owner.
 		if len(args) < 2 {
 			return printCronUsage()
 		}
-		ownerUserID := parseOwnerUserIDFlag(args[2:])
-		if ownerUserID != "" {
-			return svc.ResumeJobByOwner(ctx, ownerUserID, args[1])
+		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[2:]))
+		if err != nil {
+			return err
 		}
-		return svc.ResumeJob(ctx, args[1])
+		return svc.ResumeJobByOwner(ctx, ownerUserID, args[1])
 
 	default:
 		return printCronUsage()
@@ -205,6 +208,7 @@ func printCronUsage() error {
 		"  aurelia cron pause <job-id> [--owner-user-id <id>]",
 		"  aurelia cron resume <job-id> [--owner-user-id <id>]",
 		"",
+		"del, pause and resume are scoped to the explicit --owner-user-id or the configured default owner.",
 		"Approval is granted only in a private Telegram chat: /cron review <full job id>.",
 		"CLI flags cannot approve a job; jobs without recorded review do not execute.",
 	}

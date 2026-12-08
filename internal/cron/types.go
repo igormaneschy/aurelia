@@ -31,26 +31,38 @@ type CronJob struct {
 	definitionRevision int64
 }
 
+// Delivery outcome values recorded in CronExecution.DeliveryStatus.
+// The empty string means unknown, not attempted, or a legacy row.
+const (
+	DeliveryStatusSuccess = "success"
+	DeliveryStatusFailed  = "failed"
+	DeliveryStatusSkipped = "skipped"
+)
+
 // CronExecution records the result of a job run.
 type CronExecution struct {
-	ID            string
-	JobID         string
-	StartedAt     time.Time
-	FinishedAt    *time.Time
-	Status        string
-	OutputSummary string
-	ErrorMessage  string
-	SessionID     string
-	CostUSD       float64
-	TokensUsed    int
+	ID             string
+	JobID          string
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	Status         string
+	OutputSummary  string
+	ErrorMessage   string
+	DeliveryStatus string
+	DeliveryError  string
+	SessionID      string
+	CostUSD        float64
+	TokensUsed     int
 }
 
 // ExecutionResult holds the output and metadata from a job execution.
 type ExecutionResult struct {
-	Output    string
-	SessionID string
-	CostUSD   float64
-	NumTurns  int
+	Output         string
+	SessionID      string
+	CostUSD        float64
+	NumTurns       int
+	DeliveryStatus string
+	DeliveryError  string
 }
 
 // Store persists cron jobs and executions.
@@ -59,7 +71,7 @@ type Store interface {
 	UpdateJob(ctx context.Context, job CronJob) error
 	DeleteJob(ctx context.Context, jobID string) error
 	GetJob(ctx context.Context, jobID string) (*CronJob, error)
-	ResolveJobID(ctx context.Context, prefix string) (string, error)
+	ResolveJobIDForOwner(ctx context.Context, ownerUserID, prefix string) (string, error)
 	ListJobsByChat(ctx context.Context, chatID int64) ([]CronJob, error)
 	ListJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJob, error)
 	GetJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) (*CronJob, error)

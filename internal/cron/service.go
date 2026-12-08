@@ -74,68 +74,47 @@ func (s *Service) ListJobs(ctx context.Context, chatID int64) ([]CronJob, error)
 	return s.store.ListJobsByChat(ctx, chatID)
 }
 
-func (s *Service) PauseJob(ctx context.Context, jobID string) error {
-	fullID, err := s.store.ResolveJobID(ctx, jobID)
-	if err != nil {
-		return err
-	}
-	job, err := s.store.GetJob(ctx, fullID)
-	if err != nil {
-		return err
-	}
-	if job == nil {
-		return fmt.Errorf("cron job %s not found", jobID)
-	}
-	job.Active = false
-	job.UpdatedAt = s.clock.Now().UTC()
-	return s.store.UpdateJob(ctx, *job)
-}
-
-func (s *Service) ResumeJob(ctx context.Context, jobID string) error {
-	fullID, err := s.store.ResolveJobID(ctx, jobID)
-	if err != nil {
-		return err
-	}
-	job, err := s.store.GetJob(ctx, fullID)
-	if err != nil {
-		return err
-	}
-	if job == nil {
-		return fmt.Errorf("cron job %s not found", jobID)
-	}
-	job.Active = true
-	job.UpdatedAt = s.clock.Now().UTC()
-	return s.store.UpdateJob(ctx, *job)
-}
-
 // ListJobsByOwner returns all cron jobs owned by the given user.
 func (s *Service) ListJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJob, error) {
 	return s.store.ListJobsByOwner(ctx, ownerUserID)
 }
 
-// DeleteJobByOwner deletes a cron job scoped to the owner.
-// Returns a user-facing error ("not found") for privacy — does not reveal
-// that another user owns the job.
+// DeleteJobByOwner deletes a cron job scoped to the owner. The prefix is
+// resolved within the owner's jobs only; another owner's job is reported as
+// not found so ownership is not revealed.
 func (s *Service) DeleteJobByOwner(ctx context.Context, ownerUserID, jobID string) error {
-	return s.store.DeleteJobByOwnerAndID(ctx, ownerUserID, jobID)
+	if strings.TrimSpace(ownerUserID) == "" {
+		return fmt.Errorf("owner user id is required to delete a cron job")
+	}
+	fullID, err := s.store.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
+	if err != nil {
+		return err
+	}
+	return s.store.DeleteJobByOwnerAndID(ctx, ownerUserID, fullID)
 }
 
 // PauseJobByOwner pauses a cron job scoped to the owner.
 func (s *Service) PauseJobByOwner(ctx context.Context, ownerUserID, jobID string) error {
-	return s.store.PauseJobByOwnerAndID(ctx, ownerUserID, jobID)
+	if strings.TrimSpace(ownerUserID) == "" {
+		return fmt.Errorf("owner user id is required to pause a cron job")
+	}
+	fullID, err := s.store.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
+	if err != nil {
+		return err
+	}
+	return s.store.PauseJobByOwnerAndID(ctx, ownerUserID, fullID)
 }
 
 // ResumeJobByOwner resumes a cron job scoped to the owner.
 func (s *Service) ResumeJobByOwner(ctx context.Context, ownerUserID, jobID string) error {
-	return s.store.ResumeJobByOwnerAndID(ctx, ownerUserID, jobID)
-}
-
-func (s *Service) DeleteJob(ctx context.Context, jobID string) error {
-	fullID, err := s.store.ResolveJobID(ctx, jobID)
+	if strings.TrimSpace(ownerUserID) == "" {
+		return fmt.Errorf("owner user id is required to resume a cron job")
+	}
+	fullID, err := s.store.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
 	if err != nil {
 		return err
 	}
-	return s.store.DeleteJob(ctx, fullID)
+	return s.store.ResumeJobByOwnerAndID(ctx, ownerUserID, fullID)
 }
 
 // AddRecurringJob creates a cron-scheduled job for the given chat/thread.

@@ -1,7 +1,8 @@
 # Cron: revisão e autorização
 
-> Em validação live na change `cron-execution-approval`. O fluxo abaixo já está
-> no daemon do NAS, mas a change ainda não foi promovida para `main`.
+> O fluxo de aprovação entrou no daemon em v0.56.0. A resiliência do runtime
+> de cron (entrega separada, cancelamento sem órfãos e cwd inválido fail-closed)
+> entrou em v0.57.0.
 
 Jobs do cron precisam de revisão antes da execução. O diretório `--cwd`, o
 conteúdo do prompt, um perfil de agente ou argumentos do CLI não são aprovação.
@@ -50,3 +51,25 @@ ferramentas têm acesso à rede. Esta é uma confirmação de produto, não uma
 barreira contra código malicioso com acesso local ao daemon ou ao seu banco.
 O ai-jail do NAS permanece uma proteção adicional contra acidentes, não um
 sandbox completo contra código hostil.
+
+## Execução, entrega e falhas
+
+Cada execução regista dois resultados independentes. O `status` descreve
+apenas o run do agente (`success`, `failed` ou `interrupted`). A entrega é
+registada em `delivery_status` (`success`, `failed` ou `skipped`) e
+`delivery_error`; uma falha de envio não reescreve uma execução bem-sucedida
+como falha, e um job interno sem chat de destino fica com entrega `skipped`.
+O `last_status`/`last_error` do job continuam a refletir a execução.
+
+Operações de `delete`, `pause` e `resume` resolvem o ID apenas dentro do dono
+autenticado. Um prefixo que só coincide com job de outro dono não é
+encontrado, e um prefixo ambíguo dentro do próprio dono é rejeitado.
+
+Se o diretório aprovado desaparecer ou ficar inválido entre a aprovação e o
+dispatch, o job não executa em read-only silencioso: o pedido efetivo deixa
+de coincidir com o aprovado, o dispatch falha com `ErrApprovalRequired` e o
+job permanece pendente de nova revisão.
+
+Quando uma execução é cancelada, o bridge recebe um `CancelRequest`
+best-effort para o pedido em voo e a execução é registada como interrompida,
+sem ficar órfã.

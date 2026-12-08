@@ -21,6 +21,7 @@ type Scheduler struct {
 	clock   Clock
 	config  SchedulerConfig
 	running sync.Map // jobID → struct{} to prevent concurrent execution
+	done    chan struct{}
 }
 
 // NewScheduler creates a cron scheduler.
@@ -42,6 +43,7 @@ func NewScheduler(store Store, runtime Runtime, clock Clock, config SchedulerCon
 		runtime: runtime,
 		clock:   clock,
 		config:  config,
+		done:    make(chan struct{}),
 	}, nil
 }
 
@@ -54,22 +56,35 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	}
 
 	processed := 0
+	var persistErrs []error
 	for _, job := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := s.runSingleJob(ctx, now, job); err != nil {
-			return processed, err
+			slog.Error("cron.scheduler: job result not persisted, continuing batch",
+				"job_id", job.ID, "error", err)
+			persistErrs = append(persistErrs, fmt.Errorf("cron job %s: %w", job.ID, err))
+			continue
 		}
 		processed++
 	}
-	return processed, nil
+	if err := ctx.Err(); err != nil {
+		persistErrs = append(persistErrs, err)
+	}
+	return processed, errors.Join(persistErrs...)
 }
 
-// Start begins the scheduler polling loop.
+// Start begins the scheduler polling loop. It closes the scheduler's done
+// channel on return so Wait can drain the loop before shutdown closes shared
+// resources.
 func (s *Scheduler) Start(ctx context.Context) error {
+	defer close(s.done)
 	ticker := time.NewTicker(s.config.PollInterval)
 	defer ticker.Stop()
 
 	for {
-		if _, err := s.RunDueJobs(ctx); err != nil {
+		if _, err := s.RunDueJobs(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("cron.scheduler: RunDueJobs failed, continuing", "err", err)
 		}
 
@@ -78,6 +93,18 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+// Wait blocks until Start has returned or ctx is done. Call it after
+// cancelling the scheduler context during shutdown so an in-flight job's
+// terminal write completes before the store and bridge are closed.
+func (s *Scheduler) Wait(ctx context.Context) error {
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -110,19 +137,20 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		exec.SessionID = result.SessionID
 		exec.CostUSD = result.CostUSD
 		exec.TokensUsed = result.NumTurns
+		exec.DeliveryStatus = result.DeliveryStatus
+		exec.DeliveryError = result.DeliveryError
 	}
 
+	exec.Status = "success"
 	if runErr != nil {
 		exec.Status = "failed"
+		if ctxErr := jobCtx.Err(); ctxErr != nil && errors.Is(runErr, ctxErr) {
+			exec.Status = "interrupted"
+		}
 		exec.ErrorMessage = runErr.Error()
-		job.LastStatus = "failed"
-		job.LastError = runErr.Error()
-	} else {
-		exec.Status = "success"
-		job.LastStatus = "success"
-		job.LastError = ""
 	}
-
+	job.LastStatus = exec.Status
+	job.LastError = exec.ErrorMessage
 	job.LastRunAt = &finishedAt
 
 	if job.ScheduleType == "once" {
@@ -154,15 +182,20 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		job.NextRunAt = nil
 	}
 
-	if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := s.store.RecordExecutionTx(ctx, tx, exec); err != nil {
+	return s.persistExecution(ctx, job, exec)
+}
+
+func (s *Scheduler) persistExecution(ctx context.Context, job CronJob, exec CronExecution) error {
+	// The terminal write must survive cancellation of the run or poll, but
+	// cannot hold shutdown open indefinitely.
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.store.WithTx(persistCtx, func(tx *sql.Tx) error {
+		if err := s.store.RecordExecutionTx(persistCtx, tx, exec); err != nil {
 			return err
 		}
-		return s.store.UpdateJobTx(ctx, tx, job)
-	}); err != nil {
-		return err
-	}
-	return nil
+		return s.store.UpdateJobTx(persistCtx, tx, job)
+	})
 }
 
 // computeNextRun calculates the next run time for a standard cron expression.

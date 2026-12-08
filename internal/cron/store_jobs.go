@@ -103,13 +103,18 @@ func (s *SQLiteCronStore) DeleteJob(ctx context.Context, jobID string) error {
 	return nil
 }
 
-// ResolveJobID resolves a short (prefix) ID to the full UUID.
-// Returns the full ID if exactly one match is found.
-func (s *SQLiteCronStore) ResolveJobID(ctx context.Context, prefix string) (string, error) {
+// ResolveJobIDForOwner resolves a short (prefix) ID to the full UUID, only
+// within jobs owned by ownerUserID. An empty or blank owner is rejected with an
+// error, and a prefix that only matches another owner's job is reported as not
+// found so ownership is not revealed.
+func (s *SQLiteCronStore) ResolveJobIDForOwner(ctx context.Context, ownerUserID, prefix string) (string, error) {
+	if strings.TrimSpace(ownerUserID) == "" {
+		return "", fmt.Errorf("owner user id is required to resolve a cron job")
+	}
 	if strings.ContainsAny(prefix, "%_") {
 		return "", fmt.Errorf("invalid job id prefix: %q", prefix)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM cron_jobs WHERE id LIKE ?`, prefix+"%")
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM cron_jobs WHERE owner_user_id = ? AND id LIKE ?`, ownerUserID, prefix+"%")
 	if err != nil {
 		return "", fmt.Errorf("resolve job id: %w", err)
 	}
@@ -218,7 +223,7 @@ func (s *SQLiteCronStore) GetJobByOwnerAndID(ctx context.Context, ownerUserID, j
 
 // DeleteJobByOwnerAndID deletes a cron job scoped to the owner.
 func (s *SQLiteCronStore) DeleteJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) error {
-	fullID, err := s.ResolveJobID(ctx, jobID)
+	fullID, err := s.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
 	if err != nil {
 		return err
 	}
@@ -234,7 +239,7 @@ func (s *SQLiteCronStore) DeleteJobByOwnerAndID(ctx context.Context, ownerUserID
 
 // PauseJobByOwnerAndID pauses a cron job scoped to the owner.
 func (s *SQLiteCronStore) PauseJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) error {
-	fullID, err := s.ResolveJobID(ctx, jobID)
+	fullID, err := s.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
 	if err != nil {
 		return err
 	}
@@ -251,7 +256,7 @@ func (s *SQLiteCronStore) PauseJobByOwnerAndID(ctx context.Context, ownerUserID,
 
 // ResumeJobByOwnerAndID resumes a cron job scoped to the owner.
 func (s *SQLiteCronStore) ResumeJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) error {
-	fullID, err := s.ResolveJobID(ctx, jobID)
+	fullID, err := s.ResolveJobIDForOwner(ctx, ownerUserID, jobID)
 	if err != nil {
 		return err
 	}
