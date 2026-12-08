@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.3] - 2026-12-08
+
+### Fixed
+- **Erros desconhecidos sem detalhe cru no chat (AUR-039).** O fallback do
+  classificador deixa de interpolar o texto cru do provider na mensagem ao
+  utilizador; o detalhe redigido é registado no servidor para diagnóstico. As
+  categorias conhecidas mantêm as mensagens acionáveis.
+
 ## [0.57.2] - 2026-12-08
 
 ### Fixed
