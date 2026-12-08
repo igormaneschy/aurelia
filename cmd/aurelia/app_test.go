@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/cron"
+	"github.com/igormaneschy/aurelia/internal/runlog"
 	"github.com/igormaneschy/aurelia/internal/tuisessions"
 )
 
@@ -59,6 +61,53 @@ func (sc *storeCloser) deferCleanup(ok *bool) func() {
 	return func() {
 		if !*ok {
 			_ = sc.store.Close()
+		}
+	}
+}
+
+func TestAppPruneRunlogRespectsRetention(t *testing.T) {
+	ctx := context.Background()
+	store, err := runlog.NewSQLiteStore(filepath.Join(t.TempDir(), "runlog.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	oldStart := time.Now().Add(-40 * 24 * time.Hour).UTC()
+	recentStart := time.Now().Add(-2 * 24 * time.Hour).UTC()
+	for _, record := range []runlog.RunRecord{
+		{RunID: "run-old", ChatID: 1, RequestID: "req-old", Prompt: "old", StartedAt: oldStart},
+		{RunID: "run-recent", ChatID: 1, RequestID: "req-recent", Prompt: "recent", StartedAt: recentStart},
+		{RunID: "run-running", ChatID: 1, RequestID: "req-running", Prompt: "running", StartedAt: oldStart},
+	} {
+		if err := store.Start(ctx, record); err != nil {
+			t.Fatalf("Start(%s): %v", record.RunID, err)
+		}
+	}
+	for _, runID := range []string{"run-old", "run-recent"} {
+		if err := store.Complete(ctx, runID, runlog.RunCompleted, "", "", ""); err != nil {
+			t.Fatalf("Complete(%s): %v", runID, err)
+		}
+	}
+
+	days := 30
+	a := &app{runLog: store, config: &config.AppConfig{Observability: config.ObservabilityConfig{RetentionDays: &days}}}
+	a.pruneRunlog()
+
+	for _, tc := range []struct {
+		runID string
+		found bool
+	}{
+		{"run-old", false},
+		{"run-recent", true},
+		{"run-running", true},
+	} {
+		record, err := store.GetRun(ctx, tc.runID)
+		if err != nil {
+			t.Fatalf("GetRun(%s): %v", tc.runID, err)
+		}
+		if (record != nil) != tc.found {
+			t.Fatalf("GetRun(%s) found = %t, want %t", tc.runID, record != nil, tc.found)
 		}
 	}
 }
