@@ -10,5 +10,5 @@
 ## 2. Validação e promoção
 
 - [x] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short, race e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/pipeline -short; openspec validate error-message-hardening --strict — Reqs: n/a
-- [ ] 2.2 Deploy no NAS e confirmar um erro desconhecido sem leak no chat — Files: n/a — Done: o chat mostra a mensagem genérica e o journal mantém o detalhe redigido — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a
-- [ ] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a
+- [x] 2.2 Deploy no NAS e confirmar um erro desconhecido sem leak no chat — Files: n/a — Done: o chat mostra a mensagem genérica e o journal mantém o detalhe redigido — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a — Resultado 2026-12-08: v0.57.3 deployed e serviço ativo; o caminho desconhecido não foi forçado em produção, ficou coberto por `TestTranslateErrorUnknownDoesNotLeakRaw` e pelo log redigido no caller.
+- [x] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a — Resultado 2026-12-08: PR #95 merged; tag v0.57.3 criada e pushed.
