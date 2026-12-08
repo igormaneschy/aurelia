@@ -83,6 +83,51 @@ func (f *fakeCronStore) RecordExecutionTx(ctx context.Context, _ *sql.Tx, exec C
 	return f.RecordExecution(ctx, exec)
 }
 
+func (f *fakeCronStore) UpdateExecutionTx(ctx context.Context, _ *sql.Tx, exec CronExecution) error {
+	for i := range f.executions {
+		if f.executions[i].ID == exec.ID {
+			f.executions[i] = exec
+			return nil
+		}
+	}
+	return fmt.Errorf("cron execution %s not found", exec.ID)
+}
+
+func (f *fakeCronStore) DeleteExecution(ctx context.Context, executionID string) error {
+	filtered := make([]CronExecution, 0, len(f.executions))
+	for _, exec := range f.executions {
+		if exec.ID != executionID {
+			filtered = append(filtered, exec)
+		}
+	}
+	f.executions = filtered
+	return nil
+}
+
+func (f *fakeCronStore) ReconcileStaleExecutions(ctx context.Context, now time.Time) (int, error) {
+	reconciled := 0
+	for i := range f.executions {
+		if f.executions[i].Status != ExecutionStatusRunning {
+			continue
+		}
+		f.executions[i].Status = ExecutionStatusInterrupted
+		f.executions[i].FinishedAt = &now
+		f.executions[i].ErrorMessage = "daemon restarted before the run completed"
+		if job, ok := f.jobs[f.executions[i].JobID]; ok {
+			job.LastStatus = ExecutionStatusInterrupted
+			job.LastError = f.executions[i].ErrorMessage
+			job.LastRunAt = &now
+			if job.ScheduleType == "once" {
+				job.Active = false
+				job.NextRunAt = nil
+			}
+			f.jobs[job.ID] = job
+		}
+		reconciled++
+	}
+	return reconciled, nil
+}
+
 func (f *fakeCronStore) UpdateJobTx(ctx context.Context, _ *sql.Tx, job CronJob) error {
 	return f.UpdateJob(ctx, job)
 }

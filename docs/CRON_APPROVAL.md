@@ -55,7 +55,7 @@ sandbox completo contra código hostil.
 ## Execução, entrega e falhas
 
 Cada execução regista dois resultados independentes. O `status` descreve
-apenas o run do agente (`success`, `failed` ou `interrupted`). A entrega é
+apenas o run do agente (`running`, `success`, `failed` ou `interrupted`). A entrega é
 registada em `delivery_status` (`success`, `failed` ou `skipped`) e
 `delivery_error`; uma falha de envio não reescreve uma execução bem-sucedida
 como falha, e um job interno sem chat de destino fica com entrega `skipped`.
@@ -73,3 +73,9 @@ job permanece pendente de nova revisão.
 Quando uma execução é cancelada, o bridge recebe um `CancelRequest`
 best-effort para o pedido em voo e a execução é registada como interrompida,
 sem ficar órfã.
+
+Uma execução é registada como `running` antes do despacho. Se o daemon for
+reiniciado ou morto durante o run, o arranque seguinte marca a execução como
+`interrupted` antes de o scheduler começar. Um job `once` é desativado e não
+volta a correr; um job recorrente mantém o próximo agendamento. O
+`last_status`/`last_error` do job refletem o estado interrompido.

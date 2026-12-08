@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.1] - 2026-12-08
+
+### Fixed
+- **Recuperação de execuções de cron após restart (AUR-034).** O scheduler
+  grava uma execução `running` antes do despacho e atualiza a mesma linha no
+  fim. No arranque, execuções `running` de um processo anterior passam a
+  `interrupted`: jobs `once` ficam desativados e não voltam a correr, jobs
+  recorrentes mantêm o próximo agendamento. Se a aprovação for revogada depois
+  do registo provisório, a linha é removida. O `KillMode=mixed` do systemd foi
+  testado e rejeitado; o ai-jail continua a cortar o cgroup no restart, mas o
+  estado é recuperado no boot seguinte.
+
 ## [0.57.0] - 2026-12-08
 
 ### Added
