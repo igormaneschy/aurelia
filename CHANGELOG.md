@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.2] - 2026-12-08
+
+### Fixed
+- **Hardening de runtime (AUR-033/037/038).** O proxy de eventos do bridge e o
+  drain de erro passam a terminar com o contexto da query, sem goroutines
+  bloqueadas quando a origem nunca fecha ou o consumidor deixa de ler. A config
+  é gravada por ficheiro temporário + rename atómico (0600), e `Load` não
+  reescreve um ficheiro já normalizado. O logger estruturado arranca logo após
+  o carregamento da config e as linhas legacy de `log` passam pelo handler
+  configurado com `component=legacy_log`.
+
 ## [0.57.1] - 2026-12-08
 
 ### Fixed
