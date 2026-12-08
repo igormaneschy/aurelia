@@ -1,0 +1,42 @@
+# cron-runtime-resilience Specification
+
+## Purpose
+Manter o scheduler e o runtime de cron confiáveis sob falhas parciais: isolar erros de persistência por job, separar execução de entrega, cancelar execuções sem deixar pedidos órfãos e falhar fechado quando o diretório aprovado deixa de existir.
+
+## Requirements
+
+### Requirement: Persistence failures are isolated per job
+A falha ao persistir o resultado de um job SHALL NOT impedir o processamento dos demais jobs devidos. O scheduler SHALL registrar o erro, continuar o lote e devolver um resumo agregado ao final.
+
+#### Scenario: One job fails to persist
+- **WHEN** dois jobs estão devidos e a persistência do primeiro falha
+- **THEN** o segundo job SHALL ser processado normalmente e o erro do primeiro SHALL ser registrado sem abortar o lote
+
+#### Scenario: Execution failure is not a persistence failure
+- **WHEN** a execução de um job falha mas o estado é persistido com sucesso
+- **THEN** o erro SHALL ser classificado como falha de execução e não como falha de persistência do lote
+
+### Requirement: Delivery outcome is separate from execution outcome
+O status da execução SHALL refletir apenas o run do agente. O resultado da entrega SHALL ser registrado separadamente como sucesso, falha ou sem destino, e uma falha de entrega SHALL NOT reescrever uma execução bem-sucedida como falha.
+
+#### Scenario: Delivery fails after a successful run
+- **WHEN** a execução termina com sucesso e o envio ao Telegram falha
+- **THEN** a execução SHALL permanecer com status de sucesso e a falha de entrega SHALL ficar visível separadamente
+
+#### Scenario: Job has no delivery target
+- **WHEN** o job não tem chat de destino
+- **THEN** a execução SHALL ser registrada com entrega “sem destino”, não como falha de execução
+
+### Requirement: Cancellation leaves no orphaned execution
+Ao cancelar uma execução de cron, o runtime SHALL tentar cancelar ou limpar o pedido pendente no bridge. O estado final SHALL indicar interrupção/falha e SHALL NOT ser marcado como sucesso.
+
+#### Scenario: Cancel during a cron run
+- **WHEN** o contexto de uma execução de cron é cancelado antes da conclusão
+- **THEN** o runtime SHALL fazer limpeza best-effort do pedido no bridge e registrar a execução como interrompida, sem deixar pedido órfão
+
+### Requirement: Invalid approved cwd fails closed
+Se o diretório efetivo aprovado deixar de existir ou ficar inválido no momento do dispatch, o runtime SHALL bloquear a execução e manter o job pendente, em vez de executar silenciosamente com menos permissões.
+
+#### Scenario: Approved directory is removed
+- **WHEN** o cwd aprovado é removido entre a aprovação e o dispatch
+- **THEN** o job SHALL NOT executar em read-only silencioso; o dispatch SHALL falhar fechado e o job SHALL ficar pendente de nova revisão
