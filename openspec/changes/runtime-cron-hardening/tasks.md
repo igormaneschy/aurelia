@@ -46,7 +46,7 @@
 - [x] 6.1 Atualizar docs/CRON_APPROVAL.md com o comportamento de entrega separada e cwd inválido — Files: docs/CRON_APPROVAL.md (edit) — Done: documento descreve delivery_status e fail-closed de cwd — Verify: revisão manual do documento — Reqs: design.md Decision 2
 - [x] 6.2 Atualizar REVIEW_2026_11.md com o estado de AUR-025/029/030/031/032 após implementação — Files: .specs/project/REVIEW_2026_11.md (edit) — Done: cada finding tem disposição fixed com referência à change — Verify: revisão manual da matriz — Reqs: n/a
 - [x] 6.3 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short e race dos pacotes afetados passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/cron ./internal/bridge ./internal/telegram ./cmd/aurelia -short; openspec validate runtime-cron-hardening --strict — Reqs: n/a — Resultado 2026-12-08: todos passaram.
-- [ ] 6.4 Deploy no NAS e validação live de entrega normal, chat 0 e cancelamento — Files: n/a — Done: aurelia.service active e os três cenários observados no NAS/Telegram — Verify: make deploy + inspeção do journal/DB e teste no Telegram — Reqs: n/a
+- [x] 6.4 Deploy no NAS e validação live de entrega normal, chat 0 e cancelamento — Files: n/a — Done: aurelia.service active e os três cenários observados no NAS/Telegram — Verify: make deploy + inspeção do journal/DB e teste no Telegram — Reqs: n/a — Resultado 2026-12-08: v0.57.0 deployed; entrega normal `success` (job 0785fe43), sem destino `skipped` (job 4fc3d33d), cancelamento por SIGINT registou `interrupted` e o bridge recebeu `CancelRequest` (job cac8274a). `systemctl restart` sob o ai-jail corta o processo antes do drain — AUR-034, fora do escopo desta slice.
 
 ## 7. Fora desta slice
 

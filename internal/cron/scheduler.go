@@ -21,6 +21,7 @@ type Scheduler struct {
 	clock   Clock
 	config  SchedulerConfig
 	running sync.Map // jobID → struct{} to prevent concurrent execution
+	done    chan struct{}
 }
 
 // NewScheduler creates a cron scheduler.
@@ -42,6 +43,7 @@ func NewScheduler(store Store, runtime Runtime, clock Clock, config SchedulerCon
 		runtime: runtime,
 		clock:   clock,
 		config:  config,
+		done:    make(chan struct{}),
 	}, nil
 }
 
@@ -73,8 +75,11 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	return processed, errors.Join(persistErrs...)
 }
 
-// Start begins the scheduler polling loop.
+// Start begins the scheduler polling loop. It closes the scheduler's done
+// channel on return so Wait can drain the loop before shutdown closes shared
+// resources.
 func (s *Scheduler) Start(ctx context.Context) error {
+	defer close(s.done)
 	ticker := time.NewTicker(s.config.PollInterval)
 	defer ticker.Stop()
 
@@ -88,6 +93,18 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+// Wait blocks until Start has returned or ctx is done. Call it after
+// cancelling the scheduler context during shutdown so an in-flight job's
+// terminal write completes before the store and bridge are closed.
+func (s *Scheduler) Wait(ctx context.Context) error {
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

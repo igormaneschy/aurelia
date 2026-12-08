@@ -541,3 +541,37 @@ func TestComputeNextRunInLocation_EmptyTzIsUTC(t *testing.T) {
 		t.Errorf("next = %v, want %v", next, expectedUTC)
 	}
 }
+
+func TestSchedulerWaitReturnsAfterStartStops(t *testing.T) {
+	s, err := NewScheduler(&fakeCronStore{}, &fakeCronRuntime{}, nil, SchedulerConfig{PollInterval: time.Hour})
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startErr := make(chan error, 1)
+	go func() { startErr <- s.Start(ctx) }()
+	cancel()
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), time.Second)
+	defer waitCancel()
+	if err := s.Wait(waitCtx); err != nil {
+		t.Fatalf("Wait() = %v, want nil", err)
+	}
+	if err := <-startErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start() = %v, want context.Canceled", err)
+	}
+}
+
+func TestSchedulerWaitHonorsContextBeforeStartStops(t *testing.T) {
+	s, err := NewScheduler(&fakeCronStore{}, &fakeCronRuntime{}, nil, SchedulerConfig{PollInterval: time.Hour})
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait() = %v, want context.Canceled", err)
+	}
+}

@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   execução envia `CancelRequest` best-effort ao bridge, evitando execuções
   órfãs, e um `cwd` aprovado inválido falha fechado com `ErrApprovalRequired`.
 
+### Fixed
+- **Shutdown do scheduler de cron.** O daemon passa a aguardar o scheduler
+  gravar o estado terminal (`interrupted`/`failed`) antes de fechar o store
+  e o bridge, com timeout de dez segundos.
+
 ## [0.56.0] - 2026-11-28
 
 ### Added
