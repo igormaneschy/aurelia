@@ -39,15 +39,15 @@
 ## 5. Cwd inválido falha fechado
 
 - [x] 5.1 Confirmar com teste que remover o cwd aprovado leva a ErrApprovalRequired, job pendente e nenhuma chamada ao bridge — Files: internal/cron/authorization_regression_test.go (edit) — Done: claim falha e a aprovação é descartada; o job não executa read-only — Verify: go test ./internal/cron -run TestInvalidApprovedCwdBlocksDispatch -count=1 — Reqs: specs/cron-runtime-resilience/spec.md Requirement: Invalid approved cwd fails closed
-- [ ] 5.2 Se 5.1 falhar, adicionar validação explícita de cwd antes do claim, devolvendo ErrApprovalRequired e preservando o job pendente — Files: internal/cron/runtime.go (edit) — Done: dispatch bloqueado com erro de aprovação, sem execução — Verify: go test ./internal/cron -run TestInvalidApprovedCwdBlocksDispatch -count=1 — Reqs: design.md Decision 5
+- [x] 5.2 Se 5.1 falhar, adicionar validação explícita de cwd antes do claim, devolvendo ErrApprovalRequired e preservando o job pendente — Files: internal/cron/runtime.go (edit) — Done: dispatch bloqueado com erro de aprovação, sem execução — Verify: go test ./internal/cron -run TestInvalidApprovedCwdBlocksDispatch -count=1 — Reqs: design.md Decision 5 — Resultado: 5.1 passou com o fingerprint existente; não foi necessária validação adicional antes do claim.
 
 ## 6. Documentação, validação e promoção
 
-- [ ] 6.1 Atualizar docs/CRON_APPROVAL.md com o comportamento de entrega separada e cwd inválido — Files: docs/CRON_APPROVAL.md (edit) — Done: documento descreve delivery_status e fail-closed de cwd — Verify: revisão manual do documento — Reqs: design.md Decision 2
-- [ ] 6.2 Atualizar REVIEW_2026_11.md com o estado de AUR-025/029/030/031/032 após implementação — Files: .specs/project/REVIEW_2026_11.md (edit) — Done: cada finding tem disposição fixed com referência à change — Verify: revisão manual da matriz — Reqs: n/a
-- [ ] 6.3 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short e race dos pacotes afetados passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/cron ./internal/bridge ./internal/telegram ./cmd/aurelia -short; openspec validate runtime-cron-hardening --strict — Reqs: n/a
+- [x] 6.1 Atualizar docs/CRON_APPROVAL.md com o comportamento de entrega separada e cwd inválido — Files: docs/CRON_APPROVAL.md (edit) — Done: documento descreve delivery_status e fail-closed de cwd — Verify: revisão manual do documento — Reqs: design.md Decision 2
+- [x] 6.2 Atualizar REVIEW_2026_11.md com o estado de AUR-025/029/030/031/032 após implementação — Files: .specs/project/REVIEW_2026_11.md (edit) — Done: cada finding tem disposição fixed com referência à change — Verify: revisão manual da matriz — Reqs: n/a
+- [x] 6.3 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short e race dos pacotes afetados passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/cron ./internal/bridge ./internal/telegram ./cmd/aurelia -short; openspec validate runtime-cron-hardening --strict — Reqs: n/a — Resultado 2026-12-08: todos passaram.
 - [ ] 6.4 Deploy no NAS e validação live de entrega normal, chat 0 e cancelamento — Files: n/a — Done: aurelia.service active e os três cenários observados no NAS/Telegram — Verify: make deploy + inspeção do journal/DB e teste no Telegram — Reqs: n/a
 
 ## 7. Fora desta slice
 
-- [ ] 7.1 Registar como follow-up AUR-024 (concorrência limitada), AUR-026 (prioridade), AUR-027 (retry/liveness) e AUR-033–AUR-041 (bridge/operações) — Files: .specs/project/REVIEW_2026_11.md (edit) — Done: notas de follow-up sem alterar o escopo desta change — Verify: revisão manual — Reqs: design.md Non-Goals
+- [x] 7.1 Registar como follow-up AUR-024 (concorrência limitada), AUR-026 (prioridade), AUR-027 (retry/liveness) e AUR-033–AUR-041 (bridge/operações) — Files: .specs/project/REVIEW_2026_11.md (edit) — Done: notas de follow-up sem alterar o escopo desta change — Verify: revisão manual — Reqs: design.md Non-Goals
