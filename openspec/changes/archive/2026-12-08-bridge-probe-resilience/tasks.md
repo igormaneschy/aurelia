@@ -11,5 +11,5 @@
 ## 2. Validação e promoção
 
 - [x] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short, race do bridge e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/bridge -short; openspec validate bridge-probe-resilience --strict — Reqs: n/a
-- [ ] 2.2 Deploy no NAS e verificar liveness sob carga normal — Files: n/a — Done: o daemon responde a `/status` e o journal não mostra falhas de ping — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a
-- [ ] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a
+- [x] 2.2 Deploy no NAS e verificar liveness sob carga normal — Files: n/a — Done: o daemon responde a `/status` e o journal não mostra falhas de ping — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a — Resultado 2026-12-08: v0.57.4 deployed e serviço ativo; a saturação de 32 streams não foi forçada em produção, ficou coberta por `TestBridge_PingAllowedAtOrdinaryStreamCap`.
+- [x] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a — Resultado 2026-12-08: PR #96 merged; tag v0.57.4 criada e pushed.
