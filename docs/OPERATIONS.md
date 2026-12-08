@@ -95,6 +95,12 @@ keep the default unit and rely on the running-row reconciliation.
   forwarded to slog with `component=legacy_log`; lines emitted before the config
   is read use the process defaults.
 
+## Runlog retention
+
+Terminal runs older than `observability.retention_days` are pruned once at
+startup and then daily while the daemon runs. Running runs and runs inside the
+retention window are preserved; `retention_days: 0` disables automatic pruning.
+
 ## Bridge rebuild (TypeScript)
 
 The bundle in `internal/bridge/bundle.js` is embedded into the Go binary via

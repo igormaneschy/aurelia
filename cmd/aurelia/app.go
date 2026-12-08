@@ -522,7 +522,7 @@ func (a *app) start() {
 
 	// Reconcile stale run_journal rows from before this process start
 	go a.reconcileStaleRuns()
-	go a.pruneRunlogOnStartup()
+	goSafe("runlog pruner", a.runlogPruner)
 }
 
 // goSafe launches fn in a new goroutine with a top-level defer recover().
@@ -590,10 +590,32 @@ func (a *app) reconcileStaleRuns() {
 	}
 }
 
-func (a *app) pruneRunlogOnStartup() {
+// runlogPruneInterval controls how often terminal runs outside the retention
+// window are pruned while the daemon is running.
+const runlogPruneInterval = 24 * time.Hour
+
+func (a *app) runlogPruner() {
+	if a.runLog == nil || a.config == nil || a.config.RunlogRetentionDays() <= 0 {
+		return
+	}
+	a.pruneRunlog()
+
+	ticker := time.NewTicker(runlogPruneInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.cronCtx.Done():
+			return
+		case <-ticker.C:
+			a.pruneRunlog()
+		}
+	}
+}
+
+func (a *app) pruneRunlog() {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("panic in pruneRunlogOnStartup: %v", r)
+			log.Printf("panic in pruneRunlog: %v", r)
 		}
 	}()
 
