@@ -3,6 +3,7 @@ package observability
 import (
 	"bytes"
 	"encoding/json"
+	"log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -30,6 +31,38 @@ func captureSlog(t *testing.T, format string, fn func()) string {
 
 	fn()
 	return buf.String()
+}
+
+func TestInitLoggerRoutesLegacyLog(t *testing.T) {
+	oldLogger := slog.Default()
+	oldWriter := log.Writer()
+	oldFlags := log.Flags()
+	oldPrefix := log.Prefix()
+	t.Cleanup(func() {
+		slog.SetDefault(oldLogger)
+		log.SetOutput(oldWriter)
+		log.SetFlags(oldFlags)
+		log.SetPrefix(oldPrefix)
+	})
+
+	var buf bytes.Buffer
+	initLogger(LoggerConfig{Level: "info", Format: "json"}, &buf)
+	log.Printf("legacy bootstrap line")
+
+	var legacy map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var parsed map[string]any
+		if json.Unmarshal([]byte(line), &parsed) == nil && parsed["msg"] == "legacy bootstrap line" {
+			legacy = parsed
+			break
+		}
+	}
+	if legacy == nil {
+		t.Fatalf("legacy log line not found in JSON output: %s", buf.String())
+	}
+	if legacy["component"] != "legacy_log" {
+		t.Fatalf("component = %v, want legacy_log", legacy["component"])
+	}
 }
 
 func TestParseLevel(t *testing.T) {

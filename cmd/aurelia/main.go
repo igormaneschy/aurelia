@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/onboarding"
 	"github.com/igormaneschy/aurelia/internal/version"
 )
@@ -71,11 +70,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Set up structured logging from config.
-	observability.InitLogger(observability.LoggerConfig{
-		Level:  app.config.LogLevel,
-		Format: app.config.LogFormat,
-	})
 	slog.Info("starting aurelia", "version", version.BuildInfo())
 
 	defer app.close()

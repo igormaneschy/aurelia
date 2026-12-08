@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/runtime"
 )
@@ -539,5 +540,54 @@ func TestProviderAPIKeyEnv_NormalizesProviderName(t *testing.T) {
 	}
 	if got := providerAPIKeyEnv("kimi/coding"); got != "KIMI_CODING_API_KEY" {
 		t.Fatalf("providerAPIKeyEnv(kimi/coding) = %q", got)
+	}
+}
+
+func TestLoadDoesNotRewriteNormalizedConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("AURELIA_HOME", tmpDir)
+
+	r, err := runtime.New()
+	if err != nil {
+		t.Fatalf("runtime.New() unexpected error: %v", err)
+	}
+	if err := writeConfigFile(r.AppConfig(), defaultFileConfig(r)); err != nil {
+		t.Fatalf("writeConfigFile() error = %v", err)
+	}
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(r.AppConfig(), past, past); err != nil {
+		t.Fatalf("Chtimes() error = %v", err)
+	}
+
+	if _, err := Load(r); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	info, err := os.Stat(r.AppConfig())
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("Load rewrote a normalized config: mtime = %v, want %v", info.ModTime(), past)
+	}
+}
+
+func TestWriteConfigFileCleansTempOnRenameFailure(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetDir := filepath.Join(tmpDir, "config-target")
+	if err := os.Mkdir(targetDir, 0o700); err != nil {
+		t.Fatalf("Mkdir() error = %v", err)
+	}
+
+	if err := writeConfigFile(targetDir, fileConfig{DefaultProvider: "test"}); err == nil {
+		t.Fatal("writeConfigFile() error = nil, want rename failure")
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".app-config-") {
+			t.Fatalf("temporary config file left behind: %s", entry.Name())
+		}
 	}
 }

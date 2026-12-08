@@ -1,0 +1,66 @@
+## Purpose
+
+Define reliable runtime operations for bridge event streaming, configuration
+persistence, and structured startup logging.
+
+## ADDED Requirements
+
+### Requirement: Bridge event proxies stop on cancellation
+
+O proxy de eventos do bridge e o drain de erro SHALL terminar quando o contexto
+da query for cancelado, mesmo que o canal de origem nunca feche e o consumidor
+deixe de ler. O canal de saída SHALL ser fechado na terminação.
+
+#### Scenario: Source channel never closes
+
+- **WHEN** o contexto da query é cancelado enquanto o canal de origem do bridge
+  continua aberto sem eventos
+- **THEN** o proxy termina, fecha o canal de saída e não deixa goroutine
+  bloqueada
+
+#### Scenario: Consumer stops reading
+
+- **WHEN** o consumidor deixa de ler o canal de saída e o contexto é cancelado
+- **THEN** o proxy deixa de tentar entregar eventos e termina
+
+#### Scenario: Error drain stops on cancellation
+
+- **WHEN** o bridge emite um evento de erro terminal e o canal de origem nunca
+  fecha
+- **THEN** o drain de erro termina com o cancelamento do contexto em vez de
+  bloquear para sempre
+
+### Requirement: Config writes are atomic
+
+A gravação do ficheiro de configuração SHALL usar um ficheiro temporário no
+mesmo diretório e um rename atómico, mantendo as permissões 0600. Um leitor
+concorrente SHALL ver a versão antiga ou a nova, nunca um JSON parcial. `Load`
+SHALL NOT regravar um ficheiro já normalizado.
+
+#### Scenario: Concurrent reader during write
+
+- **WHEN** outro processo lê o ficheiro enquanto a configuração está a ser
+  gravada
+- **THEN** o leitor vê o conteúdo antigo ou o novo, e o JSON permanece válido
+
+#### Scenario: Normalized file is not rewritten
+
+- **WHEN** `Load` lê um ficheiro que já contém os valores normalizados
+- **THEN** o ficheiro não é reescrito e o `mtime` não muda
+
+### Requirement: Logging uses the configured format from bootstrap
+
+Depois de a configuração ser carregada, o daemon SHALL inicializar o logger
+estruturado antes de emitir os restantes logs de bootstrap. As chamadas legacy
+do pacote `log` SHALL ser encaminhadas para o handler slog configurado.
+
+#### Scenario: JSON format applies to bootstrap logs
+
+- **WHEN** a configuração pede `log_format=json`
+- **THEN** os logs de bootstrap após o carregamento da configuração, incluindo
+  linhas legacy de `log`, aparecem como JSON com o nível configurado
+
+#### Scenario: Invalid format falls back
+
+- **WHEN** a configuração contém um `log_format` inválido
+- **THEN** o logger usa texto e regista o fallback, sem bloquear o arranque
