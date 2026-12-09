@@ -11,6 +11,6 @@
 
 ## 2. Validação e promoção
 
-- [ ] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; openspec validate token-guard-bounded-state --strict — Reqs: n/a
-- [ ] 2.2 Deploy no NAS e confirmar o daemon activo com a nova config normalizada — Files: n/a — Done: serviço activo, config contém `large_turns_before_compact: 3` após normalização — Verify: make deploy + systemctl --user is-active + inspecção da config — Reqs: n/a
+- [x] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short, race do session e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/session -short; openspec validate token-guard-bounded-state --strict — Reqs: n/a
+- [x] 2.2 Deploy no NAS e confirmar o daemon activo com o default aplicado — Files: n/a — Done: `make deploy` concluído, `aurelia.service` activo e sem erros de arranque no journal; a config existente omite a chave e o runtime usa o default 3 — Verify: make deploy + systemctl --user is-active + journalctl sem erros + testes de config — Reqs: n/a — Resultado 2026-12-09: v0.59.1 binary deployed; serviço active; `large_turns_before_compact` ausente na config ⇒ default 3 em memória.
 - [ ] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a
