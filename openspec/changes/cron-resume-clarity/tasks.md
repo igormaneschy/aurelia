@@ -8,4 +8,4 @@
 ## 2. Validação e deploy
 
 - [x] 2.1 Rodar build, vet e testes relevantes — Files: n/a — Done: `go build`, `go vet`, `go test ./internal/cron ./internal/telegram` passam — Verify: os comandos — Reqs: AGENTS.md Development Commands
-- [ ] 2.2 Deploy no NAS e teste live do retomar — Files: n/a — Done: `make deploy`; um job recorrente pausado/sem próximo run retoma e agenda; um `once` concluído mostra "encerrado" sem retomar — Verify: interação manual + `cron_jobs.next_run_at` — Reqs: AGENTS.md Step 6
+- [x] 2.2 Deploy no NAS e teste live do retomar — Files: n/a — Done: v0.62.1 deployed on 2026-12-09; test job `00eb2af7...` was paused and resumed from the menu (active=1, `next_run_at=2026-12-10 03:00`, approval recorded); the old `once` jobs remain active=0 with no next run and no resume; no cron menu errors after the deploy — Verify: `cron_jobs` state + menu interaction — Reqs: AGENTS.md Step 6
