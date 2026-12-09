@@ -291,7 +291,7 @@ excluded from agent file access wherever the runtime allows it.
 | Telegram topics | Bindings for General plus four named topics; each topic has its own cwd/marker; `/topic init <slug>` creates new isolated projects |
 | Desktop (Mac) | Tauri debug binary `~/.aurelia/bin/aurelia-desktop`; NAS mode via `~/.aurelia/nas.sock`; app shown online with project `Aurelia` |
 | Mac tunnel | launchd `com.aurelia.nas-tunnel` running; `nas.sock` mode 600; SSH streamlocal over Tailscale; reconnect after kill validated in ~1s |
-| SSH forwarding | `AllowTcpForwarding local` and `AllowStreamLocalForwarding yes`; original config backed up at `/etc/ssh/sshd_config.aurelia-backup-20261107` |
+| SSH forwarding | `AllowTcpForwarding local` and `AllowStreamLocalForwarding yes` (required for the desktop Unix-socket tunnel); drop-in `/etc/ssh/sshd_config.d/10-aurelia-forwarding.conf` + enabled system unit `aurelia-ssh-forwarding.service` reapply it after UGREEN rewrites `sshd_config` on boot; original config backed up at `/etc/ssh/sshd_config.aurelia-backup-20261107` |
 | TUI | Client disabled; the desktop still uses the TUI session namespace (`~/.aurelia/data/tui_sessions.db`, chat IDs `-9000001…`), so that database must not be deleted |
 
 The provider/model test used the existing NAS `deepseek` credential. The
@@ -322,6 +322,26 @@ arranca. Validado por reboot em 2026-12-09: o binário v0.59.3 foi instalado às
 12:28 GMT, o sistema arrancou às 12:36 GMT e o script registou
 `{"status":"ready"}` às 12:36:15 e `{"status":"started"}` às 12:36:16; ambas
 as user units ficaram activas sem `make deploy` nem start manual.
+
+### SSH forwarding for the desktop tunnel (2026-12-09)
+
+O túnel do desktop usa **streamlocal forwarding** (Unix socket) do Mac para
+`/home/<nas-user>/.aurelia/aurelia.sock`. Se `sshd` estiver com
+`AllowTcpForwarding no`, o canal falha e o desktop mostra
+`o daemon não retornou o evento sessions`; o sintoma no cliente SSH é
+`channel 1: open failed: connect failed: open failed`.
+
+O UGREEN reescreve `/etc/ssh/sshd_config` no boot (mtime acompanha o arranque),
+por isso a configuração vive num drop-in
+`/etc/ssh/sshd_config.d/10-aurelia-forwarding.conf` e a unit de sistema
+`aurelia-ssh-forwarding.service` (enabled) reaplica-a e faz `sshd -t` +
+`systemctl reload ssh`. Validação:
+
+```bash
+sudo sshd -T | grep -E 'allowtcpforwarding|allowstreamlocalforwarding'
+# allowtcpforwarding local
+# allowstreamlocalforwarding yes
+```
 
 ## 10. Resolved tool-registration issue and residual risks
 
