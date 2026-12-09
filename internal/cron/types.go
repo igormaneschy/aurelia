@@ -116,4 +116,7 @@ func (realClock) Now() time.Time {
 // SchedulerConfig configures the cron scheduler.
 type SchedulerConfig struct {
 	PollInterval time.Duration
+	// Concurrency bounds how many due jobs may run at the same time.
+	// Values <= 0 default to 2.
+	Concurrency int
 }
