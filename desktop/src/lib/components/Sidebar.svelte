@@ -15,6 +15,7 @@
   export let onRename: (session: SessionInfo, name: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void = () => {};
   export let onShowProject: () => void = () => {};
+  export let onShowModels: () => void = () => {};
   export let onShowStatus: () => void = () => {};
   export let onShowUsage: () => void = () => {};
   export let onShowCron: () => void = () => {};
@@ -174,6 +175,7 @@
 
   <div class="sidebar-actions">
     <button on:click={onShowProject}>Projeto</button>
+    <button on:click={onShowModels}>Modelos</button>
     <button on:click={onShowStatus}>Status</button>
     <button on:click={onShowUsage}>Uso</button>
     <button on:click={onShowCron}>Cron</button>

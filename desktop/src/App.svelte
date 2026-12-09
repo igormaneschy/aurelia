@@ -10,6 +10,8 @@
   import Transcript from "./lib/components/Transcript.svelte";
   import Composer from "./lib/components/Composer.svelte";
   import ProjectPanel from "./lib/components/ProjectPanel.svelte";
+  import ModelPanel from "./lib/components/ModelPanel.svelte";
+  import CronPanel from "./lib/components/CronPanel.svelte";
   import Modal from "./lib/components/Modal.svelte";
 
   import { api, friendlyError } from "./lib/api";
@@ -40,7 +42,6 @@
     DM_CHAT_ID,
     type ChatMessage,
     type CommandResult,
-    type CronListData,
     type ProgressPayload,
     type SessionInfo,
     type StreamPayload,
@@ -48,6 +49,8 @@
   } from "./lib/types";
 
   let showProject = false;
+  let showModels = false;
+  let showCronPanel = false;
   let modelsLoading = false;
   let modalTitle = "";
   let modalBody = "";
@@ -585,22 +588,38 @@
     }
   }
 
+  async function loadModels() {
+    modelsLoading = true;
+    try {
+      models.set(await api.getModels());
+    } catch (error) {
+      notify("error", friendlyError(error));
+    } finally {
+      modelsLoading = false;
+    }
+  }
+
   async function openProjectPanel() {
     showProject = true;
+    showModels = false;
+    showCronPanel = false;
     const session = get(activeSession);
     if (!session) return;
-
     if (get(models).length === 0) {
-      modelsLoading = true;
-      try {
-        models.set(await api.getModels());
-      } catch (error) {
-        notify("error", friendlyError(error));
-      } finally {
-        modelsLoading = false;
-      }
+      await loadModels();
     }
+    await refreshProject(session.chat_id);
+  }
 
+  async function openModelsPanel() {
+    showModels = true;
+    showProject = false;
+    showCronPanel = false;
+    const session = get(activeSession);
+    if (!session) return;
+    if (get(models).length === 0) {
+      await loadModels();
+    }
     await refreshProject(session.chat_id);
   }
 
@@ -684,18 +703,6 @@
     ].join("\n");
   }
 
-  function formatCronResult(result: CommandResult): string {
-    const data = result.data as CronListData | undefined;
-    if (!data?.jobs) return result.text;
-    if (data.jobs.length === 0) return "Nenhum job agendado.";
-    return data.jobs
-      .map(
-        (job) =>
-          `• ${job.id} · ${job.schedule} · ${job.active ? "active" : "paused"}\n  ${job.prompt}`,
-      )
-      .join("\n");
-  }
-
   async function showUsage() {
     const session = get(activeSession);
     if (!session) return;
@@ -708,16 +715,10 @@
     }
   }
 
-  async function showCron() {
-    const session = get(activeSession);
-    if (!session) return;
-    try {
-      const result = await api.runCommand(session.chat_id, "/cron list");
-      modalTitle = "Cron jobs";
-      modalBody = formatCronResult(result);
-    } catch (error) {
-      notify("error", friendlyError(error));
-    }
+  function openCronPanel() {
+    showCronPanel = true;
+    showProject = false;
+    showModels = false;
   }
 
   async function showProfiles() {
@@ -818,9 +819,10 @@
     onRename={renameSession}
     onRefresh={refreshAll}
     onShowProject={openProjectPanel}
+    onShowModels={openModelsPanel}
     onShowStatus={showStatus}
     onShowUsage={showUsage}
-    onShowCron={showCron}
+    onShowCron={openCronPanel}
     onShowProfiles={showProfiles}
     onShowHelp={showHelp}
     onReset={resetSession}
@@ -888,6 +890,26 @@
         if (session) void refreshProject(session.chat_id);
       }}
       onClose={() => (showProject = false)}
+    />
+  {/if}
+
+  {#if showModels}
+    <ModelPanel
+      models={$models}
+      modelsLoading={modelsLoading}
+      currentModel={$projectState?.model ?? ""}
+      running={$running}
+      onSetModel={setModel}
+      onSetAutoModel={setAutoModel}
+      onRefresh={loadModels}
+      onClose={() => (showModels = false)}
+    />
+  {/if}
+
+  {#if showCronPanel && $activeSession}
+    <CronPanel
+      chatId={$activeSession.chat_id}
+      onClose={() => (showCronPanel = false)}
     />
   {/if}
 

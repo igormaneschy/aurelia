@@ -961,6 +961,101 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
+.model-current {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.provider-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-chips button {
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.provider-chips button:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.provider-chips button.active {
+  color: var(--text);
+  background: rgba(91, 124, 250, 0.2);
+  border-color: rgba(91, 124, 250, 0.45);
+}
+
+.cron-job {
+  gap: 6px !important;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.cron-job-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cron-job-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.cron-prompt {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.cron-actions {
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cron-detail {
+  max-height: 220px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.danger {
+  color: #ff8b8b !important;
+  border-color: rgba(255, 120, 120, 0.35) !important;
+}
+
+.danger:hover:not(:disabled) {
+  background: rgba(255, 90, 90, 0.12) !important;
+}
+
+.error-text {
+  color: #ff8b8b;
+}
+
 .model-loading {
   padding: 9px;
 }
