@@ -97,4 +97,6 @@
 **Painéis desktop (2026-12-09):** painéis Cron e Modelos adicionados na branch feature/desktop-cron-models. Validado visualmente com agent-desktop contra o daemon combinado v0.62.1: lista de jobs, detalhes formatados, confirmação de eliminação, providers/filtro e seleção de modelo. O job de teste cea2b1a2 foi eliminado pelo utilizador durante o teste.
 
 **Upload desktop (2026-12-09):** fluxo GUI validado end-to-end: anexo escolhido no seletor, enviado com texto e copiado pelo daemon para <cwd>/uploads/; conteúdo lido pelo pipeline e confirmado no NAS. O ficheiro de teste foi removido.
+
+**Release (2026-12-09):** branch `stable/desktop-cron-models`, versão v0.63.0, deploy no NAS e PR #107. Merge para `main` pendente de aprovação.
 **Estado 2026-12-09:** Slices A–E implementadas e deployadas no NAS (binário v0.60.0, sem bump). Validação live no daemon: run_list, duas sessões concorrentes, cancelamento isolado, background/reattach após disconnect, upload de documento (bytes), /usage, /cron list e /stop. Pendentes: 5.5 (notarização, sem Developer ID), 6.2 (notificação GUI e fluxo visual completo) e 6.3 (PR/bump/changelog com aprovação).
