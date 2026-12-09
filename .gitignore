@@ -67,8 +67,10 @@ USER.md
 .aurelia/
 specs/
 
-# Claude Code (local dev tooling)
+# Local agent tooling/runtime state
 .claude/
+.ai-memory.toml
+.pi/
 
 # Local planning workspace
 .planning/
