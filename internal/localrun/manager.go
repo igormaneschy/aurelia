@@ -39,6 +39,8 @@ type StartOptions struct {
 	RequestID string
 	// RunID optionally links the local run to the pipeline runlog id.
 	RunID string
+	// EmitFiles enables generated-file detection for explicit file requests.
+	EmitFiles bool
 	// Execute starts the pipeline and returns a function that cancels it.
 	// It is called synchronously; the returned cancel function may be nil.
 	Execute func(ctx context.Context, out *Output) (cancel func(), err error)
@@ -96,6 +98,7 @@ func (m *Manager) Start(opts StartOptions) (*Run, error) {
 		return nil, ErrBusy
 	}
 	run := newRun(opts.RunID, opts.ChatID, opts.ThreadID, opts.UserID, opts.RequestID, m.opts.BufferLimit, m.now)
+	run.emitFiles = opts.EmitFiles
 	m.active[opts.ChatID] = run
 	m.mu.Unlock()
 
@@ -158,7 +161,7 @@ func (m *Manager) finalize(run *Run, state State, out *Output) {
 	if state == StateFailed {
 		errText = out.ErrorText()
 	}
-	if m.opts.RunLog != nil {
+	if run.emitFiles && m.opts.RunLog != nil {
 		scanCtx, scanCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		record, scanErr := m.opts.RunLog.GetRun(scanCtx, run.ID)
 		scanCancel()

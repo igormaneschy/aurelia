@@ -291,6 +291,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		UserID:    userID,
 		RequestID: msg.RequestID,
 		RunID:     runID,
+		EmitFiles: wantsFileDelivery(enrichedText),
 		Execute: func(_ context.Context, out *localrun.Output) (func(), error) {
 			pipeCfg := pipeline.Config{
 				AppConfig:      a.config,

@@ -38,6 +38,7 @@ type Run struct {
 	completedAt    time.Time
 	errMsg         string
 	terminal       bool
+	emitFiles      bool
 	events         []ipc.IPCEvent
 	limit          int
 	seq            uint64
