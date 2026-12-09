@@ -49,7 +49,7 @@ ssh <nas-host> 'systemctl --user is-active aurelia.service; journalctl --user -u
 | Mac tunnel | `launchctl print gui/$(id -u)/com.aurelia.nas-tunnel` |
 | Mac tunnel logs | `~/.aurelia/logs/nas-tunnel.log` |
 | Desktop | `~/.aurelia/bin/aurelia-desktop` (NAS mode via `~/.aurelia/nas.sock`) |
-| Telegram | NAS is the sole consumer; topics use `/topic init` and `/cwd` |
+| Telegram | NAS is the sole consumer; topics are auto-provisioned under `groups/<group-slug>/topics` (`/topic init` and `/group init` as fallbacks) |
 | Memory | ai-memory is the only backend since 2026-11-07; rollback via binary/config backups on the NAS |
 | TUI | disabled; do not delete `tui_sessions.db` (the desktop uses it) |
 

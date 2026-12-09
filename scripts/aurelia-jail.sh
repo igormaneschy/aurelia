@@ -58,7 +58,8 @@ for name in \
     AURELIA_ENABLE_TELEGRAM \
     AURELIA_ENABLE_CRON \
     AURELIA_HOME \
-    AURELIA_ALLOWED_CWD_PREFIXES; do
+    AURELIA_ALLOWED_CWD_PREFIXES \
+    AURELIA_TOPIC_RECONCILE_INTERVAL; do
     if printenv "$name" >/dev/null 2>&1; then
         ARGS+=(--env "$name")
     fi
