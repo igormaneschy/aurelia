@@ -12,4 +12,4 @@
 
 - [x] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short, race do telegram e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/telegram -short; openspec validate model-refresh-fix --strict — Reqs: n/a
 - [x] 2.2 Deploy no NAS e validar o botão de refresh no Telegram — Files: n/a — Done: o menu abre, o botão devolve uma mensagem nova e o journal não mostra falha silenciosa — Verify: make deploy + teste no Telegram + journalctl — Reqs: n/a — Resultado 2026-12-09: logs confirmam `model callback: data="mdl_refresh" owner=true` e `model refresh: start`; o menu atualizado abriu. O conteúdo do catálogo é limitado pelo PI SDK 1.6.1, tratado numa change de bump separada.
-- [ ] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a
+- [x] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a — Resultado 2026-12-09: PR #101 merged; tag v0.58.1 criada e pushed.
