@@ -83,6 +83,10 @@ export type CronListData = {
   jobs: CronJobInfo[];
 };
 
+export type CronReviewData = {
+  job: CronJobInfo;
+};
+
 export type RunInfo = {
   run_id: string;
   chat_id: number;

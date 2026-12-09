@@ -3,7 +3,7 @@
   import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { api, friendlyError } from "../api";
   import { notify } from "../stores";
-  import type { CronJobInfo, CronListData } from "../types";
+  import type { CronJobInfo, CronListData, CronReviewData } from "../types";
 
   export let chatId: number;
   export let onClose: () => void = () => {};
@@ -64,8 +64,23 @@
     busyId = job.id;
     try {
       const result = await api.runCommand(chatId, `/cron review ${job.id}`);
+      const data = result.data as CronReviewData | undefined;
       detailId = job.id;
-      detail = result.text || "Sem detalhes.";
+      detail = data?.job
+        ? [
+            `ID: ${data.job.id}`,
+            `Agenda: ${data.job.schedule}`,
+            `Ativo: ${data.job.active ? "sim" : "não"}`,
+            `Último estado: ${data.job.last_status || "—"}`,
+            data.job.cwd ? `CWD: ${data.job.cwd}` : "",
+            data.job.next_run_at ? `Próximo run: ${data.job.next_run_at}` : "",
+            "",
+            `Prompt:
+${data.job.prompt}`,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : result.text || "Sem detalhes.";
     } catch (cause) {
       notify("error", friendlyError(cause));
     } finally {
