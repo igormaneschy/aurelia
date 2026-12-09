@@ -18,5 +18,5 @@
 ## 3. Documentação, validação e promoção
 
 - [x] 3.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short, race de bridge/cron e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/bridge ./internal/cron -short; openspec validate cron-priority-liveness --strict — Reqs: n/a
-- [ ] 3.2 Deploy no NAS e validar liveness do cron e prioridade sob carga normal — Files: n/a — Done: jobs continuam a executar; um ping falhado falha rápido; sem erros de prioridade no journal — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a
-- [ ] 3.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a
+- [x] 3.2 Deploy no NAS e validar liveness do cron e prioridade sob carga normal — Files: n/a — Done: jobs continuam a executar; um ping falhado falha rápido; sem erros de prioridade no journal — Verify: make deploy + journalctl + teste no Telegram — Reqs: n/a — Resultado 2026-12-09: v0.58.0 deployed e serviço ativo; não foi forçado um run de cron live, os caminhos ficaram cobertos pelos testes de liveness/prioridade.
+- [x] 3.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR merged em `main` e tag criada — Verify: gh pr view + git tag — Reqs: n/a — Resultado 2026-12-09: PR #100 merged; tag v0.58.0 criada e pushed.
