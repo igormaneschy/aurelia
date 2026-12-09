@@ -26,9 +26,11 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 > (v0.56.0), `runtime-cron-hardening` (v0.57.0–v0.58.0) e
 > `context-observability-hardening` (AUR-005/006/045/046, v0.59.1–v0.59.3;
 > medição de 24-48h do AUR-005 em curso, sem optimização antes dos números).
-> A workstream actual é `desktop-session-parity` (Slice 1 ✅ v0.60.0; Slice 2
-> pendente: AUR-012), seguida de continuidade cross-surface. O track Multi-SDK
-> permanece deferido. Phase A **não** é trabalho
+> A `desktop-session-parity` entregou a Slice 1 em v0.60.0 (AUR-014/015) e
+> foi arquivada; a workstream actual é `desktop-improvements` (AUR-012/013/
+> 017/019, notificações/status e distribuição condicionada), seguida de
+> continuidade cross-surface. O track Multi-SDK permanece deferido. Phase A
+> **não** é trabalho
 > pendente: `ProjectWorkState` foi implementado em Julho de 2026 e removido na
 > consolidação de memória de 2026-11-08. Ver §13.
 
@@ -83,7 +85,7 @@ O objetivo é evitar dois extremos: o Aurelia não deve virar apenas um wrapper 
 7. **Long-flow UX v2** — polish Telegram em sessões longas; spec `.specs/features/long-flow-ux-v2/`.
 8. **Efficiency audit residual** — project index roots, receipts rotation (maps GC obsoleto após v0.38.0).
 
-**Ordem recomendada:** correções de `REVIEW_2026_11.md` (AUR-001/002/003) → recovery/runtime por risco → context/observability depois de medir → desktop parity → cross-surface fase 1 (trabalho via ai-memory) → reavaliar Multi-SDK → 4 → 5 → (6 quando motor escolhido). Itens 4 e 5 podem paralelizar com cuidado em ficheiros distintos, depois da reavaliação.
+**Ordem recomendada:** correções de `REVIEW_2026_11.md` (AUR-001/002/003) → recovery/runtime por risco → context/observability depois de medir → desktop improvements (AUR-012/013/017/019 + notificações/status + distribuição condicionada) → cross-surface fase 1 (trabalho via ai-memory) → reavaliar Multi-SDK → 4 → 5 → (6 quando motor escolhido). Itens 4 e 5 podem paralelizar com cuidado em ficheiros distintos, depois da reavaliação.
 
 **Descartados permanentemente (não reabrir):** Plan Mode formal, `aurelia-plan` interception, Aurelia orchestrator, Agent Comms, Auto-Skills — PI SDK owns agentic execution.
 
@@ -445,9 +447,9 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 | — | P3 | Efficiency audit | Partial | project index roots, receipts rotation |
 
 **Ordem:** `REVIEW_2026_11.md` — integrity ✅ → recovery ✅ →
-runtime-cron-hardening (próxima) → context/observability depois de medir →
-desktop parity → cross-surface fase 1 via ai-memory → reavaliar Multi-SDK →
-B → C → (D). B e C podem paralelizar com cuidado (ficheiros distintos) apenas
+runtime-cron-hardening ✅ → context/observability ✅ →
+desktop improvements (AUR-012/013/017/019) → cross-surface fase 1 via ai-memory
+→ reavaliar Multi-SDK → B → C → (D). B e C podem paralelizar com cuidado (ficheiros distintos) apenas
 depois da reavaliação.
 
 **Superseded specs (do not implement):** `agent-orchestration-execution/`, `plan-mode-architecture/`, `auto-skills/`, `agent-comms/`, `wiki-memory/` (gateway interno).
@@ -489,7 +491,7 @@ Foundation (P0–P2) ✅  →  v0.38.0
 ┌─────────────────────────────────────────────────────┐
 │  Prioridade actual — remediação REVIEW_2026_11      │
 │  1. integrity → recovery/runtime → observabilidade   │
-│     → desktop parity → cross-surface fase 1          │
+│     → desktop improvements → cross-surface fase 1    │
 │  2. reavaliar track Multi-SDK                       │
 └─────────────────────────────────────────────────────┘
       │
