@@ -97,6 +97,16 @@ Up to two due cron jobs run concurrently. A third due job waits for a slot, and
 the same job is never run twice concurrently. The bound is fixed at two; the
 30-minute job timeout is unchanged.
 
+## Cron MCP grants
+
+A cron job receives MCP access only when its stored `mcp_servers` list is
+non-empty (`--mcp-server`/`--mcp-servers`, or an agent's `mcp_servers`). The
+review shows the resolved servers and a hash of their `mcp.json` entries; only
+those servers are callable, every gateway call must name one of them, and
+mutating actions/scripts are blocked. Any change to a permitted server's entry
+invalidates the approval. On the capability-grant upgrade the store deletes all
+approvals once; every job must be reviewed again.
+
 ## Runtime operations notes
 
 - Bridge event proxies and the terminal-error drain stop with the query context;

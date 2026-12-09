@@ -50,7 +50,7 @@ func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, own
 
 func approvalJob(ctx context.Context, tx *sql.Tx, jobID, owner string) (*CronJob, error) {
 	row := tx.QueryRowContext(ctx, `SELECT id, owner_user_id, target_chat_id, target_thread_id,
-		cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		definition_revision,
 		COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),

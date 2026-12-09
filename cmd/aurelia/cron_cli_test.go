@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -143,5 +144,33 @@ func TestRunCronCLI_CannotApproveJobs(t *testing.T) {
 	}
 	if stored.ApprovalRecorded {
 		t.Fatal("CLI command approved a job")
+	}
+}
+
+func TestParseCapabilityGrantFlags(t *testing.T) {
+	t.Parallel()
+
+	grant, err := parseCapabilityGrantFlags([]string{
+		"--cwd", "/workspace",
+		"--mcp-server", "notebooklm",
+		"--mcp-servers", "vault,other",
+		"--allow-memory-admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantServers := []string{"notebooklm", "vault", "other"}
+	if !reflect.DeepEqual(grant.MCPServers, wantServers) {
+		t.Fatalf("servers = %v, want %v", grant.MCPServers, wantServers)
+	}
+	if !grant.AllowMemoryAdmin {
+		t.Fatal("memory admin flag was not parsed")
+	}
+
+	if _, err := parseCapabilityGrantFlags([]string{"--mcp-server"}); err == nil {
+		t.Fatal("--mcp-server without a value succeeded")
+	}
+	if _, err := parseCapabilityGrantFlags([]string{"--mcp-servers"}); err == nil {
+		t.Fatal("--mcp-servers without a value succeeded")
 	}
 }

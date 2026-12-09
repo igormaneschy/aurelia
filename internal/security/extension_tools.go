@@ -50,6 +50,12 @@ var (
 	mcpScriptTools = []string{"mcpScript"}
 )
 
+// MemoryAdminTools returns the destructive and bulk memory tool names. Cron
+// uses it to strip admin capabilities unless the job explicitly opts in.
+func MemoryAdminTools() []string {
+	return append([]string(nil), memoryAdminTools...)
+}
+
 // ProfileExtensionTools returns the extension-registered tool names granted by
 // a capability profile. The result is a fresh slice: callers may append to it.
 func ProfileExtensionTools(p CapabilityProfile) []string {

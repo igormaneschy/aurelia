@@ -28,6 +28,8 @@ func TestApprovalFingerprintBindsJobDefinition(t *testing.T) {
 		"timestamp":       func(j *CronJob) { changed := when.Add(time.Hour); j.RunAt = &changed },
 		"prompt":          func(j *CronJob) { j.Prompt = "different report" },
 		"timezone":        func(j *CronJob) { j.Timezone = "America/Sao_Paulo" },
+		"mcp servers":     func(j *CronJob) { j.MCPServers = []string{"notebooklm"} },
+		"memory admin":    func(j *CronJob) { j.AllowMemoryAdmin = true },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {

@@ -82,3 +82,53 @@ func TestRegisterScheduledAgentsWithoutOwnerSkipsRegistration(t *testing.T) {
 		t.Fatalf("registered an unapprovable scheduled agent job: %+v", job)
 	}
 }
+
+func TestRegisterScheduledAgentsCarriesMCPGrant(t *testing.T) {
+	ctx := context.Background()
+	store, err := cron.NewSQLiteCronStore(filepath.Join(t.TempDir(), "cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	dir := filepath.Join(t.TempDir(), "agents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := `---
+name: notebook-report
+schedule: "0 9 * * *"
+cwd: /tmp
+capability_profile: read_only
+mcp_servers:
+  notebooklm: {}
+  vault: {}
+---
+Daily notebook report
+`
+	if err := os.WriteFile(filepath.Join(dir, "notebook-report.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := agents.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerScheduledAgents(store, reg, 42)
+
+	job, err := store.GetJob(ctx, "scheduled-agent-notebook-report")
+	if err != nil || job == nil {
+		t.Fatalf("scheduled agent job unavailable: %v", err)
+	}
+	want := []string{"notebooklm", "vault"}
+	if len(job.MCPServers) != len(want) {
+		t.Fatalf("MCP servers = %v, want %v", job.MCPServers, want)
+	}
+	for i := range want {
+		if job.MCPServers[i] != want[i] {
+			t.Fatalf("MCP servers = %v, want %v", job.MCPServers, want)
+		}
+	}
+	if job.AllowMemoryAdmin {
+		t.Fatal("scheduled agent inherited memory admin without an explicit opt-in")
+	}
+}

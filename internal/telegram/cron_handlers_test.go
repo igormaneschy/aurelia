@@ -20,6 +20,7 @@ type fakeCronCommandService struct {
 		prompt   string
 		cwd      string
 		tzName   string
+		grant    cron.CapabilityGrant
 	}
 	addOnceCalls []struct {
 		userID    string
@@ -28,6 +29,7 @@ type fakeCronCommandService struct {
 		timestamp string
 		prompt    string
 		cwd       string
+		grant     cron.CapabilityGrant
 	}
 	listByOwnerCalls  []string
 	pauseByOwnerCalls []struct {
@@ -49,7 +51,7 @@ type fakeCronCommandService struct {
 	listErr error
 }
 
-func (f *fakeCronCommandService) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string) (string, error) {
+func (f *fakeCronCommandService) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant cron.CapabilityGrant) (string, error) {
 	f.addRecurringCalls = append(f.addRecurringCalls, struct {
 		userID   string
 		chatID   int64
@@ -58,14 +60,15 @@ func (f *fakeCronCommandService) AddRecurringJob(ctx context.Context, userID str
 		prompt   string
 		cwd      string
 		tzName   string
-	}{userID: userID, chatID: chatID, threadID: threadID, expr: expr, prompt: prompt, cwd: cwd, tzName: tzName})
+		grant    cron.CapabilityGrant
+	}{userID: userID, chatID: chatID, threadID: threadID, expr: expr, prompt: prompt, cwd: cwd, tzName: tzName, grant: grant})
 	if f.addErr != nil {
 		return "", f.addErr
 	}
 	return "job-recurring-1", nil
 }
 
-func (f *fakeCronCommandService) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string) (string, error) {
+func (f *fakeCronCommandService) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant cron.CapabilityGrant) (string, error) {
 	f.addOnceCalls = append(f.addOnceCalls, struct {
 		userID    string
 		chatID    int64
@@ -73,7 +76,8 @@ func (f *fakeCronCommandService) AddOnceJob(ctx context.Context, userID string, 
 		timestamp string
 		prompt    string
 		cwd       string
-	}{userID: userID, chatID: chatID, threadID: threadID, timestamp: timestamp, prompt: prompt, cwd: cwd})
+		grant     cron.CapabilityGrant
+	}{userID: userID, chatID: chatID, threadID: threadID, timestamp: timestamp, prompt: prompt, cwd: cwd, grant: grant})
 	if f.addErr != nil {
 		return "", f.addErr
 	}
@@ -308,5 +312,33 @@ func TestCronCommandHandler_AddCreatesPendingJob(t *testing.T) {
 	}
 	if len(due) != 0 {
 		t.Fatalf("unapproved Telegram job entered the due queue: %+v", due)
+	}
+}
+
+func TestCronCommandHandler_HandleText_AddRecurringWithCapabilityGrant(t *testing.T) {
+	t.Parallel()
+
+	service := &fakeCronCommandService{}
+	handler := NewCronCommandHandler(service)
+	_, err := handler.HandleText(context.Background(), "123", 42, 0,
+		`/cron add "0 9 * * *" "summarize" --mcp-server notebooklm --mcp-servers vault,other --allow-memory-admin`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(service.addRecurringCalls) != 1 {
+		t.Fatalf("calls = %d", len(service.addRecurringCalls))
+	}
+	grant := service.addRecurringCalls[0].grant
+	want := []string{"notebooklm", "vault", "other"}
+	if len(grant.MCPServers) != len(want) {
+		t.Fatalf("MCP servers = %v, want %v", grant.MCPServers, want)
+	}
+	for i := range want {
+		if grant.MCPServers[i] != want[i] {
+			t.Fatalf("MCP servers = %v, want %v", grant.MCPServers, want)
+		}
+	}
+	if !grant.AllowMemoryAdmin {
+		t.Fatal("memory admin grant was not parsed")
 	}
 }

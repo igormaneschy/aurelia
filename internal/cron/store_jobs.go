@@ -12,9 +12,9 @@ import (
 func (s *SQLiteCronStore) CreateJob(ctx context.Context, job CronJob) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO cron_jobs (
-			id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+			id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 			last_run_at, next_run_at, last_status, last_error
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		job.ID,
 		job.OwnerUserID,
@@ -27,6 +27,8 @@ func (s *SQLiteCronStore) CreateJob(ctx context.Context, job CronJob) error {
 		job.CronExpr,
 		job.RunAt,
 		job.Prompt,
+		encodeMCPServers(job.MCPServers),
+		boolToInt(job.AllowMemoryAdmin),
 		boolToInt(job.Active),
 		job.LastRunAt,
 		job.NextRunAt,
@@ -68,7 +70,7 @@ func (s *SQLiteCronStore) UpdateJobTx(ctx context.Context, tx *sql.Tx, job CronJ
 func (s *SQLiteCronStore) UpdateJob(ctx context.Context, job CronJob) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE cron_jobs
-		SET owner_user_id = ?, target_chat_id = ?, target_thread_id = ?, cwd = ?, agent_name = ?, timezone = ?, schedule_type = ?, cron_expr = ?, run_at = ?, prompt = ?, active = ?,
+		SET owner_user_id = ?, target_chat_id = ?, target_thread_id = ?, cwd = ?, agent_name = ?, timezone = ?, schedule_type = ?, cron_expr = ?, run_at = ?, prompt = ?, mcp_servers = ?, allow_memory_admin = ?, active = ?,
 			last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`,
@@ -82,6 +84,8 @@ func (s *SQLiteCronStore) UpdateJob(ctx context.Context, job CronJob) error {
 		job.CronExpr,
 		job.RunAt,
 		job.Prompt,
+		encodeMCPServers(job.MCPServers),
+		boolToInt(job.AllowMemoryAdmin),
 		boolToInt(job.Active),
 		job.LastRunAt,
 		job.NextRunAt,
@@ -144,7 +148,7 @@ func (s *SQLiteCronStore) ResolveJobIDForOwner(ctx context.Context, ownerUserID,
 
 func (s *SQLiteCronStore) GetJob(ctx context.Context, jobID string) (*CronJob, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		       definition_revision,
 		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
@@ -163,7 +167,7 @@ func (s *SQLiteCronStore) GetJob(ctx context.Context, jobID string) (*CronJob, e
 
 func (s *SQLiteCronStore) ListJobsByChat(ctx context.Context, chatID int64) ([]CronJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		       definition_revision,
 		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
@@ -183,7 +187,7 @@ func (s *SQLiteCronStore) ListJobsByChat(ctx context.Context, chatID int64) ([]C
 // ListJobsByOwner returns all cron jobs owned by the given user.
 func (s *SQLiteCronStore) ListJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		       definition_revision,
 		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
@@ -204,7 +208,7 @@ func (s *SQLiteCronStore) ListJobsByOwner(ctx context.Context, ownerUserID strin
 // Returns nil, nil if not found (preserves privacy).
 func (s *SQLiteCronStore) GetJobByOwnerAndID(ctx context.Context, ownerUserID, jobID string) (*CronJob, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		       definition_revision,
 		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
@@ -276,7 +280,7 @@ func (s *SQLiteCronStore) ListDueJobs(ctx context.Context, now time.Time, limit 
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, active,
+		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
 		       definition_revision,
 		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),

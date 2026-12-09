@@ -35,6 +35,9 @@ export interface SecurityContext {
   user_id?: number;
   agent_name?: string;
   request_id?: string;
+  request_source?: "chat" | "cron";
+  allowed_mcp_servers?: string[];
+  mcp_config_hash?: string;
 }
 
 // Mirrors RequestOptions in internal/bridge/protocol.go. The legacy Claude SDK
@@ -1751,6 +1754,14 @@ export function evaluateToolPolicy(
 ): PolicyDecision {
   const cfg = security;
   const mode = cfg.mode || "block";
+  // Cron MCP gating runs before the privileged bypass: an approved MCP server
+  // allowlist is a per-job grant, not a profile privilege.
+  if (
+    cfg.request_source === "cron" &&
+    (toolName === "mcp" || toolName === "mcpScript" || toolName.startsWith("mcp__"))
+  ) {
+    return evaluateCronMCPPolicy(toolName, input, cfg);
+  }
   if (cfg.profile === "privileged") {
     return { decision: "allow", reason: "privileged profile bypass" };
   }
@@ -1907,6 +1918,66 @@ export function evaluateToolPolicy(
     default:
       return { decision: "allow" };
   }
+}
+
+// evaluateCronMCPPolicy enforces the per-job MCP grant. The gateway exposes a
+// single mcp tool that can reach every configured server, so the allowlist must
+// be checked on the call input, not only in the tool registry.
+function evaluateCronMCPPolicy(
+  toolName: string,
+  input: Record<string, unknown>,
+  cfg: SecurityContext,
+): PolicyDecision {
+  if (toolName !== "mcp") {
+    return {
+      decision: "block",
+      reason:
+        "direct or script MCP tools are not available to cron; use the mcp gateway with an approved server",
+    };
+  }
+  const allowed = cfg.allowed_mcp_servers ?? [];
+  if (input.action !== undefined) {
+    return {
+      decision: "block",
+      reason: "mutating MCP gateway actions are blocked for cron",
+    };
+  }
+  if (input.cancelTask !== undefined) {
+    return {
+      decision: "block",
+      reason: "MCP task cancellation is blocked for cron",
+    };
+  }
+  const server = typeof input.server === "string" ? input.server : "";
+  const connect = typeof input.connect === "string" ? input.connect : "";
+  const instructions =
+    typeof input.instructions === "string" ? input.instructions : "";
+  // Server names are case-sensitive and not trimmed: the adapter resolves them
+  // exactly. Validate every server-bearing field, not just the first one, so a
+  // call cannot smuggle a second server alongside an approved one.
+  const serverFields = [server, connect, instructions].filter((value) => value !== "");
+  for (const candidate of serverFields) {
+    if (!allowed.includes(candidate)) {
+      return { decision: "block", reason: `MCP server not approved: ${candidate}` };
+    }
+  }
+
+  if (input.tool !== undefined) {
+    if (!server) {
+      return {
+        decision: "block",
+        reason: "MCP tool calls from cron must name the approved server with server",
+      };
+    }
+    return { decision: "allow" };
+  }
+  if (serverFields.length > 0) {
+    return { decision: "allow" };
+  }
+  return {
+    decision: "block",
+    reason: "MCP calls from cron must name an approved server",
+  };
 }
 
 const auditLogMaxBytes = 5 * 1024 * 1024;

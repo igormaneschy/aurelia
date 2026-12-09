@@ -637,9 +637,9 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 	)
 	switch parsed.Type {
 	case "cron":
-		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cwd, tzName)
+		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cwd, tzName, cron.CapabilityGrant{})
 	case "once":
-		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cwd)
+		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cwd, cron.CapabilityGrant{})
 	default:
 		return "Não consegui determinar o tipo de agendamento.", nil
 	}

@@ -99,4 +99,14 @@ type SecurityContext struct {
 	UserID            int64    `json:"user_id,omitempty"`
 	AgentName         string   `json:"agent_name,omitempty"`
 	RequestID         string   `json:"request_id,omitempty"`
+	// RequestSource distinguishes interactive chat turns from unattended
+	// cron runs so the bridge can enforce the cron MCP grant without
+	// changing chat behavior.
+	RequestSource string `json:"request_source,omitempty"`
+	// AllowedMCPServers is the approved MCP server grant. Empty/absent means
+	// the request has no MCP grant; the bridge applies the cron policy only
+	// when RequestSource is "cron".
+	AllowedMCPServers []string `json:"allowed_mcp_servers,omitempty"`
+	// MCPConfigHash binds the approved grant to the current mcp.json entries.
+	MCPConfigHash string `json:"mcp_config_hash,omitempty"`
 }

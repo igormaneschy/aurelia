@@ -47,7 +47,11 @@ func runCronCLI(args []string) error {
 			return err
 		}
 		cwd := parseCwdFlag(args[3:])
-		jobID, err := svc.AddRecurringJob(ctx, ownerUserID, chatID, 0, expr, prompt, cwd, "")
+		grant, err := parseCapabilityGrantFlags(args[3:])
+		if err != nil {
+			return err
+		}
+		jobID, err := svc.AddRecurringJob(ctx, ownerUserID, chatID, 0, expr, prompt, cwd, "", grant)
 		if err != nil {
 			return err
 		}
@@ -67,7 +71,11 @@ func runCronCLI(args []string) error {
 			return err
 		}
 		cwd := parseCwdFlag(args[3:])
-		jobID, err := svc.AddOnceJob(ctx, ownerUserID, chatID, 0, timestamp, prompt, cwd)
+		grant, err := parseCapabilityGrantFlags(args[3:])
+		if err != nil {
+			return err
+		}
+		jobID, err := svc.AddOnceJob(ctx, ownerUserID, chatID, 0, timestamp, prompt, cwd, grant)
 		if err != nil {
 			return err
 		}
@@ -103,7 +111,14 @@ func runCronCLI(args []string) error {
 			if j.ApprovalRecorded {
 				approval = "review-recorded"
 			}
-			fmt.Printf("  %s  [%s]  active=%t  approval=%s  schedule=%s%s  prompt=%s\n", j.ID, j.ScheduleType, j.Active, approval, schedule, cwd, j.Prompt)
+			grant := ""
+			if len(j.MCPServers) > 0 {
+				grant = fmt.Sprintf("  mcp=%s", strings.Join(j.MCPServers, ","))
+			}
+			if j.AllowMemoryAdmin {
+				grant += "  memory-admin=on"
+			}
+			fmt.Printf("  %s  [%s]  active=%t  approval=%s  schedule=%s%s%s  prompt=%s\n", j.ID, j.ScheduleType, j.Active, approval, schedule, cwd, grant, j.Prompt)
 		}
 		return nil
 
@@ -191,6 +206,32 @@ func parseCwdFlag(args []string) string {
 	return ""
 }
 
+// parseCapabilityGrantFlags reads the explicit, non-profile capability grant.
+// Both --mcp-server (repeatable) and --mcp-servers (comma-separated) are
+// accepted so scripts and one-off commands stay readable.
+func parseCapabilityGrantFlags(args []string) (cron.CapabilityGrant, error) {
+	var grant cron.CapabilityGrant
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--mcp-server":
+			if i+1 >= len(args) {
+				return grant, fmt.Errorf("--mcp-server requires a server name")
+			}
+			grant.MCPServers = append(grant.MCPServers, args[i+1])
+			i++
+		case "--mcp-servers":
+			if i+1 >= len(args) {
+				return grant, fmt.Errorf("--mcp-servers requires a comma-separated list")
+			}
+			grant.MCPServers = append(grant.MCPServers, strings.Split(args[i+1], ",")...)
+			i++
+		case "--allow-memory-admin":
+			grant.AllowMemoryAdmin = true
+		}
+	}
+	return grant, nil
+}
+
 func shortID(id string) string {
 	if len(id) > 8 {
 		return id[:8]
@@ -201,8 +242,8 @@ func shortID(id string) string {
 func printCronUsage() error {
 	usage := []string{
 		"Usage:",
-		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>]",
-		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>]",
+		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
+		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
 		"  aurelia cron list [--chat-id <id>] [--owner-user-id <id>]",
 		"  aurelia cron del <job-id> [--owner-user-id <id>]",
 		"  aurelia cron pause <job-id> [--owner-user-id <id>]",

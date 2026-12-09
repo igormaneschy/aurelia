@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.61.0] - 2026-12-09
+
+### Added
+- **Paridade de ferramentas do cron com o chat.** Jobs podem receber um grant
+  explícito de MCP por servidor (`--mcp-server`/`--mcp-servers` ou
+  `mcp_servers` do agente agendado) e opt-in de memory admin. O runtime usa o
+  mesmo `BuildSecurityContext` do chat; o bridge bloqueia servidor fora da
+  allowlist, chamadas sem servidor, ações mutáveis, cancelamento de task e
+  tools `mcp__*`/scripts. A revisão exibe servidores, hash da configuração e
+  memory admin; o hash dos entries permitidos entra no fingerprint do request.
+
+### Changed
+- **BREAKING: aprovações de cron invalidadas na migração.** A primeira abertura
+  do store apaga as aprovações gravadas sob a superfície antiga
+  (`cron_schema_migrations` v1) e os jobs voltam a `review-pending`. Os
+  fingerprints de definição e de request passam à versão 2; mudanças no
+  `mcp.json` dos servidores permitidos exigem nova revisão.
+
 ## [0.60.0] - 2026-12-09
 
 ### Added
