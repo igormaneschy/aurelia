@@ -157,3 +157,67 @@ func TestTopicReconcileIntervalClampsInvalidEnv(t *testing.T) {
 		t.Fatalf("interval = %s, want 1m", got)
 	}
 }
+
+type topicProbeResult struct {
+	alive bool
+	err   error
+}
+
+type scriptedTopicProber struct {
+	results []topicProbeResult
+	calls   int
+}
+
+func (p *scriptedTopicProber) TopicExists(context.Context, int64, int) (bool, error) {
+	p.calls++
+	index := p.calls - 1
+	if index >= len(p.results) {
+		return true, nil
+	}
+	return p.results[index].alive, p.results[index].err
+}
+
+func TestReconcileTopicsKeepsBindingWhenProbeFails(t *testing.T) {
+	t.Parallel()
+	store := newBindingStore(t)
+	key := projectbinding.ConversationKey{ChatID: -100, ThreadID: 44}
+	if err := store.Set(context.Background(), projectbinding.ProjectBinding{
+		Key: key, CWD: "/tmp/auto-topic", ProjectSlug: "-tmp-auto-topic", Source: projectbinding.BindingAuto, CreatedBy: 7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prober := &scriptedTopicProber{results: []topicProbeResult{{err: errors.New("temporary telegram failure")}}}
+	bc := &BotController{bindings: store, topicProber: prober, topicProbeRetry: time.Millisecond, offline: true}
+	bc.reconcileTopics(context.Background())
+
+	if binding, err := store.Get(context.Background(), key); err != nil || binding == nil {
+		t.Fatalf("inconclusive probe must keep the binding, got %+v err=%v", binding, err)
+	}
+	if prober.calls != 1 {
+		t.Fatalf("expected one probe for an error result, got %d", prober.calls)
+	}
+}
+
+func TestReconcileTopicsKeepsBindingWhenRetryFails(t *testing.T) {
+	t.Parallel()
+	store := newBindingStore(t)
+	key := projectbinding.ConversationKey{ChatID: -100, ThreadID: 45}
+	if err := store.Set(context.Background(), projectbinding.ProjectBinding{
+		Key: key, CWD: "/tmp/auto-topic", ProjectSlug: "-tmp-auto-topic", Source: projectbinding.BindingAuto, CreatedBy: 7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prober := &scriptedTopicProber{results: []topicProbeResult{
+		{alive: false},
+		{alive: false, err: errors.New("temporary telegram failure")},
+	}}
+	bc := &BotController{bindings: store, topicProber: prober, topicProbeRetry: time.Millisecond, offline: true}
+	bc.reconcileTopics(context.Background())
+
+	if binding, err := store.Get(context.Background(), key); err != nil || binding == nil {
+		t.Fatalf("failed retry must keep the binding, got %+v err=%v", binding, err)
+	}
+	if prober.calls != 2 {
+		t.Fatalf("expected two probes, got %d", prober.calls)
+	}
+}
