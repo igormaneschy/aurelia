@@ -368,6 +368,11 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 
 const modelsPerPage = 10
 
+// modelCatalogTimeout covers the bridge list-models refresh, which has its own
+// 15s network abort. The extra headroom lets the bridge return its last
+// persisted catalog instead of the caller canceling at the same instant.
+const modelCatalogTimeout = 30 * time.Second
+
 func (bc *BotController) handleModelCommand(c telebot.Context) error {
 	defer bc.confirmMessage(c.Message())
 	args := strings.TrimSpace(c.Message().Payload)
@@ -395,7 +400,7 @@ func (bc *BotController) handleModelCommand(c telebot.Context) error {
 		return SendTextWithThread(bc.bot, c.Chat(), currentLine+"\n\nBridge indisponível.", threadID)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 	// Opening /model is an explicit request to see PI's current catalog.
 	// Bypass Aurelia's 5-minute cache so newly added PI models show up without
@@ -454,8 +459,7 @@ func (bc *BotController) sendProviderMenuMessage(c telebot.Context, edit bool, p
 	if edit {
 		return c.Edit(msg, menu)
 	}
-	_, err := bc.bot.Send(c.Chat(), msg, &telebot.SendOptions{ThreadID: c.Message().ThreadID}, menu)
-	return err
+	return c.Send(msg, &telebot.SendOptions{ThreadID: c.Message().ThreadID}, menu)
 }
 
 func (bc *BotController) handleModelCallback(c telebot.Context) error {
@@ -508,7 +512,7 @@ func (bc *BotController) refreshModelsFromCallback(c telebot.Context) error {
 	// Always send a new message instead of editing — ensures visibility of
 	// errors and allows users to see what models were refreshed. Editing can
 	// fail silently if the message was deleted or timing issues occur.
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 
 	if bc.activeModelLister() == nil {
@@ -517,6 +521,7 @@ func (bc *BotController) refreshModelsFromCallback(c telebot.Context) error {
 
 	models, err := bc.getModels(ctx, true)
 	if err != nil {
+		log.Printf("model refresh failed: %v", err)
 		return SendErrorWithThread(bc.bot, c.Chat(), fmt.Sprintf("Erro ao atualizar modelos: %v", err), c.Message().ThreadID)
 	}
 	if len(models) == 0 {
@@ -525,8 +530,14 @@ func (bc *BotController) refreshModelsFromCallback(c telebot.Context) error {
 
 	// The timestamp makes repeated refreshes visibly change in Telegram instead
 	// of failing with "message is not modified" when the provider list is equal.
+	// Send a new message rather than editing the callback message: a stale or
+	// expired callback message would otherwise swallow the result.
 	prefix := formatModelRefreshSummary(models, time.Now())
-	return bc.sendProviderMenuMessage(c, true, prefix)
+	if err := bc.sendProviderMenuMessage(c, false, prefix); err != nil {
+		log.Printf("model refresh: send menu failed: %v", err)
+		return SendTextWithThread(bc.bot, c.Chat(), prefix+"\n\nUse /model para abrir o menu.", c.Message().ThreadID)
+	}
+	return nil
 }
 
 func formatModelRefreshSummary(models []bridge.ModelInfo, now time.Time) string {

@@ -972,7 +972,7 @@ func (bc *BotController) cmdListModels() (string, error) {
 		return currentLine + "\n\nProcessador não disponível para listar modelos. Use /model auto para usar o PI default.", nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 
 	models, err := bc.getModels(ctx, true)
@@ -1058,7 +1058,7 @@ func (bc *BotController) cmdRefreshModels() (string, error) {
 		return "Processador não disponível para atualizar modelos.", nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 
 	models, err := bc.getModels(ctx, true)
