@@ -7,18 +7,23 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"gopkg.in/telebot.v3"
+
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runtime"
-	"gopkg.in/telebot.v3"
 )
 
 const (
 	maxTopicProjectSlugLength = 40
 	topicProjectPrefix        = "aurelia-"
 	topicProjectMarkerName    = ".ai-memory.toml"
+	groupsDirName             = "groups"
+	topicsDirName             = "topics"
+	generalDirName            = "general"
 )
 
 var (
@@ -77,8 +82,128 @@ func normalizeTopicSlug(raw string) (string, error) {
 	return value, nil
 }
 
-func topicProjectName(slug string) string {
-	return topicProjectPrefix + slug
+// topicProjectNameFor names an ai-memory project inside a group namespace.
+// Group General uses topicSlug "general"; Telegram topics use their slug.
+func topicProjectNameFor(groupSlug, topicSlug string) string {
+	return topicProjectPrefix + groupSlug + "-" + topicSlug
+}
+
+// groupSlugFromCWD extracts <slug> from a path containing a groups/<slug>
+// segment and returns the group root (.../groups/<slug>). The last segment
+// wins so nested layouts are handled predictably.
+func groupSlugFromCWD(cwd string) (groupSlug, groupRoot string, ok bool) {
+	if strings.TrimSpace(cwd) == "" || !filepath.IsAbs(cwd) {
+		return "", "", false
+	}
+	clean := filepath.Clean(cwd)
+	parts := strings.Split(clean, string(filepath.Separator))
+	for i := len(parts) - 2; i >= 0; i-- {
+		if parts[i] != groupsDirName {
+			continue
+		}
+		slug := parts[i+1]
+		if !topicProjectSlugPattern.MatchString(slug) {
+			return "", "", false
+		}
+		prefix := strings.Join(parts[:i], string(filepath.Separator))
+		if prefix == "" {
+			prefix = string(filepath.Separator)
+		}
+		return slug, filepath.Join(prefix, groupsDirName, slug), true
+	}
+	return "", "", false
+}
+
+type topicLayout struct {
+	GroupSlug string
+	TopicRoot string
+	Workspace string
+}
+
+// topicLayoutFromGroupCWD derives the topic root for a group whose General
+// binding lives under .../groups/<slug>/general (or any path containing that
+// segment).
+func topicLayoutFromGroupCWD(cwd, workspace string) (topicLayout, bool) {
+	slug, groupRoot, ok := groupSlugFromCWD(cwd)
+	if !ok {
+		return topicLayout{}, false
+	}
+	return topicLayout{
+		GroupSlug: slug,
+		TopicRoot: filepath.Join(groupRoot, topicsDirName),
+		Workspace: workspace,
+	}, true
+}
+
+// fallbackGroupSlug is the deterministic namespace for a group without a
+// structured General binding.
+func fallbackGroupSlug(chatID int64) string {
+	id := chatID
+	if id < 0 {
+		id = -id
+	}
+	return "g" + strconv.FormatInt(id, 10)
+}
+
+// resolveTopicLayout finds the group namespace for new topics. A structured
+// General binding (.../groups/<slug>/general) wins; otherwise the group gets
+// a deterministic g<chatID> namespace under its current base or the user's
+// default_cwd.
+func (bc *BotController) resolveTopicLayout(chatID, userID int64) (topicLayout, error) {
+	var groupBinding *projectbinding.ProjectBinding
+	if bc.bindings != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		binding, err := bc.bindings.Get(ctx, projectbinding.ConversationKey{ChatID: chatID, ThreadID: 0})
+		if err != nil {
+			return topicLayout{}, fmt.Errorf("carregar binding do grupo: %w", err)
+		}
+		groupBinding = binding
+	}
+
+	workspace := "personal"
+	base := ""
+	if groupBinding != nil && strings.TrimSpace(groupBinding.CWD) != "" {
+		base = filepath.Clean(groupBinding.CWD)
+		ws, err := readWorkspaceFromMarker(filepath.Join(base, topicProjectMarkerName))
+		if err != nil {
+			return topicLayout{}, err
+		}
+		if ws != "" {
+			workspace = ws
+		}
+		if layout, ok := topicLayoutFromGroupCWD(base, workspace); ok {
+			return layout, nil
+		}
+	}
+
+	if base == "" {
+		if bc.userStore == nil || userID == 0 {
+			return topicLayout{}, fmt.Errorf("configure seu `default_cwd` ou `/cwd --group <path>` antes de criar tópicos")
+		}
+		profile, err := bc.userStore.Get(userID)
+		if err != nil {
+			return topicLayout{}, fmt.Errorf("carregar perfil: %w", err)
+		}
+		if profile == nil || strings.TrimSpace(profile.DefaultCWD) == "" {
+			return topicLayout{}, fmt.Errorf("configure seu `default_cwd` ou `/cwd --group <path>` antes de criar tópicos")
+		}
+		resolved, err := runtime.ResolveProjectCwd(profile.DefaultCWD)
+		if err != nil {
+			return topicLayout{}, fmt.Errorf("default_cwd inválido: %w", err)
+		}
+		base = resolved
+	}
+
+	if !filepath.IsAbs(base) {
+		return topicLayout{}, fmt.Errorf("base do grupo inválida: %q", base)
+	}
+	groupSlug := fallbackGroupSlug(chatID)
+	return topicLayout{
+		GroupSlug: groupSlug,
+		TopicRoot: filepath.Join(base, groupsDirName, groupSlug, topicsDirName),
+		Workspace: workspace,
+	}, nil
 }
 
 // readWorkspaceFromMarker reads workspace = "..." from an ai-memory marker.
@@ -134,23 +259,22 @@ func writeTopicMarker(dir, workspace, project string) error {
 	return nil
 }
 
-// provisionTopicProject creates base/topics/<slug> and its ai-memory marker.
-// An existing directory is only accepted when its marker names the same
-// workspace/project; the operation is idempotent.
-func provisionTopicProject(base, slug, workspace string) (string, string, error) {
-	if !filepath.IsAbs(base) {
-		return "", "", fmt.Errorf("workspace base must be absolute: %q", base)
+// provisionProjectDir creates dir and writes its ai-memory marker. An existing
+// directory is only accepted when its marker names the same workspace/project;
+// the operation is idempotent.
+func provisionProjectDir(dir, project, workspace string) (string, string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", "", fmt.Errorf("project dir must be absolute: %q", dir)
 	}
-	if !topicProjectSlugPattern.MatchString(slug) || len(slug) > maxTopicProjectSlugLength {
-		return "", "", fmt.Errorf("slug inválido: %q", slug)
+	if !topicProjectSlugPattern.MatchString(project) {
+		return "", "", fmt.Errorf("project inválido: %q", project)
 	}
 	if !memoryWorkspacePattern.MatchString(workspace) {
 		return "", "", fmt.Errorf("workspace inválido: %q", workspace)
 	}
-	project := topicProjectName(slug)
-	dir := filepath.Join(filepath.Clean(base), "topics", slug)
+	dir = filepath.Clean(dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", "", fmt.Errorf("criar diretório do tópico: %w", err)
+		return "", "", fmt.Errorf("criar diretório do projeto: %w", err)
 	}
 	marker := filepath.Join(dir, topicProjectMarkerName)
 	if _, err := os.Stat(marker); err == nil {
@@ -163,15 +287,15 @@ func provisionTopicProject(base, slug, workspace string) (string, string, error)
 			return "", "", err
 		}
 		if existingWorkspace != workspace || existingProject != project {
-			return "", "", fmt.Errorf("tópico já aponta para outro projeto (%s/%s)", existingWorkspace, existingProject)
+			return "", "", fmt.Errorf("diretório já aponta para outro projeto (%s/%s)", existingWorkspace, existingProject)
 		}
 		return dir, project, nil
 	} else if !os.IsNotExist(err) {
-		return "", "", fmt.Errorf("verificar marker do tópico: %w", err)
+		return "", "", fmt.Errorf("verificar marker do projeto: %w", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", "", fmt.Errorf("ler diretório do tópico: %w", err)
+		return "", "", fmt.Errorf("ler diretório do projeto: %w", err)
 	}
 	if len(entries) > 0 {
 		return "", "", fmt.Errorf("diretório já existe sem marker; escolha outro slug")
@@ -180,6 +304,30 @@ func provisionTopicProject(base, slug, workspace string) (string, string, error)
 		return "", "", err
 	}
 	return dir, project, nil
+}
+
+// provisionTopicProject creates topicRoot/<slug> and its ai-memory marker.
+func provisionTopicProject(topicRoot, slug, project, workspace string) (string, string, error) {
+	if !filepath.IsAbs(topicRoot) {
+		return "", "", fmt.Errorf("topic root must be absolute: %q", topicRoot)
+	}
+	if !topicProjectSlugPattern.MatchString(slug) || len(slug) > maxTopicProjectSlugLength {
+		return "", "", fmt.Errorf("slug inválido: %q", slug)
+	}
+	return provisionProjectDir(filepath.Join(filepath.Clean(topicRoot), slug), project, workspace)
+}
+
+// provisionGroupProject creates base/groups/<slug>/general and its marker.
+func provisionGroupProject(base, slug, workspace string) (string, string, error) {
+	if !filepath.IsAbs(base) {
+		return "", "", fmt.Errorf("workspace base must be absolute: %q", base)
+	}
+	if !topicProjectSlugPattern.MatchString(slug) || len(slug) > maxTopicProjectSlugLength {
+		return "", "", fmt.Errorf("slug inválido: %q", slug)
+	}
+	project := topicProjectNameFor(slug, generalDirName)
+	dir := filepath.Join(filepath.Clean(base), groupsDirName, slug, generalDirName)
+	return provisionProjectDir(dir, project, workspace)
 }
 
 func readProjectFromMarker(path string) (string, error) {
@@ -226,6 +374,28 @@ func (bc *BotController) topicWorkspace(chatID int64) (string, error) {
 	return "personal", nil
 }
 
+// existingTopicBinding returns the current topic binding when it already
+// points at the requested slug. This keeps /topic init idempotent across
+// layout changes: a legacy topics/<slug> binding is reused, not moved.
+func (bc *BotController) existingTopicBinding(chatID int64, threadID int, slug string) (*projectbinding.ProjectBinding, error) {
+	if bc.bindings == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	binding, err := bc.bindings.Get(ctx, projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID})
+	if err != nil || binding == nil {
+		return nil, err
+	}
+	if filepath.Base(filepath.Clean(binding.CWD)) != slug {
+		return nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(binding.CWD, topicProjectMarkerName)); err != nil {
+		return nil, nil
+	}
+	return binding, nil
+}
+
 func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 	defer bc.confirmMessage(c.Message())
 	chatID := c.Chat().ID
@@ -250,26 +420,25 @@ func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 	if userID == 0 {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ Não foi possível identificar o usuário.", threadID)
 	}
-	if bc.userStore == nil {
-		return SendTextWithThread(bc.bot, c.Chat(), "❌ Perfil de usuário indisponível.", threadID)
-	}
-	profile, err := bc.userStore.Get(userID)
+
+	existing, err := bc.existingTopicBinding(chatID, threadID, slug)
 	if err != nil {
-		log.Printf("topic init: load profile user=%d: %v", userID, err)
-		return SendErrorWithThread(bc.bot, c.Chat(), "Não foi possível carregar seu perfil.", threadID)
+		log.Printf("topic init: load binding chat=%d thread=%d: %v", chatID, threadID, err)
+		return SendErrorWithThread(bc.bot, c.Chat(), "Não foi possível consultar o binding deste tópico.", threadID)
 	}
-	if profile == nil || strings.TrimSpace(profile.DefaultCWD) == "" {
-		return SendTextWithThread(bc.bot, c.Chat(), "❌ Configure seu `default_cwd` antes de usar `/topic init`.", threadID)
+	if existing != nil {
+		workspace, _ := readWorkspaceFromMarker(filepath.Join(existing.CWD, topicProjectMarkerName))
+		project, _ := readProjectFromMarker(filepath.Join(existing.CWD, topicProjectMarkerName))
+		reply := fmt.Sprintf("✅ Tópico já configurado.\n\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nNada foi alterado.", workspace, workspace, project, existing.CWD)
+		return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
 	}
-	base, err := runtime.ResolveProjectCwd(profile.DefaultCWD)
+
+	layout, err := bc.resolveTopicLayout(chatID, userID)
 	if err != nil {
-		return SendTextWithThread(bc.bot, c.Chat(), "❌ default_cwd inválido: "+err.Error(), threadID)
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
 	}
-	workspace, err := bc.topicWorkspace(chatID)
-	if err != nil {
-		return SendTextWithThread(bc.bot, c.Chat(), "❌ Marker do grupo inválido: "+err.Error(), threadID)
-	}
-	cwd, project, err := provisionTopicProject(base, slug, workspace)
+	project := topicProjectNameFor(layout.GroupSlug, slug)
+	cwd, project, err := provisionTopicProject(layout.TopicRoot, slug, project, layout.Workspace)
 	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
 	}
@@ -278,6 +447,178 @@ func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ Diretório criado, mas o binding falhou: "+err.Error(), threadID)
 	}
 	bc.resetSessionOnProjectChange(chatID, threadID, userID, oldCwd, cwd)
-	reply := fmt.Sprintf("✅ Tópico isolado.\n\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nA memória deste tópico agora é separada do DM e dos outros tópicos.", workspace, workspace, project, cwd)
+	reply := fmt.Sprintf("✅ Tópico isolado.\n\nGrupo: `%s`\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nA memória deste tópico agora é separada do DM e dos outros tópicos.", layout.GroupSlug, layout.Workspace, layout.Workspace, project, cwd)
+	return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
+}
+
+// handleTopicCreated auto-provisions a project for a forum topic as soon as
+// Telegram announces it. It is a no-op when the topic already has a binding.
+func (bc *BotController) handleTopicCreated(c telebot.Context) error {
+	msg := c.Message()
+	if msg == nil || msg.TopicCreated == nil {
+		return nil
+	}
+	chat := c.Chat()
+	if chat == nil || (chat.Type != telebot.ChatGroup && chat.Type != telebot.ChatSuperGroup) {
+		return nil
+	}
+	threadID := msg.ThreadID
+	if threadID <= 0 {
+		threadID = msg.TopicCreated.ThreadID
+	}
+	if threadID <= 0 || bc.bindings == nil {
+		return nil
+	}
+	chatID := chat.ID
+	userID := safeSenderID(c.Sender())
+	if userID == 0 {
+		log.Printf("topic created: cannot resolve sender chat=%d thread=%d", chatID, threadID)
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	existing, err := bc.bindings.Get(ctx, projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID})
+	cancel()
+	if err != nil {
+		log.Printf("topic created: load binding chat=%d thread=%d: %v", chatID, threadID, err)
+		return nil
+	}
+	if existing != nil {
+		return nil
+	}
+
+	layout, err := bc.resolveTopicLayout(chatID, userID)
+	if err != nil {
+		log.Printf("topic created: resolve layout chat=%d thread=%d: %v", chatID, threadID, err)
+		return nil
+	}
+
+	slug, err := normalizeTopicSlug(msg.TopicCreated.Name)
+	if err != nil {
+		slug = "topico-" + strconv.Itoa(threadID)
+	}
+	cwd, project, err := provisionTopicProject(layout.TopicRoot, slug, topicProjectNameFor(layout.GroupSlug, slug), layout.Workspace)
+	if err != nil {
+		retrySlug := topicSlugWithSuffix(slug, threadID)
+		retryCwd, retryProject, retryErr := provisionTopicProject(layout.TopicRoot, retrySlug, topicProjectNameFor(layout.GroupSlug, retrySlug), layout.Workspace)
+		if retryErr != nil {
+			log.Printf("topic created: provision failed chat=%d thread=%d slug=%q: %v (retry: %v)", chatID, threadID, slug, err, retryErr)
+			bc.notifyTopicCreated(chatID, threadID, "⚠️ Não consegui criar o projeto deste tópico automaticamente. Use `/topic init <slug>` para configurar.")
+			return nil
+		}
+		cwd, project = retryCwd, retryProject
+	}
+
+	if _, err := bc.setCurrentCwd(chatID, threadID, userID, cwd); err != nil {
+		log.Printf("topic created: bind cwd chat=%d thread=%d: %v", chatID, threadID, err)
+		bc.notifyTopicCreated(chatID, threadID, "⚠️ Projeto criado em `"+cwd+"`, mas o binding falhou. Use `/cwd` para ajustar.")
+		return nil
+	}
+	bc.resetSessionOnProjectChange(chatID, threadID, userID, "", cwd)
+	bc.notifyTopicCreated(chatID, threadID, fmt.Sprintf(
+		"✅ Projeto do tópico criado automaticamente.\n\nGrupo: `%s`\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nUse `/cwd` para apontar para outro projeto.",
+		layout.GroupSlug, layout.Workspace, layout.Workspace, project, cwd))
+	return nil
+}
+
+func topicSlugWithSuffix(slug string, threadID int) string {
+	suffix := "-" + strconv.Itoa(threadID)
+	max := maxTopicProjectSlugLength - len(suffix)
+	if max < 1 {
+		return "topico" + suffix
+	}
+	if len(slug) > max {
+		slug = strings.TrimRight(slug[:max], "-")
+	}
+	if slug == "" {
+		slug = "topico"
+	}
+	return slug + suffix
+}
+
+func (bc *BotController) notifyTopicCreated(chatID int64, threadID int, text string) {
+	if bc == nil || bc.offline {
+		return
+	}
+	if err := bc.ChatSender().SendWithThread(chatID, threadID, text); err != nil {
+		log.Printf("topic created: notify chat=%d thread=%d: %v", chatID, threadID, err)
+	}
+}
+
+func (bc *BotController) handleGroupCommand(c telebot.Context) error {
+	defer bc.confirmMessage(c.Message())
+	chatID := c.Chat().ID
+	threadID := c.Message().ThreadID
+	userID := safeSenderID(c.Sender())
+
+	if c.Chat().Type == telebot.ChatPrivate {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Use `/group init <slug>` dentro do grupo.", threadID)
+	}
+	if threadID != 0 {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Use `/group init <slug>` no tópico General do grupo.", threadID)
+	}
+	fields := strings.Fields(strings.TrimSpace(c.Message().Payload))
+	if len(fields) != 2 || strings.ToLower(fields[0]) != "init" {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Uso: `/group init <slug>` (ex: `/group init igoreaurelia`).", threadID)
+	}
+	slug, err := normalizeTopicSlug(fields[1])
+	if err != nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
+	}
+	if userID == 0 {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Não foi possível identificar o usuário.", threadID)
+	}
+	if bc.userStore == nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Perfil de usuário indisponível.", threadID)
+	}
+	profile, err := bc.userStore.Get(userID)
+	if err != nil {
+		log.Printf("group init: load profile user=%d: %v", userID, err)
+		return SendErrorWithThread(bc.bot, c.Chat(), "Não foi possível carregar seu perfil.", threadID)
+	}
+	if profile == nil || strings.TrimSpace(profile.DefaultCWD) == "" {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Configure seu `default_cwd` antes de usar `/group init`.", threadID)
+	}
+	base, err := runtime.ResolveProjectCwd(profile.DefaultCWD)
+	if err != nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ default_cwd inválido: "+err.Error(), threadID)
+	}
+
+	if bc.bindings != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		existing, err := bc.bindings.Get(ctx, projectbinding.ConversationKey{ChatID: chatID, ThreadID: 0})
+		cancel()
+		if err != nil {
+			log.Printf("group init: load binding chat=%d: %v", chatID, err)
+			return SendErrorWithThread(bc.bot, c.Chat(), "Não foi possível consultar o binding do grupo.", threadID)
+		}
+		if existing != nil {
+			existingSlug, _, ok := groupSlugFromCWD(existing.CWD)
+			if ok && existingSlug == slug {
+				if _, err := os.Stat(filepath.Join(existing.CWD, topicProjectMarkerName)); err == nil {
+					return SendTextWithThread(bc.bot, c.Chat(), fmt.Sprintf("✅ Grupo já configurado em `%s`.", existing.CWD), threadID)
+				}
+			}
+			if ok {
+				return SendTextWithThread(bc.bot, c.Chat(), fmt.Sprintf("❌ Grupo já configurado com o slug `%s` (`%s`). Use `/cwd --group <path>` para trocar.", existingSlug, existing.CWD), threadID)
+			}
+			return SendTextWithThread(bc.bot, c.Chat(), fmt.Sprintf("❌ Grupo já tem um binding (`%s`). Remova com `/cwd clear --group` antes de rodar `/group init`.", existing.CWD), threadID)
+		}
+	}
+
+	workspace, err := bc.topicWorkspace(chatID)
+	if err != nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Marker do grupo inválido: "+err.Error(), threadID)
+	}
+	cwd, project, err := provisionGroupProject(base, slug, workspace)
+	if err != nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
+	}
+	oldCwd := bc.currentCwdForContext(chatID, 0, userID, false)
+	if _, err := bc.setCurrentCwd(chatID, 0, userID, cwd); err != nil {
+		return SendTextWithThread(bc.bot, c.Chat(), "❌ Diretório criado, mas o binding falhou: "+err.Error(), threadID)
+	}
+	bc.resetSessionOnProjectChange(chatID, 0, userID, oldCwd, cwd)
+	reply := fmt.Sprintf("✅ Grupo inicializado.\n\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nNovos tópicos serão criados em `%s`.", workspace, workspace, project, cwd, filepath.Join(base, groupsDirName, slug, topicsDirName))
 	return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
 }
