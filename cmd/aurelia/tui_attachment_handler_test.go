@@ -35,7 +35,7 @@ func TestCopyAttachmentsToCWD_Success(t *testing.T) {
 		{Path: src2, Name: "diagram.pdf"},
 	}
 
-	copied, err := copyAttachmentsToCWD(ctx, cwd, attachments)
+	copied, err := copyAttachmentsToCWD(ctx, cwd, attachments, nil)
 	if err != nil {
 		t.Fatalf("copyAttachmentsToCWD: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestCopyAttachmentsToCWD_CreatesUploadsDir(t *testing.T) {
 
 	_, err := copyAttachmentsToCWD(ctx, cwd, []ipc.IPCAttachment{
 		{Path: src, Name: "doc.txt"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("copyAttachmentsToCWD: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestCopyAttachmentsToCWD_SymlinkRejected(t *testing.T) {
 
 	_, err := copyAttachmentsToCWD(ctx, cwd, []ipc.IPCAttachment{
 		{Path: linkPath, Name: "link.txt"},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error for symlink source, got nil")
 	}
@@ -127,7 +127,7 @@ func TestCopyAttachmentsToCWD_FileSizeLimit(t *testing.T) {
 
 	_, err := copyAttachmentsToCWD(ctx, cwd, []ipc.IPCAttachment{
 		{Path: src, Name: "big.bin"},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error for oversized file, got nil")
 	}
@@ -166,7 +166,7 @@ func TestCopyAttachmentsToCWD_NameConflict(t *testing.T) {
 		{Path: src2, Name: "doc.md"}, // same name — should become doc_1.md
 	}
 
-	copied, err := copyAttachmentsToCWD(ctx, cwd, attachments)
+	copied, err := copyAttachmentsToCWD(ctx, cwd, attachments, nil)
 	if err != nil {
 		t.Fatalf("copyAttachmentsToCWD: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestCopyAttachmentsToCWD_PathTraversalName(t *testing.T) {
 	// Attempt to set Name to ".." — must be rejected before any file operation.
 	_, err := copyAttachmentsToCWD(ctx, cwd, []ipc.IPCAttachment{
 		{Path: src, Name: ".."},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error for path traversal name '..', got nil")
 	}
@@ -222,7 +222,7 @@ func TestCopyAttachmentsToCWD_FileMissingAfterAttach(t *testing.T) {
 
 	_, err := copyAttachmentsToCWD(ctx, cwd, []ipc.IPCAttachment{
 		{Path: src, Name: "missing.pdf"},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error for missing source file, got nil")
 	}
@@ -268,7 +268,7 @@ func TestCopyAttachmentsToCWD_TotalSizeExceedsCap(t *testing.T) {
 		atts[i] = ipc.IPCAttachment{Path: filepath.Join(srcDir, name), Name: name}
 	}
 
-	_, err := copyAttachmentsToCWD(ctx, cwd, atts)
+	_, err := copyAttachmentsToCWD(ctx, cwd, atts, nil)
 	if err == nil {
 		t.Fatal("expected error for total size exceeding MaxTotalAttachmentBytes, got nil")
 	}
@@ -801,3 +801,104 @@ func TestBuildAttachmentNote_Format(t *testing.T) {
 // All error messages in this file use filepath.Base for attachment paths.
 // This is verified by code review; no automated capture of log output
 // is performed.
+
+func TestAttachmentFromUpload(t *testing.T) {
+	manager, err := ipc.NewUploadManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewUploadManager: %v", err)
+	}
+	defer manager.Close()
+
+	id, err := manager.Begin("doc.txt", "document", "text/plain", 5)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := manager.WriteChunk(id, 1, []byte("hello")); err != nil {
+		t.Fatalf("WriteChunk: %v", err)
+	}
+	if _, err := manager.Finish(id); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	cwd := t.TempDir()
+	copied, err := copyAttachmentsToCWD(context.Background(), cwd, []ipc.IPCAttachment{
+		{UploadID: id, Name: "doc.txt"},
+	}, manager)
+	if err != nil {
+		t.Fatalf("copyAttachmentsToCWD: %v", err)
+	}
+	if len(copied) != 1 {
+		t.Fatalf("copied = %d, want 1", len(copied))
+	}
+	data, err := os.ReadFile(filepath.Join(cwd, "uploads", "doc.txt"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(data) != "hello" {
+		t.Fatalf("copied content = %q, want hello", data)
+	}
+	if _, err := manager.Take(id); err == nil {
+		t.Fatal("upload temp was not consumed")
+	}
+}
+
+func TestAttachmentNameTraversal(t *testing.T) {
+	manager, err := ipc.NewUploadManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewUploadManager: %v", err)
+	}
+	defer manager.Close()
+
+	id, err := manager.Begin("../escape.txt", "document", "text/plain", 5)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := manager.WriteChunk(id, 1, []byte("hello")); err != nil {
+		t.Fatalf("WriteChunk: %v", err)
+	}
+	if _, err := manager.Finish(id); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	cwd := t.TempDir()
+	if _, err := copyAttachmentsToCWD(context.Background(), cwd, []ipc.IPCAttachment{
+		{UploadID: id},
+	}, manager); err != nil {
+		t.Fatalf("copyAttachmentsToCWD: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "uploads", "escape.txt")); err != nil {
+		t.Fatalf("sanitized attachment missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "escape.txt")); !os.IsNotExist(err) {
+		t.Fatalf("attachment escaped uploads dir: %v", err)
+	}
+}
+
+func TestAttachmentCleanup(t *testing.T) {
+	manager, err := ipc.NewUploadManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewUploadManager: %v", err)
+	}
+	defer manager.Close()
+
+	id, err := manager.Begin("doc.txt", "document", "text/plain", 5)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := manager.WriteChunk(id, 1, []byte("hello")); err != nil {
+		t.Fatalf("WriteChunk: %v", err)
+	}
+	if _, err := manager.Finish(id); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	upload, err := manager.Take(id)
+	if err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+	if err := os.Remove(upload.Path); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Stat(upload.Path); !os.IsNotExist(err) {
+		t.Fatalf("temp file still exists: %v", err)
+	}
+}

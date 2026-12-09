@@ -28,6 +28,19 @@ const MaxCapabilityLength = 32
 // MaxRunIDLength bounds a local-run identifier.
 const MaxRunIDLength = 64
 
+// MaxUploadChunkBytes is the maximum raw chunk size for a chunked upload.
+// Base64 encoding keeps the JSON line below the 64 KiB server scanner limit.
+const MaxUploadChunkBytes = 32 * 1024
+
+// MaxUploadChunkEncodedBytes bounds the base64 chunk field.
+const MaxUploadChunkEncodedBytes = 48 * 1024
+
+// MaxUploadIDLength bounds a chunked upload identifier.
+const MaxUploadIDLength = 64
+
+// MaxUploadNameLength bounds the original attachment name metadata.
+const MaxUploadNameLength = 255
+
 // ReservedTUIChatID is the reserved chat ID for the default TUI local DM
 // conversation. This negative ID is in a namespace separate from Telegram's
 // positive chat IDs.
@@ -93,6 +106,14 @@ const (
 	MsgTypeRunAttach = "run_attach"
 	// MsgTypeRunCancel cancels the active run of a local session.
 	MsgTypeRunCancel = "run_cancel"
+	// MsgTypeUploadBegin starts a chunked attachment upload.
+	MsgTypeUploadBegin = "upload_begin"
+	// MsgTypeUploadChunk writes one base64 chunk.
+	MsgTypeUploadChunk = "upload_chunk"
+	// MsgTypeUploadEnd finalizes a chunked upload.
+	MsgTypeUploadEnd = "upload_end"
+	// MsgTypeUploadAbort discards a chunked upload.
+	MsgTypeUploadAbort = "upload_abort"
 )
 
 // IPC event types sent from server to client.
@@ -135,6 +156,14 @@ const (
 	EventTypeRunGap = "run_gap"
 	// EventTypeCommandResult returns a structured command payload in Body.
 	EventTypeCommandResult = "command_result"
+	// EventTypeUploadStarted confirms an upload and returns its id.
+	EventTypeUploadStarted = "upload_started"
+	// EventTypeUploadAck confirms one uploaded chunk.
+	EventTypeUploadAck = "upload_ack"
+	// EventTypeUploadCompleted confirms a finalized upload.
+	EventTypeUploadCompleted = "upload_completed"
+	// EventTypeUploadAborted confirms an aborted upload.
+	EventTypeUploadAborted = "upload_aborted"
 )
 
 // TUIModelEntry is a provider/model pair for the TUI model wizard catalog.
@@ -162,6 +191,8 @@ const MaxTotalAttachmentBytes = 100 * 1024 * 1024
 // The TUI sends file paths (not base64) because the daemon reads files
 // from the local filesystem and base64-encodes them for the bridge.
 type IPCImage struct {
+	// UploadID references a finalized chunked upload.
+	UploadID string `json:"upload_id,omitempty"`
 	// Path is the filesystem path to the image file (preferred for local IPC).
 	Path string `json:"path,omitempty"`
 	// Data is base64-encoded image data (fallback; not used in MVP).
@@ -174,8 +205,10 @@ type IPCImage struct {
 // The TUI sends a filesystem path; the daemon copies the file into
 // <cwd>/uploads/ before forwarding the message to the pipeline.
 type IPCAttachment struct {
+	// UploadID references a finalized chunked upload.
+	UploadID string `json:"upload_id,omitempty"`
 	// Path is the absolute filesystem path to the document file.
-	Path string `json:"path"`
+	Path string `json:"path,omitempty"`
 	// Name is an optional display name (defaults to basename of Path).
 	Name string `json:"name,omitempty"`
 }
@@ -195,6 +228,17 @@ type IPCMessage struct {
 	RunID string `json:"run_id,omitempty"`
 	// AfterSeq asks run_attach to start after the given event sequence.
 	AfterSeq uint64 `json:"after_seq,omitempty"`
+	// UploadID identifies an upload for upload_chunk/upload_end/upload_abort.
+	UploadID string `json:"upload_id,omitempty"`
+	// Seq is the 1-based chunk sequence for upload_chunk.
+	Seq uint32 `json:"seq,omitempty"`
+	// Name, MediaType, Kind and Size describe an upload_begin request.
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	// Data carries one base64 chunk for upload_chunk.
+	Data string `json:"data,omitempty"`
 	// Images are optional image attachments for the message.
 	Images []IPCImage `json:"images,omitempty"`
 	// Attachments are optional document attachments for the message.
@@ -283,6 +327,24 @@ type RunStatePayload struct {
 // RunGapPayload is the JSON payload for EventTypeRunGap.
 type RunGapPayload struct {
 	Dropped uint64 `json:"dropped"`
+}
+
+// UploadStartedPayload is the JSON payload for EventTypeUploadStarted.
+type UploadStartedPayload struct {
+	UploadID  string `json:"upload_id"`
+	ChunkSize int    `json:"chunk_size"`
+}
+
+// UploadAckPayload is the JSON payload for EventTypeUploadAck.
+type UploadAckPayload struct {
+	UploadID string `json:"upload_id"`
+	Seq      uint32 `json:"seq"`
+}
+
+// UploadCompletedPayload is the JSON payload for EventTypeUploadCompleted.
+type UploadCompletedPayload struct {
+	UploadID string `json:"upload_id"`
+	Size     int64  `json:"size"`
 }
 
 // ProgressPayload is the JSON payload for EventTypeProgress.

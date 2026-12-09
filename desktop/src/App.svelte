@@ -492,11 +492,11 @@
       { id: newId(), role: "assistant", text: "", streaming: true },
     ]);
     setSessionRunning(session.chat_id, true);
-    runStatus.set("Pensando…");
-    clearPending();
+    runStatus.set(pending.length > 0 ? "A enviar anexos…" : "Pensando…");
 
     try {
       await api.sendMessage(session.chat_id, text, images, attachments);
+      clearPending();
       return true;
     } catch (error) {
       setSessionRunning(session.chat_id, false);

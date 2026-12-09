@@ -46,14 +46,26 @@ pub const EVENT_RUN_STATE: &str = "run_state";
 pub const EVENT_RUN_LIST: &str = "run_list";
 pub const EVENT_RUN_GAP: &str = "run_gap";
 pub const EVENT_COMMAND_RESULT: &str = "command_result";
+pub const EVENT_UPLOAD_STARTED: &str = "upload_started";
+pub const EVENT_UPLOAD_ACK: &str = "upload_ack";
+pub const EVENT_UPLOAD_COMPLETED: &str = "upload_completed";
+pub const EVENT_UPLOAD_ABORTED: &str = "upload_aborted";
+
+/// Maximum document attachment size accepted by the daemon (25 MB).
+pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+
+/// Raw chunk size used by the chunked upload client (32 KiB).
+pub const UPLOAD_CHUNK_BYTES: usize = 32 * 1024;
 
 /// Optional protocol features declared by the desktop client.
-pub const CLIENT_CAPABILITIES: &[&str] = &["background_runs", "run_reattach"];
+pub const CLIENT_CAPABILITIES: &[&str] = &["background_runs", "run_reattach", "chunked_uploads"];
 
 /// Image attachment sent to the daemon. Local IPC uses `path`; `data` is the
 /// base64 fallback accepted by the daemon but not used by this client.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IpcImage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,6 +77,9 @@ pub struct IpcImage {
 /// active project's `uploads/` directory, so `path` must be absolute.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IpcAttachment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -95,6 +110,20 @@ pub struct IpcMessage {
     pub run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
 }
 
 impl IpcMessage {
@@ -237,6 +266,51 @@ impl IpcMessage {
             ..Self::new(MSG_RUN_CANCEL, request_id.into())
         }
     }
+
+    pub fn upload_begin(
+        name: impl Into<String>,
+        kind: impl Into<String>,
+        media_type: impl Into<String>,
+        size: i64,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: Some(name.into()),
+            kind: Some(kind.into()),
+            media_type: Some(media_type.into()),
+            size: Some(size),
+            capabilities: CLIENT_CAPABILITIES.iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Self::new("upload_begin", request_id.into())
+        }
+    }
+
+    pub fn upload_chunk(
+        upload_id: impl Into<String>,
+        seq: u32,
+        data: impl Into<String>,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            upload_id: Some(upload_id.into()),
+            seq: Some(seq),
+            data: Some(data.into()),
+            ..Self::new("upload_chunk", request_id.into())
+        }
+    }
+
+    pub fn upload_end(upload_id: impl Into<String>, request_id: impl Into<String>) -> Self {
+        Self {
+            upload_id: Some(upload_id.into()),
+            ..Self::new("upload_end", request_id.into())
+        }
+    }
+
+    pub fn upload_abort(upload_id: impl Into<String>, request_id: impl Into<String>) -> Self {
+        Self {
+            upload_id: Some(upload_id.into()),
+            ..Self::new("upload_abort", request_id.into())
+        }
+    }
 }
 
 /// Event sent from the daemon to the desktop client.
@@ -288,6 +362,14 @@ pub struct RunStatePayload {
 #[serde(default)]
 pub struct RunGapPayload {
     pub dropped: u64,
+}
+
+/// JSON payload of an `upload_started` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct UploadStartedPayload {
+    pub upload_id: String,
+    pub chunk_size: i64,
 }
 
 /// JSON payload of a `project_state` event.
@@ -377,6 +459,7 @@ mod tests {
             501,
             "olá",
             vec![IpcImage {
+                upload_id: None,
                 path: Some("/tmp/a.png".into()),
                 data: None,
                 media_type: "image/png".into(),

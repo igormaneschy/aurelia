@@ -1,12 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
 use crate::error::IpcError;
-use crate::types::{IpcEvent, IpcMessage, EVENT_ERROR, EVENT_STREAM_END};
+use crate::types::{
+    IpcEvent, IpcMessage, UploadStartedPayload, EVENT_ERROR, EVENT_STREAM_END, EVENT_UPLOAD_ACK,
+    EVENT_UPLOAD_COMPLETED, EVENT_UPLOAD_STARTED, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES,
+};
 
 /// Maximum size accepted for a single daemon event line.
 ///
@@ -129,6 +134,109 @@ impl IpcClient {
 
         Ok(events)
     }
+
+    /// Returns true when the client is connected through the NAS tunnel.
+    pub fn uses_nas_socket(&self) -> bool {
+        self.socket_path
+            .file_name()
+            .is_some_and(|name| name == "nas.sock")
+    }
+
+    /// Uploads a file in chunks and returns the daemon upload id.
+    pub async fn upload_file(
+        &self,
+        name: &str,
+        kind: &str,
+        media_type: &str,
+        path: &Path,
+    ) -> Result<String, IpcError> {
+        let data = tokio::fs::read(path).await?;
+        if data.is_empty() {
+            return Err(IpcError::Server("o anexo está vazio".to_owned()));
+        }
+        if data.len() > MAX_ATTACHMENT_BYTES {
+            return Err(IpcError::Server(format!(
+                "o anexo excede {} bytes",
+                MAX_ATTACHMENT_BYTES
+            )));
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let request_base = format!("upload-{}-{nonce}", std::process::id());
+        let stream = self.connect().await?;
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        let begin = IpcMessage::upload_begin(
+            name,
+            kind,
+            media_type,
+            data.len() as i64,
+            format!("{request_base}-begin"),
+        );
+        write_message(&mut write_half, &begin).await?;
+        let started = read_until(&mut reader, EVENT_UPLOAD_STARTED).await?;
+        let started: UploadStartedPayload = serde_json::from_str(&started.body)?;
+
+        for (index, chunk) in data.chunks(UPLOAD_CHUNK_BYTES).enumerate() {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
+            let message = IpcMessage::upload_chunk(
+                &started.upload_id,
+                (index + 1) as u32,
+                encoded,
+                format!("{request_base}-chunk-{index}"),
+            );
+            write_message(&mut write_half, &message).await?;
+            read_until(&mut reader, EVENT_UPLOAD_ACK).await?;
+        }
+
+        let end = IpcMessage::upload_end(&started.upload_id, format!("{request_base}-end"));
+        write_message(&mut write_half, &end).await?;
+        read_until(&mut reader, EVENT_UPLOAD_COMPLETED).await?;
+        Ok(started.upload_id)
+    }
+}
+
+async fn write_message(
+    writer: &mut OwnedWriteHalf,
+    message: &IpcMessage,
+) -> Result<(), IpcError> {
+    let mut data = serde_json::to_vec(message)?;
+    data.push(b'\n');
+    writer.write_all(&data).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn read_until(
+    reader: &mut BufReader<OwnedReadHalf>,
+    wanted: &str,
+) -> Result<IpcEvent, IpcError> {
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).await?;
+        if read == 0 {
+            return Err(IpcError::Server(
+                "a conexão com o daemon foi encerrada".to_owned(),
+            ));
+        }
+        if line.len() > MAX_EVENT_LINE_BYTES {
+            return Err(IpcError::LineTooLarge {
+                limit: MAX_EVENT_LINE_BYTES,
+                actual: line.len(),
+            });
+        }
+        let event: IpcEvent = serde_json::from_str(line.trim_end())?;
+        if event.msg_type == EVENT_ERROR {
+            return Err(IpcError::Server(event.error));
+        }
+        if event.msg_type == wanted {
+            return Ok(event);
+        }
+    }
 }
 
 /// Event reader for a single request/response connection.
@@ -184,6 +292,75 @@ mod tests {
 
         fs::write(root.join("nas-tunnel.enabled"), b"").unwrap();
         assert_eq!(default_path_in(dir.path()), root.join("nas.sock"));
+    }
+
+
+    #[tokio::test]
+    async fn upload_file_chunks_and_references_upload_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("aurelia.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (connection, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = connection.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut chunks = 0u32;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                match request["type"].as_str().unwrap() {
+                    "upload_begin" => {
+                        let event = serde_json::json!({
+                            "type": "upload_started",
+                            "body": "{\"upload_id\":\"u1\",\"chunk_size\":32768}"
+                        });
+                        write_half
+                            .write_all(format!("{event}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                    "upload_chunk" => {
+                        chunks += 1;
+                        let seq = request["seq"].as_u64().unwrap();
+                        let event = serde_json::json!({
+                            "type": "upload_ack",
+                            "body": format!("{{\"upload_id\":\"u1\",\"seq\":{seq}}}")
+                        });
+                        write_half
+                            .write_all(format!("{event}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                    "upload_end" => {
+                        assert_eq!(chunks, 2);
+                        let event = serde_json::json!({
+                            "type": "upload_completed",
+                            "body": "{\"upload_id\":\"u1\",\"size\":40000}"
+                        });
+                        write_half
+                            .write_all(format!("{event}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected message {other}"),
+                }
+            }
+        });
+
+        let payload = dir.path().join("payload.txt");
+        fs::write(&payload, vec![7u8; 40_000]).unwrap();
+        let client = IpcClient::new(&socket_path);
+        let upload_id = client
+            .upload_file("payload.txt", "document", "text/plain", &payload)
+            .await
+            .unwrap();
+        assert_eq!(upload_id, "u1");
+        server.await.unwrap();
     }
 
     #[tokio::test]

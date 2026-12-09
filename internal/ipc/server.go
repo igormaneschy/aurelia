@@ -3,6 +3,7 @@ package ipc
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +62,9 @@ type Server struct {
 	// stream is complete. If set, StreamHandler takes precedence over Handler.
 	StreamHandler func(ctx context.Context, msg IPCMessage, emit func(IPCEvent) error) error
 
+	// Uploads owns chunked attachment uploads for this server.
+	Uploads *UploadManager
+
 	wg     sync.WaitGroup
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -97,10 +101,16 @@ func NewServer(socketPath string) (*Server, error) {
 		return nil, fmt.Errorf("listen on %s: %w", socketPath, err)
 	}
 
+	uploads, err := NewUploadManager(UploadTempDir(socketPath))
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
 		listener: listener,
 		ownerUID: os.Getuid(),
+		Uploads:  uploads,
 		ctx:      ctx,
 		cancel:   cancel,
 		conns:    make(map[net.Conn]struct{}),
@@ -349,15 +359,25 @@ func (s *Server) handleConnection(conn net.Conn) {
 	// Each message is dispatched to StreamHandler (preferred) or Handler.
 	// The loop exits when msgCh is closed (reader goroutine exited).
 	for cm := range msgCh {
+		emit := func(event IPCEvent) error {
+			if event.RequestID == "" && cm.msg.RequestID != "" {
+				event.RequestID = cm.msg.RequestID
+			}
+			return writeLocked(event)
+		}
+
+		if isUploadMessage(cm.msg.Type) {
+			if err := s.handleUpload(cm.msg, emit); err != nil {
+				slog.Warn("ipc: upload handler error", "error", err, "request_id", cm.msg.RequestID)
+				if e := emit(IPCEvent{Type: EventTypeError, Error: err.Error(), RequestID: cm.msg.RequestID}); e != nil {
+					slog.Warn("ipc: write error", "error", e)
+				}
+			}
+			continue
+		}
+
 		if s.StreamHandler != nil {
 			handlerCtx, handlerCancel := context.WithCancel(connCtx)
-
-			emit := func(event IPCEvent) error {
-				if event.RequestID == "" && cm.msg.RequestID != "" {
-					event.RequestID = cm.msg.RequestID
-				}
-				return writeLocked(event)
-			}
 			if err := s.StreamHandler(handlerCtx, cm.msg, emit); err != nil {
 				slog.Warn("ipc: stream handler error", "error", err, "request_id", cm.msg.RequestID)
 				if e := writeLocked(IPCEvent{
@@ -395,12 +415,75 @@ func (s *Server) handleConnection(conn net.Conn) {
 	}
 }
 
+// isUploadMessage reports whether a message belongs to the chunked upload flow.
+func isUploadMessage(msgType string) bool {
+	switch msgType {
+	case MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort:
+		return true
+	default:
+		return false
+	}
+}
+
+// handleUpload processes one chunked-upload message and emits its response.
+func (s *Server) handleUpload(msg IPCMessage, emit func(IPCEvent) error) error {
+	if s.Uploads == nil {
+		return errors.New("chunked uploads unavailable")
+	}
+	switch msg.Type {
+	case MsgTypeUploadBegin:
+		id, err := s.Uploads.Begin(msg.Name, msg.Kind, msg.MediaType, msg.Size)
+		if err != nil {
+			return err
+		}
+		body, err := json.Marshal(UploadStartedPayload{UploadID: id, ChunkSize: MaxUploadChunkBytes})
+		if err != nil {
+			return err
+		}
+		return emit(IPCEvent{Type: EventTypeUploadStarted, Body: string(body)})
+	case MsgTypeUploadChunk:
+		data, err := base64.StdEncoding.DecodeString(msg.Data)
+		if err != nil {
+			return fmt.Errorf("decode chunk: %w", err)
+		}
+		if err := s.Uploads.WriteChunk(msg.UploadID, msg.Seq, data); err != nil {
+			return err
+		}
+		body, err := json.Marshal(UploadAckPayload{UploadID: msg.UploadID, Seq: msg.Seq})
+		if err != nil {
+			return err
+		}
+		return emit(IPCEvent{Type: EventTypeUploadAck, Body: string(body)})
+	case MsgTypeUploadEnd:
+		upload, err := s.Uploads.Finish(msg.UploadID)
+		if err != nil {
+			return err
+		}
+		body, err := json.Marshal(UploadCompletedPayload{UploadID: upload.ID, Size: upload.Size})
+		if err != nil {
+			return err
+		}
+		return emit(IPCEvent{Type: EventTypeUploadCompleted, Body: string(body)})
+	case MsgTypeUploadAbort:
+		if err := s.Uploads.Abort(msg.UploadID); err != nil {
+			return err
+		}
+		body, err := json.Marshal(map[string]string{"upload_id": msg.UploadID})
+		if err != nil {
+			return err
+		}
+		return emit(IPCEvent{Type: EventTypeUploadAborted, Body: string(body)})
+	}
+	return nil
+}
+
 // validateMessage checks that an IPCMessage has valid fields before dispatch.
 func validateMessage(msg IPCMessage) error {
 	switch msg.Type {
 	case MsgTypeSend, MsgTypeSubscribe, MsgTypeCommand, MsgTypeHistory,
 		MsgTypeSessions, MsgTypeSessionCreate, MsgTypeSessionOpen, MsgTypeSessionDelete, MsgTypeSessionRename,
-		MsgTypeProjectState, MsgTypeModels, MsgTypeRunList, MsgTypeRunAttach, MsgTypeRunCancel:
+		MsgTypeProjectState, MsgTypeModels, MsgTypeRunList, MsgTypeRunAttach, MsgTypeRunCancel,
+		MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort:
 		// valid
 	default:
 		return fmt.Errorf("unknown message type %q", msg.Type)
@@ -431,14 +514,20 @@ func validateMessage(msg IPCMessage) error {
 			return fmt.Errorf("capability[%d] length %d outside 1..%d", i, len(capability), MaxCapabilityLength)
 		}
 	}
+	if err := validateUploadMessage(msg); err != nil {
+		return err
+	}
 	// Validate images if present.
 	if len(msg.Images) > MaxImageCount {
 		return fmt.Errorf("too many images (%d, max %d)", len(msg.Images), MaxImageCount)
 	}
 	var totalImageBytes int
 	for i, img := range msg.Images {
-		if img.Path == "" && img.Data == "" {
-			return fmt.Errorf("image[%d]: path or data required", i)
+		if img.Path == "" && img.Data == "" && img.UploadID == "" {
+			return fmt.Errorf("image[%d]: path, data or upload_id required", i)
+		}
+		if len(img.UploadID) > MaxUploadIDLength {
+			return fmt.Errorf("image[%d]: upload_id too long (%d, max %d)", i, len(img.UploadID), MaxUploadIDLength)
 		}
 		if img.MediaType == "" {
 			return fmt.Errorf("image[%d]: media_type required", i)
@@ -459,8 +548,14 @@ func validateMessage(msg IPCMessage) error {
 	atts := make([]IPCAttachment, len(msg.Attachments))
 	copy(atts, msg.Attachments)
 	for i := range atts {
+		if len(atts[i].UploadID) > MaxUploadIDLength {
+			return fmt.Errorf("attachment[%d]: upload_id too long (%d, max %d)", i, len(atts[i].UploadID), MaxUploadIDLength)
+		}
 		if atts[i].Path == "" {
-			return fmt.Errorf("attachment[%d]: path required", i)
+			if atts[i].UploadID == "" {
+				return fmt.Errorf("attachment[%d]: path or upload_id required", i)
+			}
+			continue
 		}
 		cleaned := filepath.Clean(atts[i].Path)
 		if len(cleaned) > 4096 {
@@ -472,6 +567,40 @@ func validateMessage(msg IPCMessage) error {
 		atts[i].Path = cleaned
 	}
 	msg.Attachments = atts
+	return nil
+}
+
+// validateUploadMessage validates the chunked attachment upload messages.
+func validateUploadMessage(msg IPCMessage) error {
+	switch msg.Type {
+	case MsgTypeUploadBegin:
+		if msg.Name == "" || len(msg.Name) > MaxUploadNameLength {
+			return fmt.Errorf("upload_begin: name length %d outside 1..%d", len(msg.Name), MaxUploadNameLength)
+		}
+		if msg.Kind != "image" && msg.Kind != "document" {
+			return fmt.Errorf("upload_begin: kind must be image or document (got %q)", msg.Kind)
+		}
+		if msg.Size <= 0 || msg.Size > MaxAttachmentBytes {
+			return fmt.Errorf("upload_begin: size %d outside 1..%d", msg.Size, MaxAttachmentBytes)
+		}
+		if msg.Kind == "image" && !isSupportedImageMIME(msg.MediaType) {
+			return fmt.Errorf("upload_begin: unsupported image media_type %q", msg.MediaType)
+		}
+	case MsgTypeUploadChunk:
+		if msg.UploadID == "" || len(msg.UploadID) > MaxUploadIDLength {
+			return fmt.Errorf("upload_chunk: invalid upload_id length %d", len(msg.UploadID))
+		}
+		if msg.Seq == 0 {
+			return fmt.Errorf("upload_chunk: seq must be >= 1")
+		}
+		if msg.Data == "" || len(msg.Data) > MaxUploadChunkEncodedBytes {
+			return fmt.Errorf("upload_chunk: data length %d outside 1..%d", len(msg.Data), MaxUploadChunkEncodedBytes)
+		}
+	case MsgTypeUploadEnd, MsgTypeUploadAbort:
+		if msg.UploadID == "" || len(msg.UploadID) > MaxUploadIDLength {
+			return fmt.Errorf("%s: invalid upload_id length %d", msg.Type, len(msg.UploadID))
+		}
+	}
 	return nil
 }
 
@@ -551,6 +680,9 @@ func (s *Server) Close() error {
 
 	// Wait for active connections to finish.
 	s.wg.Wait()
+	if s.Uploads != nil {
+		s.Uploads.Close()
+	}
 
 	// Remove the socket file.
 	socketPath := ""

@@ -52,6 +52,7 @@ type app struct {
 	cronCtx          context.Context
 	cronCancel       context.CancelFunc
 	ipcServer        *ipc.Server
+	uploads          *ipc.UploadManager
 	localRuns        *localrun.Manager
 	tuiSessions      tuisessions.Store
 
@@ -318,6 +319,10 @@ func bootstrapApp() (*app, error) {
 	}
 
 	localRuns := localrun.NewManager(localrun.Options{RunLog: runLogStore})
+	var uploads *ipc.UploadManager
+	if ipcServer != nil {
+		uploads = ipcServer.Uploads
+	}
 
 	tuiSessionsOK = true
 	return &app{
@@ -335,6 +340,7 @@ func bootstrapApp() (*app, error) {
 		cronCtx:         cronCtx,
 		cronCancel:      cronCancel,
 		ipcServer:       ipcServer,
+		uploads:         uploads,
 		localRuns:       localRuns,
 		tuiSessions:     tuiSessionsStore,
 		onboardingStore: onboardingStore,

@@ -39,11 +39,10 @@ func aggregateIPCImageSize(ipcImages []ipc.IPCImage) (int, error) {
 }
 
 // convertIPCImages converts IPCImage slice to bridge.ImageAttachment slice.
-// For images with Path set, it validates the file (symlink check, content
-// detection, size limit) using TOCTOU-safe open, then reads and base64-encodes.
-// For images with Data set (base64), it uses the data directly.
+// Path images are read with TOCTOU-safe validation; inline base64 data is used
+// directly; chunked uploads are read from the daemon temp dir and removed.
 // Aggregate size is checked before any file is fully read.
-func convertIPCImages(ipcImages []ipc.IPCImage, maxBytes int) ([]bridge.ImageAttachment, error) {
+func convertIPCImages(ipcImages []ipc.IPCImage, maxBytes int, uploads *ipc.UploadManager) ([]bridge.ImageAttachment, error) {
 	if len(ipcImages) == 0 {
 		return nil, nil
 	}
@@ -52,7 +51,6 @@ func convertIPCImages(ipcImages []ipc.IPCImage, maxBytes int) ([]bridge.ImageAtt
 		maxBytes = images.DefaultMaxBytes
 	}
 
-	// Pre-check aggregate size for all path images before any full read.
 	aggSize, err := aggregateIPCImageSize(ipcImages)
 	if err != nil {
 		return nil, fmt.Errorf("image check: %w", err)
@@ -63,13 +61,40 @@ func convertIPCImages(ipcImages []ipc.IPCImage, maxBytes int) ([]bridge.ImageAtt
 	}
 
 	var attachments []bridge.ImageAttachment
+	var uploadBytes int64
 	for i, img := range ipcImages {
-		if img.Path != "" {
-			// Use ReadImageSafely: opens with O_NOFOLLOW, validates
-			// structure via image decode, and reads content from the
-			// same fd — eliminating TOCTOU races between validation
-			// and read. The client-supplied MediaType is ignored;
-			// MIME is detected from actual content.
+		switch {
+		case img.UploadID != "":
+			if uploads == nil {
+				return nil, fmt.Errorf("image[%d]: chunked uploads unavailable", i)
+			}
+			upload, err := uploads.Take(img.UploadID)
+			if err != nil {
+				return nil, fmt.Errorf("image[%d]: upload: %w", i, err)
+			}
+			uploadBytes += upload.Size
+			if uploadBytes > ipc.MaxTotalImageBytes {
+				_ = os.Remove(upload.Path)
+				return nil, fmt.Errorf("total uploaded image size %d bytes exceeds %d byte limit",
+					uploadBytes, ipc.MaxTotalImageBytes)
+			}
+			if upload.Kind != "image" {
+				_ = os.Remove(upload.Path)
+				return nil, fmt.Errorf("image[%d]: upload kind %q is not an image", i, upload.Kind)
+			}
+			data, mimeType, readErr := images.ReadImageSafely(upload.Path, maxBytes)
+			_ = os.Remove(upload.Path)
+			if readErr != nil {
+				return nil, fmt.Errorf("image[%d]: %w", i, readErr)
+			}
+			attachments = append(attachments, bridge.ImageAttachment{
+				Data:      base64.StdEncoding.EncodeToString(data),
+				MediaType: mimeType,
+			})
+		case img.Path != "":
+			// ReadImageSafely opens with O_NOFOLLOW, validates structure via
+			// image decode, and reads from the same fd. MIME is detected from
+			// content; the client-supplied MediaType is ignored.
 			data, mimeType, err := images.ReadImageSafely(img.Path, maxBytes)
 			if err != nil {
 				return nil, fmt.Errorf("image[%d]: %w", i, err)
@@ -80,7 +105,7 @@ func convertIPCImages(ipcImages []ipc.IPCImage, maxBytes int) ([]bridge.ImageAtt
 				Data:      encoded,
 				MediaType: mimeType,
 			})
-		} else if img.Data != "" {
+		case img.Data != "":
 			attachments = append(attachments, bridge.ImageAttachment{
 				Data:      img.Data,
 				MediaType: img.MediaType,

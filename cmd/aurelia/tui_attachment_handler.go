@@ -29,10 +29,11 @@ type copiedAttachment struct {
 }
 
 // copyAttachmentsToCWD copies document attachments into <cwd>/uploads/.
-// Each attachment is validated against symlinks, path traversal, and size
-// limits (MaxAttachmentBytes). On any failure, the function rolls back any
-// files already copied and returns the error.
-func copyAttachmentsToCWD(ctx context.Context, cwd string, attachments []ipc.IPCAttachment) ([]copiedAttachment, error) {
+// Path-based and chunked-upload attachments are both supported. Each
+// attachment is validated against symlinks, path traversal, and size limits
+// (MaxAttachmentBytes). On any failure, the function rolls back files already
+// copied and removes temporary upload files.
+func copyAttachmentsToCWD(ctx context.Context, cwd string, attachments []ipc.IPCAttachment, uploads *ipc.UploadManager) ([]copiedAttachment, error) {
 	uploadsDir := filepath.Join(cwd, "uploads")
 
 	if err := os.MkdirAll(uploadsDir, 0o750); err != nil {
@@ -41,64 +42,90 @@ func copyAttachmentsToCWD(ctx context.Context, cwd string, attachments []ipc.IPC
 
 	var totalSize int64
 	var copied []copiedAttachment
-	var created []string // tracks destination paths for rollback on error
+	var created []string
+	var temps []string
+	cleanup := func() {
+		rollbackCreated(created)
+		for _, path := range temps {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				log.Printf("tui: attach: remove temp %s: %v", filepath.Base(path), err)
+			}
+		}
+	}
 
 	for _, att := range attachments {
-		// Determine destination name: prefer Name field, fall back to basename.
+		srcPath := att.Path
 		destName := att.Name
+		if att.UploadID != "" {
+			if uploads == nil {
+				cleanup()
+				return nil, fmt.Errorf("attachment upload: chunked uploads unavailable")
+			}
+			upload, err := uploads.Take(att.UploadID)
+			if err != nil {
+				cleanup()
+				return nil, fmt.Errorf("attachment upload: %w", err)
+			}
+			if upload.Kind != "document" {
+				_ = os.Remove(upload.Path)
+				cleanup()
+				return nil, fmt.Errorf("attachment %q: upload kind %q is not a document", upload.Name, upload.Kind)
+			}
+			srcPath = upload.Path
+			temps = append(temps, upload.Path)
+			if destName == "" {
+				destName = upload.Name
+			}
+		}
+		if srcPath == "" {
+			cleanup()
+			return nil, fmt.Errorf("attachment: path or upload_id required")
+		}
 		if destName == "" {
-			destName = filepath.Base(att.Path)
+			destName = filepath.Base(srcPath)
 		}
 
 		// Defense against path traversal: filepath.Base("..") returns "..".
 		if destName == "." || destName == ".." {
-			rollbackCreated(created)
-			return nil, fmt.Errorf("attachment %s: invalid name", filepath.Base(att.Path))
+			cleanup()
+			return nil, fmt.Errorf("attachment %s: invalid name", destName)
 		}
 
-		// Pre-copy stat — detect TOCTOU races where the source file is
-		// deleted or moved between /attach and send, and accumulate size.
-		// This is an additional defense before copyFileNoFollow's own
-		// fstat-on-open, providing earlier, clearer error messages for
-		// common failure modes (deleted file, oversized, non-regular).
-		fi, err := os.Lstat(att.Path)
+		// Pre-copy stat detects deleted/replaced sources and accumulates size.
+		fi, err := os.Lstat(srcPath)
 		if err != nil {
-			rollbackCreated(created)
+			cleanup()
 			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("attachment %q: no longer available (was it deleted or moved between /attach and send?)", filepath.Base(att.Path))
+				return nil, fmt.Errorf("attachment %q: no longer available (was it deleted or moved between /attach and send? In NAS mode, use the Desktop upload instead of a Mac path.)", filepath.Base(srcPath))
 			}
-			return nil, fmt.Errorf("attachment %q: cannot stat source: %w", filepath.Base(att.Path), err)
+			return nil, fmt.Errorf("attachment %q: cannot stat source: %w", filepath.Base(srcPath), err)
 		}
 		if !fi.Mode().IsRegular() {
-			// Let copyFileNoFollow produce its own error for non-regular
-			// files (symlinks, dirs) — Lstat succeeds but the file may be
-			// replaced before open. This check catches the obvious case
-			// early with a clear user-facing message.
-			rollbackCreated(created)
-			return nil, fmt.Errorf("attachment %q: source is not a regular file: %s", filepath.Base(att.Path), att.Path)
+			cleanup()
+			return nil, fmt.Errorf("attachment %q: source is not a regular file: %s", filepath.Base(srcPath), srcPath)
 		}
 
 		totalSize += fi.Size()
 		if totalSize > ipc.MaxTotalAttachmentBytes {
-			rollbackCreated(created)
+			cleanup()
 			return nil, fmt.Errorf("total attachment size %d bytes exceeds %d byte limit",
 				totalSize, ipc.MaxTotalAttachmentBytes)
 		}
 
 		dst, err := uniqueUploadPath(uploadsDir, destName)
 		if err != nil {
-			rollbackCreated(created)
-			return nil, fmt.Errorf("attachment %s: %w", filepath.Base(att.Path), err)
+			cleanup()
+			return nil, fmt.Errorf("attachment %s: %w", destName, err)
 		}
 
 		if debugAttach {
-			log.Printf("tui: attach debug: copying attachment path=%q cwd=%q name=%q", att.Path, cwd, destName)
+			log.Printf("tui: attach debug: copying attachment path=%q cwd=%q name=%q", srcPath, cwd, destName)
 		}
 
-		n, err := copyFileNoFollow(ctx, att.Path, dst, ipc.MaxAttachmentBytes)
+		n, err := copyFileNoFollow(ctx, srcPath, dst, ipc.MaxAttachmentBytes)
 		if err != nil {
-			rollbackCreated(created)
-			return nil, fmt.Errorf("attachment %s: %w", filepath.Base(att.Path), err)
+			cleanup()
+			return nil, fmt.Errorf("attachment %s: %w", destName, err)
 		}
 
 		created = append(created, dst)
@@ -109,6 +136,11 @@ func copyAttachmentsToCWD(ctx context.Context, cwd string, attachments []ipc.IPC
 		})
 	}
 
+	for _, path := range temps {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.Printf("tui: attach: remove temp %s: %v", filepath.Base(path), err)
+		}
+	}
 	return copied, nil
 }
 

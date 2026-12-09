@@ -232,7 +232,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 			return emitSessionError(emit, msg.RequestID, "Set a project with /cwd first to attach documents")
 		}
 
-		copied, err := copyAttachmentsToCWD(ctx, resolved.Binding.CWD, msg.Attachments)
+		copied, err := copyAttachmentsToCWD(ctx, resolved.Binding.CWD, msg.Attachments, a.uploads)
 		if err != nil {
 			log.Printf("tui: attachment copy error: %s", err)
 			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to copy attachment: %s", err))
@@ -282,7 +282,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 			var attachments []bridge.ImageAttachment
 			if len(msg.Images) > 0 {
 				var convErr error
-				attachments, convErr = convertIPCImages(msg.Images, 0)
+				attachments, convErr = convertIPCImages(msg.Images, 0, a.uploads)
 				if convErr != nil {
 					log.Printf("tui: image conversion error: %s", images.SanitizedError(convErr))
 					out.FailWith(fmt.Errorf("failed to process image: %s", images.SanitizedError(convErr)), true)

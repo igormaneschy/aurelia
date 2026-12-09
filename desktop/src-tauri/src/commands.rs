@@ -5,6 +5,8 @@ use aurelia_ipc::{
     EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED, EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED,
     EVENT_STREAM_CHUNK, EVENT_STREAM_END,
 };
+use std::path::Path;
+
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
@@ -237,9 +239,48 @@ pub async fn send_message(
     state: State<'_, AppState>,
     chat_id: i64,
     text: String,
-    images: Vec<IpcImage>,
-    attachments: Vec<IpcAttachment>,
+    mut images: Vec<IpcImage>,
+    mut attachments: Vec<IpcAttachment>,
 ) -> Result<(), String> {
+    let client = state.client.clone();
+    if client.uses_nas_socket() {
+        for image in &mut images {
+            if image.upload_id.is_none() {
+                if let Some(path) = image.path.clone() {
+                    let name = Path::new(&path)
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("image")
+                        .to_owned();
+                    let upload_id = client
+                        .upload_file(&name, "image", &image.media_type, Path::new(&path))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    image.upload_id = Some(upload_id);
+                    image.path = None;
+                }
+            }
+        }
+        for attachment in &mut attachments {
+            if attachment.upload_id.is_none() && !attachment.path.is_empty() {
+                let path = attachment.path.clone();
+                let name = attachment.name.clone().unwrap_or_else(|| {
+                    Path::new(&path)
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("document")
+                        .to_owned()
+                });
+                let upload_id = client
+                    .upload_file(&name, "document", "application/octet-stream", Path::new(&path))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                attachment.upload_id = Some(upload_id);
+                attachment.path.clear();
+            }
+        }
+    }
+
     let (run_id, token) = {
         let mut runs = state.runs.lock().await;
         if runs.contains_key(&chat_id) {
