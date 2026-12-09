@@ -378,6 +378,12 @@ textarea::placeholder {
   box-shadow: 0 0 8px rgba(138, 164, 255, 0.7);
 }
 
+.session-dot.unread {
+  background: #f5c451;
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(245, 196, 81, 0.8);
+}
+
 .session-name {
   flex: 1;
   overflow: hidden;

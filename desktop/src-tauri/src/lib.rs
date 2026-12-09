@@ -19,6 +19,7 @@ pub fn run() {
         // the desktop client in front when launched from a terminal or IDE.
         .activate_ignoring_other_apps(true)
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new(IpcClient::new(socket_path)))
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -37,6 +38,9 @@ pub fn run() {
             commands::load_history,
             commands::send_message,
             commands::cancel_run,
+            commands::list_runs,
+            commands::attach_run,
+            commands::notify_run,
             commands::run_command,
             commands::get_project_state,
             commands::get_models,

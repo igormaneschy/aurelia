@@ -2,6 +2,7 @@ package localrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -188,6 +189,74 @@ func TestRunBufferBounded(t *testing.T) {
 	}
 	if len(events) != 2 || events[0].Body != "two" || events[1].Body != "three" {
 		t.Fatalf("buffered events = %#v, want two/three", events)
+	}
+}
+
+func TestRunGapOnOverflow(t *testing.T) {
+	m := NewManager(Options{BufferLimit: 2})
+	defer m.Close(context.Background())
+
+	run, err := m.Start(StartOptions{
+		ChatID: 41,
+		Execute: func(_ context.Context, out *Output) (func(), error) {
+			for _, text := range []string{"one", "two", "three"} {
+				_, _ = out.SendText(41, 0, text)
+			}
+			_, _ = out.SendReply(41, 0, "done")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitRun(t, run)
+
+	var events []ipc.IPCEvent
+	if err := m.Attach(context.Background(), 41, run.ID, 0, func(event ipc.IPCEvent) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	var gap *ipc.RunGapPayload
+	for _, event := range events {
+		if event.Type == ipc.EventTypeRunGap {
+			var payload ipc.RunGapPayload
+			if err := json.Unmarshal([]byte(event.Body), &payload); err != nil {
+				t.Fatalf("decode gap: %v", err)
+			}
+			gap = &payload
+			break
+		}
+	}
+	if gap == nil || gap.Dropped == 0 {
+		t.Fatalf("gap payload = %#v, want dropped > 0", gap)
+	}
+}
+
+func TestManagerRetention(t *testing.T) {
+	base := time.Now()
+	m := NewManager(Options{RecentRetention: time.Minute})
+	m.now = func() time.Time { return base }
+	defer m.Close(context.Background())
+
+	run, err := m.Start(StartOptions{
+		ChatID: 42,
+		Execute: func(_ context.Context, out *Output) (func(), error) {
+			_, _ = out.SendReply(42, 0, "done")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitRun(t, run)
+	if infos := m.List(context.Background(), 42, 0, 10); len(infos) != 1 {
+		t.Fatalf("before retention: got %d runs, want 1", len(infos))
+	}
+	m.now = func() time.Time { return base.Add(2 * time.Minute) }
+	if infos := m.List(context.Background(), 42, 0, 10); len(infos) != 0 {
+		t.Fatalf("after retention: got %d runs, want 0", len(infos))
 	}
 }
 

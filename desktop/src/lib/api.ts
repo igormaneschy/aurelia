@@ -41,6 +41,9 @@ export const api = {
   ) => invoke<void>("send_message", { chat_id, text, images, attachments }),
   cancelRun: (chat_id: number) => invoke<boolean>("cancel_run", { chat_id }),
   listRuns: (chat_id: number) => invoke<RunInfo[]>("list_runs", { chat_id }),
+  attachRun: (chat_id: number, run_id: string, after_seq: number) =>
+    invoke<void>("attach_run", { chat_id, run_id, after_seq }),
+  notifyRun: (title: string, body: string) => invoke<void>("notify_run", { title, body }),
 };
 
 export function errorMessage(error: unknown): string {

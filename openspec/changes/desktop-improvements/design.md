@@ -143,9 +143,9 @@ continua a poder completar nome/bio mais tarde.
 ### 6. Notificações e não lidos
 
 - Adicionar `tauri-plugin-notification`; pedir permissão na primeira execução.
-- O Rust emite `aurelia://run-state` quando um run terminal chega. O frontend,
-  se a sessão não estiver em foco, mostra uma notificação nativa; clicar foca a
-  sessão.
+- O Rust traduz o `run_state` terminal e o `stream_end` nos eventos
+  existentes do stream; o frontend usa os eventos terminais para notificar e
+  marcar não lido. Clicar na notificação foca a sessão.
 - O estado de não lido é guardado no cliente (`localStorage` por socket e
   `chat_id`, com o último `run_id`/timestamp visto). Ao abrir a sessão, o
   marcador é limpo.

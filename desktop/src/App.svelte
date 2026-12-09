@@ -18,9 +18,11 @@
     addPendingPaths,
     clearNotice,
     clearPending,
+    clearSessionUnread,
     daemon,
     loadingHistory,
     loadingProject,
+    markSessionUnread,
     messages,
     models,
     notice,
@@ -32,6 +34,7 @@
     runStatus,
     sessions,
     setSessionRunning,
+    unreadSessions,
   } from "./lib/stores";
   import {
     DM_CHAT_ID,
@@ -126,6 +129,49 @@
     }
   }
 
+  function runSeenKey(chatId: number): string {
+    return `aurelia.runSeen.${chatId}`;
+  }
+
+  async function restoreRuns(chatId: number) {
+    try {
+      const runs = await api.listRuns(chatId);
+      const active = runs.find((run) => run.state === "running");
+      if (active) {
+        setSessionRunning(chatId, true);
+        await api.attachRun(chatId, active.run_id, 0);
+      }
+      const seen = localStorage.getItem(runSeenKey(chatId)) ?? "";
+      for (const run of runs) {
+        if (run.state !== "running" && run.completed_at && run.completed_at > seen) {
+          markSessionUnread(chatId);
+          break;
+        }
+      }
+    } catch {
+      // An offline or older daemon must not block opening the session.
+    }
+  }
+
+  async function restoreUnread(list: SessionInfo[]) {
+    await Promise.all(
+      list.map(async (session) => {
+        try {
+          const runs = await api.listRuns(session.chat_id);
+          const seen = localStorage.getItem(runSeenKey(session.chat_id)) ?? "";
+          const latest = runs
+            .filter((run) => run.state !== "running" && run.completed_at)
+            .map((run) => run.completed_at as string)
+            .sort()
+            .pop();
+          if (latest && latest > seen) markSessionUnread(session.chat_id);
+        } catch {
+          // Ignore per-session failures during boot.
+        }
+      }),
+    );
+  }
+
   async function selectSession(session: SessionInfo) {
     activeSession.set(session);
     running.set(get(runningChats).has(session.chat_id));
@@ -138,6 +184,9 @@
       await api.openSession(session.chat_id);
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
+      await restoreRuns(session.chat_id);
+      clearSessionUnread(session.chat_id);
+      localStorage.setItem(runSeenKey(session.chat_id), new Date().toISOString());
     } catch (error) {
       notify("error", friendlyError(error));
     } finally {
@@ -162,6 +211,7 @@
     const list = await refreshSessions();
     const status = get(daemon);
     if (status?.online === false || list.length === 0) return;
+    await restoreUnread(list);
 
     const saved = Number(localStorage.getItem("aurelia.lastChatId"));
     const savedSession = Number.isFinite(saved)
@@ -297,13 +347,32 @@
   function handleStreamEvent(payload: StreamPayload) {
     const terminal =
       payload.kind === "done" || payload.kind === "cancelled" || payload.kind === "error";
+    const session = get(activeSession);
+    const isActive = session !== null && payload.chat_id === session.chat_id;
+
     if (terminal) {
       setSessionRunning(payload.chat_id, false);
-    }
-
-    const session = get(activeSession);
-    if (!session || payload.chat_id !== session.chat_id) {
-      if (terminal) void refreshSessions();
+      if (!isActive) {
+        markSessionUnread(payload.chat_id);
+        const target = get(sessions).find((item) => item.chat_id === payload.chat_id);
+        const label = target
+          ? target.chat_id === DM_CHAT_ID
+            ? "DM"
+            : target.name
+          : "sessão";
+        const outcome =
+          payload.kind === "error"
+            ? "terminou com erro"
+            : payload.kind === "cancelled"
+              ? "foi cancelada"
+              : "terminou";
+        void api.notifyRun("Aurelia", `A ${label} ${outcome}.`).catch(() => {});
+        void refreshSessions();
+        return;
+      }
+      clearSessionUnread(payload.chat_id);
+      localStorage.setItem(runSeenKey(payload.chat_id), new Date().toISOString());
+    } else if (!isActive) {
       return;
     }
 
@@ -681,6 +750,7 @@
     project={$projectState}
     running={$running}
     runningChats={$runningChats}
+    unreadChats={$unreadSessions}
     onSelect={selectSession}
     onCreate={createSession}
     onDelete={deleteSession}

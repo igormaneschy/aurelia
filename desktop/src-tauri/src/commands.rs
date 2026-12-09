@@ -336,6 +336,70 @@ pub async fn list_runs(
     parse_event_body(&events, EVENT_RUN_LIST)
 }
 
+#[tauri::command(rename_all = "snake_case")]
+pub async fn attach_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    chat_id: i64,
+    run_id: String,
+    after_seq: u64,
+) -> Result<(), String> {
+    let (local_run_id, token) = {
+        let mut runs = state.runs.lock().await;
+        if runs.contains_key(&chat_id) {
+            return Ok(());
+        }
+        let local_run_id = state.next_run_id();
+        let token = CancellationToken::new();
+        runs.insert(
+            chat_id,
+            RunState {
+                id: local_run_id,
+                token: token.clone(),
+            },
+        );
+        (local_run_id, token)
+    };
+
+    let client = state.client.clone();
+    let user_id = state.user_id;
+    let request_id = state.next_request_id();
+    let message = IpcMessage::run_attach(chat_id, user_id, run_id, after_seq, request_id);
+    tauri::async_runtime::spawn(async move {
+        let result = stream_events(&app, &client, chat_id, message, token).await;
+        if let Err(error) = result {
+            let _ = app.emit(
+                STREAM_EVENT,
+                StreamPayload::Error {
+                    chat_id,
+                    message: error,
+                },
+            );
+        }
+        let state = app.state::<AppState>();
+        let mut runs = state.runs.lock().await;
+        if runs
+            .get(&chat_id)
+            .is_some_and(|current| current.id == local_run_id)
+        {
+            runs.remove(&chat_id);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn notify_run(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().request_permission();
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_turn(
     app: &AppHandle,
@@ -349,6 +413,16 @@ async fn stream_turn(
     token: CancellationToken,
 ) -> Result<(), String> {
     let message = IpcMessage::send(chat_id, user_id, text, images, attachments, request_id);
+    stream_events(app, client, chat_id, message, token).await
+}
+
+async fn stream_events(
+    app: &AppHandle,
+    client: &IpcClient,
+    chat_id: i64,
+    message: IpcMessage,
+    token: CancellationToken,
+) -> Result<(), String> {
     let mut stream = client.send(&message).await.map_err(|error| error.to_string())?;
 
     // Streaming chunks are coalesced before crossing into the webview. The

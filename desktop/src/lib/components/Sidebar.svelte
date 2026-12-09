@@ -7,6 +7,7 @@
   export let project: ProjectState | null = null;
   export let running = false;
   export let runningChats: Set<number> = new Set();
+  export let unreadChats: Set<number> = new Set();
 
   export let onSelect: (session: SessionInfo) => void = () => {};
   export let onCreate: (name: string) => void | Promise<void> = () => {};
@@ -115,7 +116,7 @@
             title={label(session)}
             on:click={() => onSelect(session)}
           >
-            <span class="session-dot"></span>
+            <span class="session-dot" class:unread={unreadChats.has(session.chat_id)}></span>
             <span class="session-name">{label(session)}</span>
             {#if session.message_count > 0}
               <span class="session-count">{session.message_count}</span>
