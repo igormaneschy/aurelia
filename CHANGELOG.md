@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.65.0] - 2026-12-09
+
+### Added
+- **Group-scoped Telegram topics.** New forum topics are auto-provisioned under
+  `groups/<group-slug>/topics/<slug>` with ai-memory project
+  `aurelia-<group-slug>-<slug>` on `forum_topic_created`.
+- **`/group init <slug>`** creates the group General project.
+- **Automatic deleted-topic detection.** A silent `setMessageReaction` probe
+  on the topic creation message; two failed probes clean the binding/session
+  and preserve the directory.
+
+### Changed
+- **`/topic init` is idempotent** for an existing binding and refuses an
+  occupied slug, so same-name topics cannot share a project.
+- The NAS `aurelia-jail` forwards `AURELIA_TOPIC_RECONCILE_INTERVAL`.
+
+### Fixed
+- **Same-name topics** in one group no longer share a directory or ai-memory
+  project.
+
 ## [0.64.1] - 2026-12-09
 
 ### Fixed
