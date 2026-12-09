@@ -26,8 +26,9 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 > (v0.56.0), `runtime-cron-hardening` (v0.57.0–v0.58.0) e
 > `context-observability-hardening` (AUR-005/006/045/046, v0.59.1–v0.59.3;
 > medição de 24-48h do AUR-005 em curso, sem optimização antes dos números).
-> A próxima workstream é `desktop-session-parity`, seguida de continuidade
-> cross-surface. O track Multi-SDK permanece deferido. Phase A **não** é trabalho
+> A workstream actual é `desktop-session-parity` (Slice 1 ✅ v0.60.0; Slice 2
+> pendente: AUR-012), seguida de continuidade cross-surface. O track Multi-SDK
+> permanece deferido. Phase A **não** é trabalho
 > pendente: `ProjectWorkState` foi implementado em Julho de 2026 e removido na
 > consolidação de memória de 2026-11-08. Ver §13.
 
