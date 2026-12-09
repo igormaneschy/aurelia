@@ -64,9 +64,13 @@ func (t *requestSlotTracker) canAcquire(p Priority) bool {
 	case PriorityInteractive:
 		return true
 	case PriorityCron:
-		return t.activeInteractive == 0
+		// A single lower-priority request may proceed while interactive work is
+		// active, so continuous interactive traffic cannot starve cron.
+		return t.activeInteractive == 0 || (t.activeCron == 0 && t.activeBackground == 0)
 	case PriorityBackground:
-		return t.activeInteractive == 0 && t.activeCron == 0
+		// Background shares the same reserved slot but still yields to cron.
+		return (t.activeInteractive == 0 && t.activeCron == 0) ||
+			(t.activeCron == 0 && t.activeBackground == 0)
 	default:
 		return true
 	}

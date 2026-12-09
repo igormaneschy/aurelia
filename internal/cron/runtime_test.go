@@ -843,3 +843,57 @@ func searchString(s, substr string) bool {
 	}
 	return false
 }
+
+func TestCronRuntimeLivenessPingFailsBeforeApproval(t *testing.T) {
+	t.Parallel()
+
+	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "/tmp/test-memory", "", "")
+	approvalCalled := false
+	executeCalled := false
+	runtime.verifyApproval = func(context.Context, CronJob, bridge.Request) (bool, error) {
+		approvalCalled = true
+		return true, nil
+	}
+	runtime.execute = func(context.Context, bridge.Request) (*bridge.Event, error) {
+		executeCalled = true
+		return &bridge.Event{Type: "result", Content: "ok"}, nil
+	}
+	runtime.ping = func(context.Context) error { return errors.New("bridge down") }
+
+	_, err := runtime.runJob(context.Background(), CronJob{ID: "job-liveness-fail", ScheduleType: "cron", CronExpr: "0 8 * * *", Prompt: "run"})
+	if err == nil || !strings.Contains(err.Error(), "bridge liveness") {
+		t.Fatalf("runJob() error = %v, want bridge liveness error", err)
+	}
+	if approvalCalled {
+		t.Fatal("approval was consumed after a failed liveness ping")
+	}
+	if executeCalled {
+		t.Fatal("execute was called after a failed liveness ping")
+	}
+}
+
+func TestCronRuntimeLivenessPingRunsBeforeApprovalAndExecute(t *testing.T) {
+	t.Parallel()
+
+	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "/tmp/test-memory", "", "")
+	order := make([]string, 0, 3)
+	runtime.ping = func(context.Context) error {
+		order = append(order, "ping")
+		return nil
+	}
+	runtime.verifyApproval = func(context.Context, CronJob, bridge.Request) (bool, error) {
+		order = append(order, "approval")
+		return true, nil
+	}
+	runtime.execute = func(context.Context, bridge.Request) (*bridge.Event, error) {
+		order = append(order, "execute")
+		return &bridge.Event{Type: "result", Content: "ok"}, nil
+	}
+
+	if _, err := runtime.runJob(context.Background(), CronJob{ID: "job-liveness-ok", ScheduleType: "cron", CronExpr: "0 8 * * *", Prompt: "run"}); err != nil {
+		t.Fatalf("runJob() error = %v", err)
+	}
+	if len(order) != 3 || order[0] != "ping" || order[1] != "approval" || order[2] != "execute" {
+		t.Fatalf("order = %#v, want ping, approval, execute", order)
+	}
+}

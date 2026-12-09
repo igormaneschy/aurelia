@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/agents"
 	"github.com/igormaneschy/aurelia/internal/bridge"
@@ -25,8 +26,11 @@ type approvalVerifier func(context.Context, CronJob, bridge.Request) (bool, erro
 
 var ErrApprovalRequired = errors.New("cron job requires human approval")
 
+const cronLivenessTimeout = 30 * time.Second
+
 type BridgeCronRuntime struct {
 	execute         bridgeSyncFunc
+	ping            func(context.Context) error
 	deliver         DeliveryFunc
 	agents          AgentRegistry
 	persona         PersonaBuilder
@@ -69,6 +73,7 @@ func NewBridgeCronRuntime(
 	}
 	if b != nil {
 		r.execute = b.ExecuteSync
+		r.ping = b.Ping
 	}
 	return r
 }
@@ -234,6 +239,14 @@ func (r *BridgeCronRuntime) deliverResult(ctx context.Context, job CronJob, resu
 func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
 	if r.execute == nil {
 		return nil, fmt.Errorf("bridge is required")
+	}
+	if r.ping != nil {
+		pingCtx, cancel := context.WithTimeout(ctx, cronLivenessTimeout)
+		pingErr := r.ping(pingCtx)
+		cancel()
+		if pingErr != nil {
+			return nil, fmt.Errorf("bridge liveness: %w", pingErr)
+		}
 	}
 	request, err := r.prepareJobRequest(ctx, job)
 	if err != nil {
