@@ -3,7 +3,7 @@
   import { get } from "svelte/store";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+  import { confirm as confirmDialog, save } from "@tauri-apps/plugin-dialog";
 
   import Sidebar from "./lib/components/Sidebar.svelte";
   import ChatHeader from "./lib/components/ChatHeader.svelte";
@@ -42,6 +42,7 @@
     DM_CHAT_ID,
     type ChatMessage,
     type CommandResult,
+    type GeneratedFile,
     type ProgressPayload,
     type SessionInfo,
     type StreamPayload,
@@ -397,6 +398,17 @@
       case "progress":
         runStatus.set(formatProgress(payload.progress));
         break;
+      case "file":
+        messages.update((current) => [
+          ...current,
+          {
+            id: newId(),
+            role: "assistant",
+            text: "",
+            files: [payload.file],
+          },
+        ]);
+        break;
       case "done":
         flushChunk();
         runStatus.set("");
@@ -692,6 +704,28 @@
     }
   }
 
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function downloadGeneratedFile(file: GeneratedFile) {
+    const session = get(activeSession);
+    if (!session) return;
+    try {
+      const destination = await save({
+        title: "Guardar ficheiro",
+        defaultPath: file.name,
+      });
+      if (!destination) return;
+      const bytes = await api.downloadFile(session.chat_id, file.path, destination);
+      notify("info", `Ficheiro guardado (${formatBytes(bytes)}).`);
+    } catch (error) {
+      notify("error", friendlyError(error));
+    }
+  }
+
   function formatUsageResult(result: CommandResult): string {
     const data = result.data as UsageData | undefined;
     if (!data) return result.text;
@@ -864,6 +898,7 @@
       runStatus={$runStatus}
       running={$running}
       loading={$loadingHistory}
+      onDownload={downloadGeneratedFile}
     />
 
     <Composer

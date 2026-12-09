@@ -1,0 +1,27 @@
+## 1. Deteção
+
+- [x] 1.1 Criar teste do workspace temporário para sessão local em `internal/runtime/desktop_tmp_test.go` (create) — Done: diretório 0700 e idempotente; Telegram não o recebe — Verify: `go test ./internal/runtime -run TestDesktopTempDir -count=1` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Generated files are detected per run
+- [x] 1.2 Implementar `DesktopTempDir` em `internal/runtime/desktop_tmp.go` (create) e fallback em `internal/pipeline/prompt_builder.go` (edit) — Done: sessões locais sem projeto usam o temporário; Telegram mantém cwd vazio — Verify: `go test ./internal/pipeline ./internal/runtime -run 'TestEffectiveCwd|TestDesktopTempDir' -count=1` — Reqs: design Decision 1
+- [x] 1.3 Alinhar `startRunLog` com `req.Options.Cwd` em `internal/pipeline/compaction_lifecycle.go` (edit) — Done: runlog.CWD igual ao cwd do bridge — Verify: `go test ./internal/pipeline -count=1` — Reqs: design Decision 2
+- [x] 1.4 Criar `scanGeneratedFiles` em `internal/localrun/files.go` (create) com exclusões/limites e testes em `internal/localrun/files_test.go` (create) — Done: novos ficheiros aparecem, ruído e symlinks não — Verify: `go test ./internal/localrun -run TestScanGeneratedFiles -count=1` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Generated files are detected per run
+- [x] 1.5 Emitir `EventTypeFile` no `localrun.finalize` em `internal/localrun/manager.go` (edit) — Done: o evento aparece antes do `run_state` e é reproduzido no reattach — Verify: `go test ./internal/localrun -run TestManagerEmitsGeneratedFiles -count=1` — Reqs: design Decision 3
+
+## 2. Download
+
+- [x] 2.1 Adicionar `MsgTypeFileDownload`, eventos `file_start/chunk/end`, payloads e validação em `internal/ipc` (edit) — Done: tipos e limites validados — Verify: `go test ./internal/ipc -run TestFileDownloadTypes -count=1` — Reqs: design Decision 4
+- [x] 2.2 Implementar `handleTUIFileDownload` em `cmd/aurelia/tui_file_handler.go` (create): valida raiz e streama 32 KB — Done: projeto/temporário aceites; fora da raiz/symlink/oversize recusados — Verify: `go test ./cmd/aurelia -run 'TestTUIFileDownload' -count=1` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Downloads are root-validated and streamed
+- [x] 2.3 Adicionar o caso `file_download` em `cmd/aurelia/tui_handler.go` (edit) — Done: o pedido chega ao handler e termina com `file_end` — Verify: `go test ./cmd/aurelia -run TestTUIFileDownload -count=1` — Reqs: design Decision 4
+- [x] 2.4 Adicionar `file_download` ao cliente Rust e `download_file` ao Tauri em `desktop/crates/aurelia-ipc` e `desktop/src-tauri/src/commands.rs` (edit) — Done: o comando grava os bytes no destino e devolve o tamanho — Verify: `cargo test -p aurelia-ipc -p aurelia-desktop --lib` — Reqs: design Decision 5
+
+## 3. UI
+
+- [x] 3.1 Adicionar tipos `GeneratedFile`, `StreamPayload.file` e `ChatMessage.files` em `desktop/src/lib/types.ts` (edit) — Done: TS compila — Verify: `npm --prefix desktop run check` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Desktop presents generated files for download
+- [x] 3.2 Adicionar `api.downloadFile` com `save` em `desktop/src/lib/api.ts` e `desktop/src/App.svelte` (edit) — Done: diálogo Guardar como e download validado — Verify: `npm --prefix desktop run check` — Reqs: design Decision 5
+- [x] 3.3 Renderizar cartões de ficheiro e botão Descarregar em `desktop/src/lib/components/Transcript.svelte` e CSS (edit) — Done: nome/tamanho/botão e estados de erro — Verify: `npm --prefix desktop run check` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Desktop presents generated files for download
+
+## 4. Validação
+
+- [x] 4.1 Correr gates locais — Done: build, vet, testes short/race, cargo, svelte e OpenSpec passam — Verify: `go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/localrun ./cmd/aurelia -short; cargo test -p aurelia-ipc -p aurelia-desktop --lib; npm --prefix desktop run check; openspec validate desktop-file-downloads --strict` — Reqs: n/a
+- [x] 4.2 Deploy no NAS e testar ficheiro com projeto e sem projeto — Done: cartão aparece, download grava no Mac, conteúdo confere; sem projeto usa temporário — Verify: `make deploy` + teste no Desktop — Reqs: n/a
+
+**Estado 2026-12-09:** implementado e validado no NAS: ficheiro criado em projeto (evento `file` + download 30 bytes), ficheiro criado sem projeto em `~/.aurelia/tmp/desktop/-9000002`, rejeição de `/etc/passwd`, cartão no Desktop e download via Guardar como para o Mac. Ficheiros de teste removidos.

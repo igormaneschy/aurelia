@@ -45,6 +45,8 @@ export const api = {
   attachRun: (chat_id: number, run_id: string, after_seq: number) =>
     invoke<void>("attach_run", { chat_id, run_id, after_seq }),
   notifyRun: (title: string, body: string) => invoke<void>("notify_run", { title, body }),
+  downloadFile: (chat_id: number, path: string, destination: string) =>
+    invoke<number>("download_file", { chat_id, path, destination }),
 };
 
 export function errorMessage(error: unknown): string {

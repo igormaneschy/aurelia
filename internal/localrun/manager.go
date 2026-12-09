@@ -158,6 +158,21 @@ func (m *Manager) finalize(run *Run, state State, out *Output) {
 	if state == StateFailed {
 		errText = out.ErrorText()
 	}
+	if m.opts.RunLog != nil {
+		scanCtx, scanCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		record, scanErr := m.opts.RunLog.GetRun(scanCtx, run.ID)
+		scanCancel()
+		if scanErr == nil && record != nil && record.CWD != "" {
+			for _, file := range scanGeneratedFiles(record.CWD, run.startedAt, run.ID) {
+				body, marshalErr := json.Marshal(file)
+				if marshalErr != nil {
+					continue
+				}
+				run.append(ipc.IPCEvent{Type: ipc.EventTypeFile, Body: string(body)})
+			}
+		}
+	}
+
 	completed := m.now()
 	payload := ipc.RunStatePayload{
 		RunID:       run.ID,

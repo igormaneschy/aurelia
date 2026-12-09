@@ -26,6 +26,7 @@ pub const MSG_MODELS: &str = "models";
 pub const MSG_RUN_LIST: &str = "run_list";
 pub const MSG_RUN_ATTACH: &str = "run_attach";
 pub const MSG_RUN_CANCEL: &str = "run_cancel";
+pub const MSG_FILE_DOWNLOAD: &str = "file_download";
 
 // Daemon -> client event types.
 pub const EVENT_ACK: &str = "ack";
@@ -50,6 +51,10 @@ pub const EVENT_UPLOAD_STARTED: &str = "upload_started";
 pub const EVENT_UPLOAD_ACK: &str = "upload_ack";
 pub const EVENT_UPLOAD_COMPLETED: &str = "upload_completed";
 pub const EVENT_UPLOAD_ABORTED: &str = "upload_aborted";
+pub const EVENT_FILE: &str = "file";
+pub const EVENT_FILE_START: &str = "file_start";
+pub const EVENT_FILE_CHUNK: &str = "file_chunk";
+pub const EVENT_FILE_END: &str = "file_end";
 
 /// Maximum document attachment size accepted by the daemon (25 MB).
 pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -124,6 +129,8 @@ pub struct IpcMessage {
     pub size: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl IpcMessage {
@@ -312,6 +319,20 @@ impl IpcMessage {
             ..Self::new("upload_abort", request_id.into())
         }
     }
+
+    pub fn file_download(
+        chat_id: i64,
+        user_id: i64,
+        path: impl Into<String>,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            user_id: Some(user_id),
+            path: Some(path.into()),
+            ..Self::new(MSG_FILE_DOWNLOAD, request_id.into())
+        }
+    }
 }
 
 /// Event sent from the daemon to the desktop client.
@@ -371,6 +392,43 @@ pub struct RunGapPayload {
 pub struct UploadStartedPayload {
     pub upload_id: String,
     pub chunk_size: i64,
+}
+
+/// One generated file announced by a `file` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GeneratedFile {
+    pub path: String,
+    pub rel_path: String,
+    pub name: String,
+    pub size: i64,
+    pub mod_time: String,
+    pub run_id: String,
+}
+
+/// JSON payload of a `file_start` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FileStartPayload {
+    pub path: String,
+    pub name: String,
+    pub size: i64,
+}
+
+/// JSON payload of a `file_chunk` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FileChunkPayload {
+    pub seq: i64,
+    pub data: String,
+}
+
+/// JSON payload of a `file_end` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FileEndPayload {
+    pub path: String,
+    pub size: i64,
 }
 
 /// JSON payload of a `project_state` event.
@@ -475,6 +533,13 @@ mod tests {
         assert_eq!(json["user_id"], 501);
         assert_eq!(json["images"][0]["media_type"], "image/png");
         assert!(json.get("attachments").is_none());
+    }
+
+    #[test]
+    fn file_download_uses_wire_fields() {
+        let message = IpcMessage::file_download(RESERVED_TUI_CHAT_ID, 501, "/tmp/report.md", "req-file");
+        assert_eq!(message.msg_type, MSG_FILE_DOWNLOAD);
+        assert_eq!(message.path.as_deref(), Some("/tmp/report.md"));
     }
 
     #[test]

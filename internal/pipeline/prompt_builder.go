@@ -176,6 +176,13 @@ func (bc *Service) effectiveCwdForContext(profile *profiles.PromptProfile, chatI
 			log.Printf("cwd: DefaultCWD user=%d path=%q rejected: %v", userID, profile.DefaultCWD, resolveErr)
 		}
 	}
+	// Local desktop sessions without a project get an isolated temp workspace
+	// so file tools remain available; Telegram chats keep chat mode.
+	if ipc.IsReservedTUIID(chatID) {
+		if dir, err := runtime.DesktopTempDir(chatID); err == nil {
+			return dir
+		}
+	}
 	return ""
 }
 

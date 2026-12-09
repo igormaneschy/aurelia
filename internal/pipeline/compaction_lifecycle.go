@@ -99,7 +99,7 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 		ThreadID:   input.threadID,
 		RequestID:  req.RequestID,
 		MessageID:  input.messageID,
-		CWD:        s.effectiveCwd(nil, input.chatID, input.threadID),
+		CWD:        req.Options.Cwd,
 		Prompt:     userText,
 		UserID:     input.userID,
 		AgentName:  requestAgentName(req),

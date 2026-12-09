@@ -13,6 +13,7 @@ import (
 	"github.com/igormaneschy/aurelia/internal/profiles"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runlog"
+	"github.com/igormaneschy/aurelia/internal/runtime"
 	"github.com/igormaneschy/aurelia/internal/session"
 	"github.com/igormaneschy/aurelia/internal/users"
 )
@@ -77,6 +78,8 @@ func TestEffectiveCwdForContext_UsesDefaultCWDWhenPrivateNoBinding(t *testing.T)
 }
 
 func TestEffectiveCwdForContext_DefaultCWDNotUsedInNamedTUISession(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AURELIA_HOME", root)
 	dir := t.TempDir()
 	resolver := users.NewResolver(dir)
 	store := users.NewStore(resolver)
@@ -86,8 +89,12 @@ func TestEffectiveCwdForContext_DefaultCWDNotUsedInNamedTUISession(t *testing.T)
 
 	bc := &Service{usersStore: store}
 	namedSession := ipc.ReservedTUIChatID - 2
-	if got := bc.effectiveCwdForContext(nil, namedSession, 0, 1, true); got != "" {
-		t.Fatalf("effectiveCwdForContext(named TUI) = %q, want empty", got)
+	want, err := runtime.DesktopTempDir(namedSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bc.effectiveCwdForContext(nil, namedSession, 0, 1, true); got != want {
+		t.Fatalf("effectiveCwdForContext(named TUI) = %q, want temp %q", got, want)
 	}
 }
 
