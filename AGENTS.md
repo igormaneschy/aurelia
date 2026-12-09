@@ -173,6 +173,21 @@ symlink (`setup.go` → `EnsureBridge`):
 o symlink por arquivo regular. O daemon e o CLI passam a manter caches
 separados — esperado, não é bug de setup.
 
+### Version pin do PI SDK
+
+O pin vive em dois sítios que têm de concordar: `bridge/package.json` (npm,
+typecheck e bundle) e `internal/bridge/pi_sdk.go` (`piSDKVersion`, o que o
+daemon instala). `TestPiSDKVersionMatchesSourceManifest` falha se divergirem.
+
+```bash
+make sync-pi-sdk    # move os dois pins, reinstala, typecheck, testes, bundle
+make check-pi-sdk   # só reporta drift (exit 1), não escreve
+```
+
+O CLI do Mac não é a referência do daemon: quando divergirem, fixe a versão do
+npm com `scripts/sync-pi-sdk.sh --version <versão>`. Bump de release continua a
+exigir aprovação e entrada no `CHANGELOG.md`.
+
 ### Extension tools e a allowlist (importante)
 
 O PI SDK trata `RequestOptions.tools` como uma **lista fechada**: toda tool
