@@ -54,6 +54,7 @@ func (bc *BotController) registerContentRoutes() {
 	bc.bot.Handle("/help", bc.handleHelpCommand)
 	bc.bot.Handle("/cwd", bc.handleCwdCommand)
 	bc.bot.Handle("/topic", bc.handleTopicCommand)
+	bc.bot.Handle("/group", bc.handleGroupCommand)
 	bc.bot.Handle("/reset", bc.handleResetCommand)
 	bc.bot.Handle("/new", bc.handleResetCommand)
 	bc.bot.Handle("/compact", bc.handleResetCommand)
@@ -79,6 +80,7 @@ func (bc *BotController) registerContentRoutes() {
 	bc.bot.Handle("\fcron_approve", bc.handleCronApproval)
 	bc.bot.Handle("\fcron_menu", bc.handleCronMenuCallback)
 	bc.bot.Handle(telebot.OnCallback, bc.handleModelCallback)
+	bc.bot.Handle(telebot.OnTopicCreated, bc.handleTopicCreated)
 	bc.bot.Handle(telebot.OnText, bc.handleText)
 	bc.bot.Handle(telebot.OnPhoto, bc.handlePhoto)
 	bc.bot.Handle(telebot.OnDocument, bc.handleDocument)
@@ -105,6 +107,7 @@ func slashMenuCommands() []telebot.Command {
 		{Text: "status", Description: "Ver estado atual da Aurelia"},
 		{Text: "cwd", Description: "Definir diretório de trabalho"},
 		{Text: "topic", Description: "Isolar este tópico em um projeto de memória"},
+		{Text: "group", Description: "Criar o projeto base do grupo"},
 		{Text: "cron", Description: "Gerenciar agendamentos"},
 		{Text: "agents", Description: "Listar agentes disponíveis + modo ativo"},
 		{Text: "memory", Description: "Ver status da memória e criar checkpoints"},
@@ -129,6 +132,7 @@ func helpMessage() string {
 		"/usage — Ver uso de tokens da sessão\n" +
 		"/status — Ver estado atual + trabalho ativo + fila\n" +
 		"/cwd <path> — Definir diretório de trabalho (tópicos herdam do grupo)\n" +
+		"/group init <slug> — Criar o projeto base do grupo (General)\n" +
 		"/topic init <slug> — Isolar este tópico em um projeto de memória\n" +
 		"/cron — Menu de agendamentos com botões\n" +
 		"/agents — Listar perfis de Prompt disponíveis\n" +

@@ -54,6 +54,13 @@ func (bc *BotController) currentCwdForContext(chatID int64, threadID int, userID
 }
 
 func (bc *BotController) setCurrentCwd(chatID int64, threadID int, userID int64, rawPath string) (string, error) {
+	return bc.setCurrentCwdWithSource(chatID, threadID, userID, rawPath, projectbinding.BindingManual)
+}
+
+// setCurrentCwdWithSource is setCurrentCwd with an explicit binding source.
+// Auto-provisioned topic bindings use BindingAuto so the topic reconciler can
+// safely limit its deletion probes to them.
+func (bc *BotController) setCurrentCwdWithSource(chatID int64, threadID int, userID int64, rawPath string, source projectbinding.BindingSource) (string, error) {
 	cwd, err := runtime.ResolveProjectCwd(rawPath)
 	if err != nil {
 		return "", err
@@ -63,7 +70,7 @@ func (bc *BotController) setCurrentCwd(chatID int64, threadID int, userID int64,
 			Key:         projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID},
 			CWD:         cwd,
 			ProjectSlug: runtime.ProjectSlug(cwd),
-			Source:      projectbinding.BindingManual,
+			Source:      source,
 			CreatedBy:   userID,
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -64,12 +64,12 @@ func TestSQLiteStore_ListByUser_ReturnsBindingsForUserOrdered(t *testing.T) {
 	now := time.Now()
 	insert := func(chatID int64, userID int64, cwd string, tOffset time.Duration) {
 		err := store.Set(ctx, ProjectBinding{
-			Key:       ConversationKey{ChatID: chatID, ThreadID: 0},
-			CWD:       cwd,
+			Key:         ConversationKey{ChatID: chatID, ThreadID: 0},
+			CWD:         cwd,
 			ProjectSlug: "-" + cwd,
-			Source:    BindingManual,
-			CreatedBy: userID,
-			CreatedAt: now.Add(tOffset),
+			Source:      BindingManual,
+			CreatedBy:   userID,
+			CreatedAt:   now.Add(tOffset),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -158,6 +158,39 @@ func TestSQLiteStore_ListByUser_RespectsLimitAndDeduplicates(t *testing.T) {
 	}
 	if len(result) != 2 {
 		t.Fatalf("expected 2 unique CWDs after dedup, got %d: %v", len(result), result)
+	}
+}
+
+func TestSQLiteStore_ListAutoTopicsDoesNotDedupe(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "bindings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, binding := range []ProjectBinding{
+		{Key: ConversationKey{ChatID: -100, ThreadID: 1}, CWD: "/repo/topic", ProjectSlug: "-repo-topic", Source: BindingAuto, CreatedBy: 7},
+		{Key: ConversationKey{ChatID: -100, ThreadID: 2}, CWD: "/repo/topic", ProjectSlug: "-repo-topic", Source: BindingAuto, CreatedBy: 7},
+		{Key: ConversationKey{ChatID: -100, ThreadID: 3}, CWD: "/repo/manual", ProjectSlug: "-repo-manual", Source: BindingManual, CreatedBy: 7},
+		{Key: ConversationKey{ChatID: 42, ThreadID: 0}, CWD: "/repo/dm", ProjectSlug: "-repo-dm", Source: BindingAuto, CreatedBy: 7},
+	} {
+		if err := store.Set(ctx, binding); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := store.ListAutoTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result) != 2 {
+		t.Fatalf("expected 2 auto topic bindings (no cwd dedupe), got %d: %v", len(result), result)
+	}
+	for _, binding := range result {
+		if binding.Source != BindingAuto || binding.Key.ThreadID <= 0 {
+			t.Fatalf("unexpected binding in auto topic list: %+v", binding)
+		}
 	}
 }
 

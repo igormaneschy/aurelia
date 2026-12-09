@@ -504,28 +504,55 @@ public document; the authoritative mapping is in
 
 | Topic | Thread ID | cwd | ai-memory project |
 |---|---:|---|---|
-| General | 0 | `/home/<nas-user>/Aurelia/groups/<group-slug>/general` | `personal/aurelia-group` |
-| Topic A | `<thread-id-a>` | `/home/<nas-user>/Aurelia/topics/<topic-a>` | `personal/aurelia-<topic-a>` |
-| Topic B | `<thread-id-b>` | `/home/<nas-user>/Aurelia/topics/<topic-b>` | `personal/aurelia-<topic-b>` |
-| Topic C | `<thread-id-c>` | `/home/<nas-user>/Aurelia/topics/<topic-c>` | `personal/aurelia-<topic-c>` |
-| Topic D | `<thread-id-d>` | `/home/<nas-user>/Aurelia/topics/<topic-d>` | `personal/aurelia-<topic-d>` |
+| General | 0 | `/home/<nas-user>/Aurelia/groups/<group-slug>/general` | `personal/aurelia-<group-slug>-general` |
+| Topic A | `<thread-id-a>` | `/home/<nas-user>/Aurelia/groups/<group-slug>/topics/<topic-a>` | `personal/aurelia-<group-slug>-<topic-a>` |
+| Topic B | `<thread-id-b>` | `/home/<nas-user>/Aurelia/groups/<group-slug>/topics/<topic-b>` | `personal/aurelia-<group-slug>-<topic-b>` |
+| Topic C | `<thread-id-c>` | `/home/<nas-user>/Aurelia/groups/<group-slug>/topics/<topic-c>` | `personal/aurelia-<group-slug>-<topic-c>` |
+| Topic D | `<thread-id-d>` | `/home/<nas-user>/Aurelia/groups/<group-slug>/topics/<topic-d>` | `personal/aurelia-<group-slug>-<topic-d>` |
 
 The DM stays on `/home/<nas-user>/Aurelia` / `personal/aurelia`. These are
 logical project boundaries, not a hard security boundary: the same ai-memory
 server and token can still query other projects when explicitly asked.
 
-For a new topic, use `/topic init <slug>` inside it. The command:
-- accepts accents/spaces and normalizes to a safe slug;
-- creates `<default_cwd>/topics/<slug>`;
-- writes the `.ai-memory.toml` marker with `workspace` from the group marker
-  (default `personal`) and project `aurelia-<slug>`;
-- writes a topic-specific binding and invalidates the overlay cache;
-- is idempotent for the same slug/project and refuses an existing unmarked
-  directory or a conflicting marker.
+A new forum topic is provisioned automatically when Telegram emits
+`forum_topic_created`: the daemon creates
+`<default_cwd>/groups/<group-slug>/topics/<slug>`, writes the marker with the
+group workspace and project `aurelia-<group-slug>-<slug>`, and binds the
+thread. The group slug comes from the General binding
+(`.../groups/<group-slug>/general`); a group without that structure gets a
+deterministic `g<chatID>` namespace.
 
-It requires a group/topic (not DM or General) and the profile `default_cwd`.
-The bot does not need Manage Topics for `/topic init`; that permission is only
-needed if it should create the Telegram topic itself.
+`/topic init <slug>` remains the fallback for topics created while the bot was
+offline or for an explicit project change. It is idempotent: an existing
+binding whose directory basename matches the slug is reused, never moved. It
+refuses an occupied slug, so two topics with the same name cannot share a
+project. `/group init <slug>` creates `groups/<slug>/general` for a new group.
+
+It requires a group/topic (not DM or General); auto-provisioning needs a group
+General binding or the profile `default_cwd`. The bot does not need Manage
+Topics for provisioning; that permission is only needed if it should create or
+delete Telegram topics itself.
+
+### Topic deletion
+
+The Bot API has no `forum_topic_deleted` update and no `getForumTopic` method,
+so Telegram never tells the bot that a topic was removed. A daemon reconciler
+probes every auto-provisioned topic binding (`source=auto`) by calling
+`setMessageReaction` with an empty reaction list on the topic creation message
+(`message_thread_id` equals that message ID). A live topic returns `ok` or
+`REACTION_EMPTY`; a deleted one returns `message to react not found`. Two
+consecutive failed probes are required before cleanup.
+
+On detection the reconciler deletes the binding and clears the session/cwd,
+but preserves the directory. Manual/legacy bindings are never probed. The
+sweep runs every 6h; `AURELIA_TOPIC_RECONCILE_INTERVAL` overrides it (minimum
+1m, forwarded through `aurelia-jail`). Manual purge of the preserved directory
+and its ai-memory project remains an operator decision.
+
+Migration note (2026-12-09): the pre-existing topics and the group General were
+moved to the group-scoped layout, and their ai-memory projects were renamed
+with `ai-memory rename-project` (project IDs, pages, sessions and observations
+preserved). The old flat `~/Aurelia/topics` root is empty and no longer used.
 
 ## 15. Mac desktop over Tailscale (2026-11-07)
 
@@ -793,8 +820,10 @@ re-enabling a local daemon.
 
 ### 16.3 Telegram and desktop sessions
 
-- New Telegram topic: `/topic init <slug>` inside the topic. It creates the
-  directory, marker and binding; the existing topics need no action.
+- New Telegram topic: no action. The daemon provisions the directory, marker
+  and binding on `forum_topic_created`; `/topic init <slug>` is the fallback
+  and is idempotent for existing topics. `/group init <slug>` prepares
+  `groups/<slug>/general` for a new group.
 - New desktop session: create it, then `/cwd <path>`; new sessions do not
   inherit the DM/topic cwd. Use `/status` and `/model` from the composer.
 - Cross-surface context: durable notes go to ai-memory pages/handoffs; the
