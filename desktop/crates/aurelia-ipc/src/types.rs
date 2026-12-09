@@ -58,7 +58,7 @@ pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 pub const UPLOAD_CHUNK_BYTES: usize = 32 * 1024;
 
 /// Optional protocol features declared by the desktop client.
-pub const CLIENT_CAPABILITIES: &[&str] = &["background_runs", "run_reattach", "chunked_uploads"];
+pub const CLIENT_CAPABILITIES: &[&str] = &["background_runs", "run_reattach", "chunked_uploads", "structured_commands"];
 
 /// Image attachment sent to the daemon. Local IPC uses `path`; `data` is the
 /// base64 fallback accepted by the daemon but not used by this client.
@@ -164,6 +164,7 @@ impl IpcMessage {
             chat_id: Some(chat_id),
             user_id: Some(user_id),
             text: Some(text.into()),
+            capabilities: CLIENT_CAPABILITIES.iter().map(|cap| (*cap).to_owned()).collect(),
             ..Self::new(MSG_COMMAND, request_id.into())
         }
     }

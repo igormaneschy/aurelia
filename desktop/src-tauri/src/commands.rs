@@ -1,13 +1,14 @@
 use aurelia_ipc::{
     HistoryMessage, IpcAttachment, IpcClient, IpcEvent, IpcImage, IpcMessage, ProgressPayload,
-    ProjectStatePayload, RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_ERROR,
+    ProjectStatePayload, RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK,
+    EVENT_COMMAND_RESULT, EVENT_ERROR,
     EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST,
     EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED, EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED,
     EVENT_STREAM_CHUNK, EVENT_STREAM_END,
 };
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
@@ -201,14 +202,23 @@ pub async fn get_models(state: State<'_, AppState>) -> Result<Vec<TuiModelEntry>
     parse_event_body(&events, EVENT_MODELS)
 }
 
-/// Runs a slash command (`/status`, `/cwd`, `/model`, `/agents`, `/reset`, …)
-/// and returns the text the daemon produced.
+/// Structured result of a slash command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
+/// Runs a slash command (`/status`, `/usage`, `/cron`, `/stop`, …) and
+/// returns the structured result when the daemon supports it.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn run_command(
     state: State<'_, AppState>,
     chat_id: i64,
     text: String,
-) -> Result<String, String> {
+) -> Result<CommandResult, String> {
     let request_id = state.next_request_id();
     let events = state
         .client
@@ -222,15 +232,26 @@ pub async fn run_command(
         .map_err(|error| error.to_string())?;
 
     let mut output = String::new();
+    let mut structured: Option<CommandResult> = None;
     for event in events {
-        if event.msg_type == EVENT_MESSAGE {
-            if !output.is_empty() {
-                output.push('\n');
+        match event.msg_type.as_str() {
+            EVENT_MESSAGE => {
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                output.push_str(&event.body);
             }
-            output.push_str(&event.body);
+            EVENT_COMMAND_RESULT => {
+                structured = serde_json::from_str(&event.body).ok();
+            }
+            _ => {}
         }
     }
-    Ok(output)
+    Ok(structured.unwrap_or(CommandResult {
+        kind: "text".to_owned(),
+        text: output,
+        data: None,
+    }))
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -16,6 +16,8 @@
   export let onRefresh: () => void = () => {};
   export let onShowProject: () => void = () => {};
   export let onShowStatus: () => void = () => {};
+  export let onShowUsage: () => void = () => {};
+  export let onShowCron: () => void = () => {};
   export let onShowProfiles: () => void = () => {};
   export let onShowHelp: () => void = () => {};
   export let onReset: () => void | Promise<void> = () => {};
@@ -173,6 +175,8 @@
   <div class="sidebar-actions">
     <button on:click={onShowProject}>Projeto</button>
     <button on:click={onShowStatus}>Status</button>
+    <button on:click={onShowUsage}>Uso</button>
+    <button on:click={onShowCron}>Cron</button>
     <button on:click={onShowProfiles}>Perfis</button>
     <button on:click={onShowHelp}>Ajuda</button>
     <button on:click={onReset} disabled={running}>Reset</button>

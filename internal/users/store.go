@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // Store loads and persists profiles.
@@ -34,6 +35,38 @@ func (s *Store) Save(p *Profile) error {
 // Resolver returns the underlying path resolver.
 func (s *Store) Resolver() *Resolver {
 	return s.resolver
+}
+
+// EnsureProfile returns the existing profile, or creates a minimal one from
+// defaults when none exists. Existing onboarding data is never overwritten.
+func (s *Store) EnsureProfile(userID int64, defaults *Profile) (*Profile, error) {
+	existing, err := s.Get(userID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return existing, nil
+	}
+	profile := Profile{}
+	if defaults != nil {
+		profile = *defaults
+	}
+	profile.UserID = userID
+	if profile.Name == "" {
+		profile.Name = "Desktop"
+	}
+	if profile.Language == "" {
+		profile.Language = "pt"
+	}
+	now := time.Now()
+	if profile.OnboardedAt.IsZero() {
+		profile.OnboardedAt = now
+	}
+	profile.LastSeenAt = now
+	if err := s.Save(&profile); err != nil {
+		return nil, err
+	}
+	return &profile, nil
 }
 
 // Exists checks whether a profile exists for the user.

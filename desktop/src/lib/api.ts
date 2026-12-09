@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CommandResult,
   DaemonStatus,
   HistoryMessage,
   ModelEntry,
@@ -32,7 +33,7 @@ export const api = {
     invoke<ProjectState>("get_project_state", { chat_id }),
   getModels: () => invoke<ModelEntry[]>("get_models"),
   runCommand: (chat_id: number, text: string) =>
-    invoke<string>("run_command", { chat_id, text }),
+    invoke<CommandResult>("run_command", { chat_id, text }),
   sendMessage: (
     chat_id: number,
     text: string,

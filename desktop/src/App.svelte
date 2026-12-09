@@ -39,9 +39,12 @@
   import {
     DM_CHAT_ID,
     type ChatMessage,
+    type CommandResult,
+    type CronListData,
     type ProgressPayload,
     type SessionInfo,
     type StreamPayload,
+    type UsageData,
   } from "./lib/types";
 
   let showProject = false;
@@ -441,9 +444,10 @@
     }
 
     const trimmed = text.trim();
-    if (/^\/(help|status|model|cwd|mode|agents|reset|new)(\s|$)/i.test(trimmed)) {
+    if (/^\/(help|status|model|cwd|mode|agents|reset|new|usage|cron|stop)(\s|$)/i.test(trimmed)) {
       try {
-        const response = await api.runCommand(session.chat_id, trimmed);
+        const result = await api.runCommand(session.chat_id, trimmed);
+        const response = result.text;
         if (/^\/(reset|new)(\s|$)/i.test(trimmed)) {
           notify("info", response || "Sessão reiniciada.");
           await loadHistory(session.chat_id);
@@ -600,7 +604,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, `/cwd ${path}`);
+      const result = await api.runCommand(session.chat_id, `/cwd ${path}`);
+      const response = result.text;
       notify("info", response || "Projeto atualizado.");
       await refreshProject(session.chat_id);
     } catch (error) {
@@ -613,7 +618,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/cwd clear");
+      const result = await api.runCommand(session.chat_id, "/cwd clear");
+      const response = result.text;
       notify("info", response || "Projeto removido.");
       await refreshProject(session.chat_id);
     } catch (error) {
@@ -626,7 +632,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, `/model ${provider}/${id}`);
+      const result = await api.runCommand(session.chat_id, `/model ${provider}/${id}`);
+      const response = result.text;
       notify("info", response || "Modelo atualizado.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -640,7 +647,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/model auto");
+      const result = await api.runCommand(session.chat_id, "/model auto");
+      const response = result.text;
       notify("info", response || "Modelo PI default ativado.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -654,7 +662,54 @@
     if (!session) return;
     try {
       modalTitle = "Status";
-      modalBody = (await api.runCommand(session.chat_id, "/status")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/status")).text || "Sem resposta.";
+    } catch (error) {
+      notify("error", friendlyError(error));
+    }
+  }
+
+  function formatUsageResult(result: CommandResult): string {
+    const data = result.data as UsageData | undefined;
+    if (!data) return result.text;
+    return [
+      `🧠 Contexto: ${data.context_tokens} / ${data.context_window} tokens (${data.context_usage_pct.toFixed(0)}%)`,
+      `💵 Custo acumulado: $${data.cost_usd.toFixed(4)}`,
+      `📊 Billing: in ${data.input_tokens} · out ${data.output_tokens} tokens`,
+      `Respostas: ${data.assistant_messages} · Mensagens: ${data.total_messages}`,
+    ].join("\n");
+  }
+
+  function formatCronResult(result: CommandResult): string {
+    const data = result.data as CronListData | undefined;
+    if (!data?.jobs) return result.text;
+    if (data.jobs.length === 0) return "Nenhum job agendado.";
+    return data.jobs
+      .map(
+        (job) =>
+          `• ${job.id} · ${job.schedule} · ${job.active ? "active" : "paused"}\n  ${job.prompt}`,
+      )
+      .join("\n");
+  }
+
+  async function showUsage() {
+    const session = get(activeSession);
+    if (!session) return;
+    try {
+      const result = await api.runCommand(session.chat_id, "/usage");
+      modalTitle = "Uso da sessão";
+      modalBody = formatUsageResult(result);
+    } catch (error) {
+      notify("error", friendlyError(error));
+    }
+  }
+
+  async function showCron() {
+    const session = get(activeSession);
+    if (!session) return;
+    try {
+      const result = await api.runCommand(session.chat_id, "/cron list");
+      modalTitle = "Cron jobs";
+      modalBody = formatCronResult(result);
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -665,7 +720,7 @@
     if (!session) return;
     try {
       modalTitle = "Perfis";
-      modalBody = (await api.runCommand(session.chat_id, "/agents")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/agents")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -676,7 +731,7 @@
     if (!session) return;
     try {
       modalTitle = "Ajuda";
-      modalBody = (await api.runCommand(session.chat_id, "/help")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/help")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -693,7 +748,8 @@
     if (!accepted) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/reset");
+      const result = await api.runCommand(session.chat_id, "/reset");
+      const response = result.text;
       notify("info", response || "Sessão reiniciada.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -758,6 +814,8 @@
     onRefresh={refreshAll}
     onShowProject={openProjectPanel}
     onShowStatus={showStatus}
+    onShowUsage={showUsage}
+    onShowCron={showCron}
     onShowProfiles={showProfiles}
     onShowHelp={showHelp}
     onReset={resetSession}

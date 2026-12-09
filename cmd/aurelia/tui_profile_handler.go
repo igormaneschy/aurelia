@@ -67,7 +67,10 @@ func tuiSetOrQueryMode(a *app, userID int64, args string) string {
 		return fmt.Sprintf("❌ Error loading user profile: %s", err)
 	}
 	if profile == nil {
-		return "❌ User profile not found. Complete Telegram onboarding first."
+		profile, err = store.EnsureProfile(userID, &users.Profile{Name: "Desktop", Language: "pt", IsOwner: true})
+		if err != nil {
+			return fmt.Sprintf("❌ Error creating user profile: %s", err)
+		}
 	}
 
 	if args == "" {

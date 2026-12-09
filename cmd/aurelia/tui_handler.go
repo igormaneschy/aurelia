@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/commandresult"
 	"github.com/igormaneschy/aurelia/internal/ipc"
 	"github.com/igormaneschy/aurelia/internal/localrun"
 	"github.com/igormaneschy/aurelia/internal/memorycontext"
@@ -123,25 +124,51 @@ func handleTUICommand(ctx context.Context, a *app, msg ipc.IPCMessage, emit func
 		threadID = 0
 	}
 
-	var response string
+	var response, kind string
+	var data any
 
 	switch {
 	case text == "/help" || text == "help":
-		response = buildTUIHelp()
+		response, kind = buildTUIHelp(), "help"
 	case text == "/model" || strings.HasPrefix(text, "/model "):
-		response = handleTUIModel(ctx, a, chatID, threadID, userID, text)
+		response, kind = handleTUIModel(ctx, a, chatID, threadID, userID, text), "model"
 	case strings.HasPrefix(text, "/cwd"):
-		response = handleTUICwd(ctx, a, chatID, threadID, userID, text)
+		response, kind = handleTUICwd(ctx, a, chatID, threadID, userID, text), "cwd"
 	case text == "/mode" || strings.HasPrefix(text, "/mode "):
-		response = handleTUIMode(a, userID, text)
+		response, kind = handleTUIMode(a, userID, text), "mode"
 	case text == "/agents" || strings.HasPrefix(text, "/agents "):
-		response = handleTUIAgents(a, userID, text)
+		response, kind = handleTUIAgents(a, userID, text), "agents"
+	case text == "/usage" || strings.HasPrefix(text, "/usage "):
+		var usage *commandresult.Usage
+		response, usage = handleTUIUsage(ctx, a, chatID, threadID, userID)
+		kind, data = "usage", usage
+	case text == "/cron" || strings.HasPrefix(text, "/cron "):
+		response, kind, data = handleTUICron(ctx, a, userID, text)
+	case text == "/stop" || strings.HasPrefix(text, "/stop "):
+		canceled := a.localRuns != nil && a.localRuns.Cancel(chatID, "")
+		if canceled {
+			response = "🛑 Execução cancelada."
+		} else {
+			response = "Nenhuma execução ativa."
+		}
+		kind, data = "stop", commandresult.Stop{Cancelled: canceled}
 	case text == "/reset" || text == "/new":
 		response = handleTUIReset(a, chatID, threadID, userID)
 	case strings.HasPrefix(text, "/status"):
-		response = handleTUIStatus(ctx, a, chatID, threadID, userID)
+		response, kind = handleTUIStatus(ctx, a, chatID, threadID, userID), "status"
 	default:
-		response = fmt.Sprintf("Unknown command: %s", text)
+		response, kind = fmt.Sprintf("Unknown command: %s", text), "unknown"
+	}
+
+	if hasCapability(msg.Capabilities, "structured_commands") && kind != "" {
+		payload, err := json.Marshal(commandresult.New(kind, response, data))
+		if err != nil {
+			return emitSessionError(emit, msg.RequestID, "failed to encode command result")
+		}
+		if err := emit(ipc.IPCEvent{Type: ipc.EventTypeCommandResult, Body: string(payload), RequestID: msg.RequestID}); err != nil {
+			return err
+		}
+		return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
 	}
 
 	if err := emit(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: response, RequestID: msg.RequestID}); err != nil {
@@ -158,6 +185,9 @@ Type a message and press Enter to chat.
 Commands:
 - /help — show this help
 - /status — show daemon, model, cwd, and session status
+- /usage — show context, tokens, and cost for the active session
+- /stop — cancel the active local run
+- /cron — list scheduled jobs (review/pause/resume/del)
 - /model — list available models
 - /model <name> — switch model
 - /model auto — use PI automatic model selection
