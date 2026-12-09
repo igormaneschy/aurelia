@@ -127,6 +127,15 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 		return
 	}
 	if lcResult := s.applyLifecycle(reservedCtx, &req, input.chatID, input.threadID, input.userID, ownership); lcResult.SkipExecution {
+		if lcResult.OwnerLost {
+			// The run was superseded while lifecycle was evaluating. Close it
+			// as a cancellation (not a lifecycle failure) and leave the
+			// user-facing reply to the newer run.
+			if runLogStarted {
+				s.cancelLifecycleLostRunLog(input, ownership)
+			}
+			return
+		}
 		log.Printf("lifecycle: execution skipped for chat=%d: %s", input.chatID, lcResult.ErrorMessage)
 		if runLogStarted {
 			s.recordPipelineEvent(input.chatID, input.threadID, input.userID,
@@ -150,6 +159,23 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 	}
 
 	s.executeAsync(reservedCtx, input.chatID, input.threadID, input.messageID, req, userText, input.userID, input.isPrivateChat, warnThreshold, critThreshold, runLogStarted, ownership)
+}
+
+// cancelLifecycleLostRunLog closes a run that was superseded while lifecycle
+// was evaluating. The owner is already superseded, so finalization must be
+// claimed before recording: an unclaimed recordPipelineEvent would be gated
+// out by the same ownership check that produced OwnerLost.
+func (s *Service) cancelLifecycleLostRunLog(input pipelineInput, ownership runOwnership) {
+	if ownership.owner != nil && ownership.owner.runLogState != nil {
+		ownership.runID = ownership.owner.runLogState.runID
+	}
+	claimed, ok := s.claimRunFinalization(input.chatID, input.threadID, input.userID, ownership)
+	if !ok {
+		return
+	}
+	s.recordPipelineEvent(input.chatID, input.threadID, input.userID,
+		observability.NewEvent("", observability.PhaseRunCanceled, "owner_lost_after_lifecycle"), claimed)
+	s.completeRunLog(input.chatID, input.threadID, input.userID, runlog.RunCanceled, "", "owner_lost_after_lifecycle", claimed)
 }
 
 // cancelStartedRunLog closes a run whose owner was lost after Start. It uses

@@ -29,16 +29,35 @@ type lifecycleDecisionResult struct {
 	Decision      session.Decision
 	ModifiedReq   *bridge.Request // non-nil when the request was modified
 	SkipExecution bool            // true when the query should not proceed (critical failure)
+	OwnerLost     bool            // true when the active run was superseded before lifecycle
 	ErrorMessage  string          // user-facing message when SkipExecution
 }
 
-func (s *Service) sendLifecycleNotice(chatID int64, threadID int, message string) {
+func (s *Service) sendLifecycleNotice(chatID int64, threadID int, userID int64, kind, message string, owners ...runOwnership) {
 	if s.output == nil {
 		return
 	}
 	if _, err := s.output.SendText(chatID, threadID, message); err != nil {
 		log.Printf("lifecycle: send notice failed chat=%d thread=%d: %s", chatID, threadID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		return
 	}
+	s.recordLifecycleNotice(chatID, threadID, userID, kind, message, owners...)
+}
+
+// recordLifecycleNotice persists the sanitized text of a user-visible
+// lifecycle/status message in the active runlog (AUR-045). Lifecycle events
+// are outside the bounded bridge-telemetry budget, so the notice stays
+// auditable even when compaction/tool telemetry is dropped.
+func (s *Service) recordLifecycleNotice(chatID int64, threadID int, userID int64, kind, message string, owners ...runOwnership) {
+	if s.runLog == nil || kind == "" {
+		return
+	}
+	ev := observability.NewEvent("", observability.PhaseSessionLifecycle, fmt.Sprintf("notice=%s", kind))
+	ev.MetadataJSON = telemetryMetadata(map[string]any{
+		"kind": kind,
+		"text": sanitizeForPersistence(message, maxRunlogErrorRunes),
+	})
+	s.recordPipelineEvent(chatID, threadID, userID, ev, firstRunOwnership(owners))
 }
 
 // applyLifecycle evaluates session health and applies the lifecycle decision
@@ -58,28 +77,28 @@ func (s *Service) sendLifecycleNotice(chatID int64, threadID int, message string
 func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatID int64, threadID int, userID int64, owners ...runOwnership) lifecycleDecisionResult {
 	ownership := firstRunOwnership(owners)
 	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
-		return lifecycleDecisionResult{SkipExecution: true}
+		return lifecycleDecisionResult{SkipExecution: true, OwnerLost: true}
 	}
 	if s.config == nil {
-		return lifecycleDecisionResult{
-			Decision: session.Decision{
-				State:  session.HealthHealthy,
-				Action: session.ActionContinue,
-				Reason: "lifecycle unavailable: missing config",
-			},
+		dec := session.Decision{
+			State:  session.HealthHealthy,
+			Action: session.ActionContinue,
+			Reason: "lifecycle unavailable: missing config",
 		}
+		s.recordLifecycleDecision(chatID, threadID, userID, dec, ownership)
+		return lifecycleDecisionResult{Decision: dec}
 	}
 
 	// Get lifecycle policy from config
 	lc := s.config.SessionLifecycle
 	if !lc.Enabled {
-		return lifecycleDecisionResult{
-			Decision: session.Decision{
-				State:  session.HealthHealthy,
-				Action: session.ActionContinue,
-				Reason: "lifecycle disabled",
-			},
+		dec := session.Decision{
+			State:  session.HealthHealthy,
+			Action: session.ActionContinue,
+			Reason: "lifecycle disabled",
 		}
+		s.recordLifecycleDecision(chatID, threadID, userID, dec, ownership)
+		return lifecycleDecisionResult{Decision: dec}
 	}
 
 	policy := lc.LifecyclePolicy()
@@ -92,7 +111,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 	}
 	signals = s.enrichLifecycleSignals(ctx, req, signals)
 	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
-		return lifecycleDecisionResult{SkipExecution: true}
+		return lifecycleDecisionResult{SkipExecution: true, OwnerLost: true}
 	}
 
 	// Evaluate base lifecycle, then apply token guard for active large sessions.
@@ -101,7 +120,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 
 	if dec.Action == session.ActionContinue && signals.Active && signals.ContextUsagePct > 0 {
 		if warnPct := longSessionAttentionPct(policy); warnPct > 0 && signals.ContextUsagePct >= float64(warnPct) {
-			s.maybeNudgeLongSession(chatID, threadID, userID, signals.ContextTokens, signals.ContextWindow, signals.ContextUsagePct)
+			s.maybeNudgeLongSession(chatID, threadID, userID, signals.ContextTokens, signals.ContextWindow, signals.ContextUsagePct, ownership)
 		}
 		if guardDec, escalated := s.tokenGuard.Evaluate(sessionKey, signals.ContextUsagePct, policy); escalated {
 			dec = guardDec
@@ -137,13 +156,13 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 	case session.ActionCompact:
 		// Notify user about context preparation (per Long Flow UX v2, avoid
 		// technical compaction language in user-facing messages).
-		s.sendLifecycleNotice(chatID, threadID, lifecycleCompactMessage)
+		s.sendLifecycleNotice(chatID, threadID, userID, "compact_start", lifecycleCompactMessage, ownership)
 
 		result, err := s.compactSession(ctx, chatID, threadID, userID, req.Options, ownership)
 		if err != nil {
 			safeErr := sanitizeForPersistence(err.Error(), maxRunlogErrorRunes)
 			log.Printf("lifecycle: compaction failed for chat=%d: %s — falling back to cold resume", chatID, safeErr)
-			s.sendLifecycleNotice(chatID, threadID, lifecycleCompactFailedMessage)
+			s.sendLifecycleNotice(chatID, threadID, userID, "compact_failed", lifecycleCompactFailedMessage, ownership)
 			s.withRunOwnership(chatID, threadID, userID, owners, func() {
 				if s.sessions != nil {
 					s.sessions.MarkFailure(chatID, threadID, userID, "compaction failed")
@@ -198,7 +217,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 		// rotate_after or PI compaction fails to bound growth in time.
 		// Notify user about session rotation (per Long Flow UX v2, avoid
 		// technical terms and old lifecycle language in user-facing messages).
-		s.sendLifecycleNotice(chatID, threadID, lifecycleRotateMessage)
+		s.sendLifecycleNotice(chatID, threadID, userID, "rotate_start", lifecycleRotateMessage, ownership)
 
 		result, err := s.rotateSession(ctx, chatID, threadID, userID, req.Options)
 		if err != nil {
@@ -207,9 +226,9 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 			// Show billing-specific message if provider is out of credits.
 			// Skip MarkFailure for billing errors — they're provider issues, not session failures.
 			if isBillingError(err.Error()) {
-				s.sendLifecycleNotice(chatID, threadID, "⚠️ Provider sem créditos. Troque com `/model`.")
+				s.sendLifecycleNotice(chatID, threadID, userID, "provider_no_credits", "⚠️ Provider sem créditos. Troque com `/model`.", ownership)
 			} else {
-				s.sendLifecycleNotice(chatID, threadID, lifecycleRotateFailedMessage)
+				s.sendLifecycleNotice(chatID, threadID, userID, "rotate_failed", lifecycleRotateFailedMessage, ownership)
 				s.withRunOwnership(chatID, threadID, userID, owners, func() {
 					if s.sessions != nil {
 						s.sessions.MarkFailure(chatID, threadID, userID, "rotation failed")
@@ -251,7 +270,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 			s.tokenGuard.Reset(sessionKey)
 		}
 
-		s.sendLifecycleNotice(chatID, threadID, lifecycleRotateSuccessMessage)
+		s.sendLifecycleNotice(chatID, threadID, userID, "rotate_success", lifecycleRotateSuccessMessage, ownership)
 
 		// Update session store with new session file. SetSession already marks
 		// active=true, and we continue from the compacted session instead of
@@ -524,7 +543,7 @@ func longSessionAttentionPct(policy session.LifecyclePolicy) int {
 // — the decision stays with the user and TokenGuard remains the only emergency
 // fallback. The nudge is claimed atomically in the session store, so concurrent
 // runs cannot duplicate it.
-func (s *Service) maybeNudgeLongSession(chatID int64, threadID int, userID int64, contextTokens, contextWindow int, contextPct float64) {
+func (s *Service) maybeNudgeLongSession(chatID int64, threadID int, userID int64, contextTokens, contextWindow int, contextPct float64, owners ...runOwnership) {
 	if s == nil || s.sessions == nil || s.output == nil {
 		return
 	}
@@ -543,7 +562,9 @@ func (s *Service) maybeNudgeLongSession(chatID int64, threadID int, userID int64
 	if _, err := s.output.SendText(chatID, threadID, msg); err != nil {
 		log.Printf("pipeline: SendText(long-session nudge) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		s.sessions.ReleaseLongSessionNudge(chatID, threadID, userID, claim)
+		return
 	}
+	s.recordLifecycleNotice(chatID, threadID, userID, "long_session_nudge", msg, owners...)
 }
 
 // EvaluatePendingNudgesAtStartup evaluates long-session nudge eligibility once

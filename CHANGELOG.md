@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.2] - 2026-12-09
+
+### Fixed
+- **Auditoria de lifecycle no runlog (AUR-045).** As decisões de lifecycle,
+  incluindo `lifecycle disabled` e config ausente, ficam no runlog; o texto
+  sanitizado dos avisos entregues ao utilizador (compactação, rotação, nudge de
+  sessão longa, provider sem créditos) é gravado com `kind` estável. Um run
+  superseded durante o lifecycle passa a fechar como `RunCanceled`/
+  `owner_lost_after_lifecycle`, não como falha de lifecycle.
+
 ## [0.59.1] - 2026-12-09
 
 ### Fixed
