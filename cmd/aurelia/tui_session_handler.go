@@ -141,13 +141,13 @@ func handleTUISessions(ctx context.Context, a *app, msg ipc.IPCMessage, emit fun
 	userID := tuiPersonaUserID(a)
 	payload := make([]sessionJSON, 0, len(sessions))
 	for _, s := range sessions {
-		count := 0
-		if hist, err := loadTUIHistory(ctx, a, s.ChatID, 0, userID); err == nil {
-			count = len(hist)
-		}
 		sessionFile, active := "", false
 		if a.sessions != nil {
 			sessionFile, active = a.sessions.SessionState(s.ChatID, 0, userID)
+		}
+		count := 0
+		if hist, err := loadTUIHistoryForFile(ctx, a, s.ChatID, 0, userID, sessionFile); err == nil {
+			count = len(hist)
 		}
 		payload = append(payload, sessionJSON{
 			ChatID:       s.ChatID,
