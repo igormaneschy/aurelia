@@ -31,7 +31,14 @@ func loadTUIHistory(ctx context.Context, a *app, chatID int64, threadID int, use
 		return []bridge.SessionHistoryMessage{}, nil
 	}
 	sessionFile := a.sessions.GetSession(chatID, threadID, userID)
-	if sessionFile == "" {
+	return loadTUIHistoryForFile(ctx, a, chatID, threadID, userID, sessionFile)
+}
+
+// loadTUIHistoryForFile loads history for an already-resolved session file.
+// Callers that only need a message count must pass the read-only
+// SessionState result so listing sessions does not touch lastSeen.
+func loadTUIHistoryForFile(ctx context.Context, a *app, chatID int64, threadID int, userID int64, sessionFile string) ([]bridge.SessionHistoryMessage, error) {
+	if a == nil || a.bridge == nil || a.sessions == nil || sessionFile == "" {
 		return []bridge.SessionHistoryMessage{}, nil
 	}
 

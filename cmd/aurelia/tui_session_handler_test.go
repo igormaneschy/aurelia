@@ -571,3 +571,37 @@ func TestTUIHandler_SessionCreateConcurrentAllocation(t *testing.T) {
 		}
 	}
 }
+func TestTUISessionsUsePersonaAndReportColdState(t *testing.T) {
+	a, ctx, cleanup := testApp(t)
+	defer cleanup()
+	a.config.DefaultPersonaUserID = 4242
+
+	sess, err := a.tuiSessions.Create(ctx, ipc.ReservedTUIChatID-1, "cold")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	a.sessions.SetSession(sess.ChatID, 0, 4242, "/tmp/persona-cold.jsonl")
+	a.sessions.DeactivateSession(sess.ChatID, 0, 4242)
+
+	handler := makeTUIHandler(a)
+	te := &testEmit{}
+	if err := handler(ctx, ipc.IPCMessage{Type: ipc.MsgTypeSessions}, te.emit); err != nil {
+		t.Fatalf("list handler error: %v", err)
+	}
+
+	var sessions []sessionJSON
+	for _, ev := range te.events {
+		if ev.Type != ipc.EventTypeSessions {
+			continue
+		}
+		if err := json.Unmarshal([]byte(ev.Body), &sessions); err != nil {
+			t.Fatalf("unmarshal sessions: %v", err)
+		}
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("got %d sessions, want 1", len(sessions))
+	}
+	if !sessions[0].Cold || sessions[0].Active {
+		t.Fatalf("session state = cold:%v active:%v, want cold only", sessions[0].Cold, sessions[0].Active)
+	}
+}

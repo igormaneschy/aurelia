@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.60.0] - 2026-12-09
+
+### Added
+- **Paridade Desktop — identidade e sessões frias (AUR-014/015).** O Desktop
+  passa a ler sessões com o `PersonaUserID` canónico. O aviso de retoma do
+  Telegram deixa de notificar IDs locais (TUI/Desktop) e o Desktop mostra um
+  banner informativo quando a sessão seleccionada está interrompida/fria, sem
+  retoma automática.
+
 ## [0.59.3] - 2026-12-09
 
 ### Added

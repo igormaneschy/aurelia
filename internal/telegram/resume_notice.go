@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/igormaneschy/aurelia/internal/session"
 	"gopkg.in/telebot.v3"
 )
 
@@ -25,7 +26,7 @@ func (bc *BotController) NotifyRecentInterruptedSessions(maxAge time.Duration) {
 	if bc == nil || bc.bot == nil || bc.sessions == nil {
 		return
 	}
-	for _, info := range bc.sessions.RecentColdSessions(maxAge) {
+	for _, info := range telegramNotifiableColdSessions(bc.sessions.RecentColdSessions(maxAge)) {
 		text := "⚠️ Fui reiniciado durante uma execução recente.\n\n" +
 			"Posso retomar a sessão anterior com segurança em modo frio. " +
 			"Envie `continuar` para retomar, ou mande uma nova instrução."
@@ -33,6 +34,20 @@ func (bc *BotController) NotifyRecentInterruptedSessions(maxAge time.Duration) {
 			log.Printf("resume notice: failed to notify chat=%d thread=%d user=%d: %v", info.ChatID, info.ThreadID, info.UserID, err)
 		}
 	}
+}
+
+// telegramNotifiableColdSessions drops local TUI/Desktop sessions (negative
+// chat IDs). Telegram must never try to notify a chat that only exists in the
+// local session namespace.
+func telegramNotifiableColdSessions(infos []session.Info) []session.Info {
+	out := make([]session.Info, 0, len(infos))
+	for _, info := range infos {
+		if info.ChatID <= 0 {
+			continue
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 func isContinueResumeText(text string) bool {

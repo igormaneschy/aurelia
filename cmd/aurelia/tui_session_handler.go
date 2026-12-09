@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/igormaneschy/aurelia/internal/ipc"
@@ -124,6 +123,8 @@ type sessionJSON struct {
 	ChatID       int64  `json:"chat_id"`
 	Name         string `json:"name"`
 	MessageCount int    `json:"message_count"`
+	Active       bool   `json:"active"`
+	Cold         bool   `json:"cold"`
 }
 
 // handleTUISessions lists all TUI local sessions.
@@ -137,17 +138,23 @@ func handleTUISessions(ctx context.Context, a *app, msg ipc.IPCMessage, emit fun
 		return emitSessionError(emit, msg.RequestID, fmt.Sprintf("list sessions: %s", err))
 	}
 
-	userID := int64(os.Getuid())
+	userID := tuiPersonaUserID(a)
 	payload := make([]sessionJSON, 0, len(sessions))
 	for _, s := range sessions {
+		sessionFile, active := "", false
+		if a.sessions != nil {
+			sessionFile, active = a.sessions.SessionState(s.ChatID, 0, userID)
+		}
 		count := 0
-		if hist, err := loadTUIHistory(ctx, a, s.ChatID, 0, userID); err == nil {
+		if hist, err := loadTUIHistoryForFile(ctx, a, s.ChatID, 0, userID, sessionFile); err == nil {
 			count = len(hist)
 		}
 		payload = append(payload, sessionJSON{
 			ChatID:       s.ChatID,
 			Name:         s.Name,
 			MessageCount: count,
+			Active:       active,
+			Cold:         sessionFile != "" && !active,
 		})
 	}
 

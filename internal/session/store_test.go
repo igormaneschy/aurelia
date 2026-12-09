@@ -312,3 +312,24 @@ func TestMarkLongSessionNudged_OneShotAndResetOnNewSession(t *testing.T) {
 		t.Fatal("unknown conversation must fail closed")
 	}
 }
+func TestSessionStateDoesNotTouchLastSeen(t *testing.T) {
+	s := NewStore()
+	s.SetSession(1, 0, 100, "/tmp/session-state.jsonl")
+	key := SessionKey{ChatID: 1, ThreadID: 0, UserID: 100}
+
+	s.mu.Lock()
+	s.sessions[key].lastSeen = time.Now().Add(-time.Hour)
+	s.mu.Unlock()
+
+	file, active := s.SessionState(1, 0, 100)
+	if file != "/tmp/session-state.jsonl" || !active {
+		t.Fatalf("SessionState = %q/%v, want file/active", file, active)
+	}
+
+	s.mu.RLock()
+	lastSeen := s.sessions[key].lastSeen
+	s.mu.RUnlock()
+	if time.Since(lastSeen) < 59*time.Minute {
+		t.Fatalf("SessionState touched lastSeen (age %v)", time.Since(lastSeen))
+	}
+}
