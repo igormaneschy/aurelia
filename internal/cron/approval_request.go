@@ -35,7 +35,7 @@ func approvalRequestFingerprint(request bridge.Request) (string, error) {
 	security := *request.Options.Security
 	security.RequestID = ""
 	policy := approvalRequestPolicy{
-		Version:         1,
+		Version:         2,
 		Command:         request.Command,
 		Prompt:          request.Prompt,
 		Provider:        request.Options.Provider,

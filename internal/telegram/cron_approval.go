@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -38,15 +39,35 @@ func formatCronApproval(review *cron.ApprovalReview) (string, error) {
 	if prompt == "" {
 		prompt = job.Prompt
 	}
-	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n\nATENÇÃO: se o horário já passou, o job pode executar imediatamente. O bridge adiciona as ferramentas web code_search, fetch_content e get_search_content quando não forem negadas; elas acessam a rede. Ferramentas MCP estão bloqueadas nesta versão; esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
+	mcpServers := "nenhum"
+	if len(review.MCPServers) > 0 {
+		mcpServers = strings.Join(review.MCPServers, ", ") + " (config " + shortApprovalHash(review.MCPConfigHash) + ")"
+	}
+	memoryAdmin := "não"
+	if review.AllowMemoryAdmin {
+		memoryAdmin = "sim"
+	}
+	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n\nATENÇÃO: se o horário já passou, o job pode executar imediatamente. O bridge adiciona as ferramentas web code_search, fetch_content e get_search_content quando não forem negadas; elas acessam a rede. Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas. Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
 		job.ID, job.OwnerUserID, destination, job.ScheduleType, schedule,
 		job.Timezone, job.AgentName, model, provider, review.Security.Cwd, prompt, review.Security.Profile,
 		review.Security.Mode, strings.Join(review.AllowedTools, ", "), strings.Join(review.DeniedTools, ", "),
+		mcpServers, memoryAdmin,
 		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "))
 	if len(text) > 3500 || containsHiddenReviewCharacters(text) {
 		return "", fmt.Errorf("cron job cannot be displayed in full for approval")
 	}
 	return text, nil
+}
+
+func shortApprovalHash(hash string) string {
+	hash = strings.TrimSpace(hash)
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	if hash == "" {
+		return "n/a"
+	}
+	return hash
 }
 
 func containsHiddenReviewCharacters(text string) bool {
@@ -67,7 +88,8 @@ func (bc *BotController) sendCronReview(c telebot.Context, jobID string) error {
 	defer cancel()
 	review, err := bc.cronReviews.Begin(ctx, jobID, owner)
 	if err != nil {
-		return c.Send("Não foi possível revisar esse agendamento. Confira o ID completo e o proprietário.")
+		log.Printf("cron review for job %s failed: %v", jobID, err)
+		return c.Send("Não foi possível revisar esse agendamento. Confira o ID completo, o proprietário e a configuração de MCP.")
 	}
 	text, err := formatCronApproval(review)
 	if err != nil {

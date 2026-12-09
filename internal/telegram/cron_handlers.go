@@ -10,8 +10,8 @@ import (
 )
 
 type CronCommandService interface {
-	AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string) (string, error)
-	AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string) (string, error)
+	AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant cron.CapabilityGrant) (string, error)
+	AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant cron.CapabilityGrant) (string, error)
 	ListJobs(ctx context.Context, chatID int64) ([]cron.CronJob, error)
 	ListJobsByOwner(ctx context.Context, ownerUserID string) ([]cron.CronJob, error)
 	PauseJobByOwner(ctx context.Context, ownerUserID, jobID string) error
@@ -50,7 +50,11 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 		if len(args) < 2 {
 			return cronUsage(), nil
 		}
-		jobID, err := h.service.AddRecurringJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), tzName)
+		grant, err := parseCronGrantFlags(args[2:])
+		if err != nil {
+			return "", err
+		}
+		jobID, err := h.service.AddRecurringJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), tzName, grant)
 		if err != nil {
 			return "", err
 		}
@@ -60,7 +64,11 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 		if len(args) < 2 {
 			return cronUsage(), nil
 		}
-		jobID, err := h.service.AddOnceJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"))
+		grant, err := parseCronGrantFlags(args[2:])
+		if err != nil {
+			return "", err
+		}
+		jobID, err := h.service.AddOnceJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), grant)
 		if err != nil {
 			return "", err
 		}
@@ -98,7 +106,7 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 }
 
 func cronUsage() string {
-	return "Uso: /cron list | /cron review <id completo> | /cron revoke <id completo> | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] | /cron pause <id> | /cron resume <id> | /cron del <id>"
+	return "Uso: /cron list | /cron review <id completo> | /cron revoke <id completo> | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron pause <id> | /cron resume <id> | /cron del <id>"
 }
 
 func splitCronArgs(input string) []string {
@@ -142,6 +150,29 @@ func parseFlagValue(args []string, name string) string {
 	return ""
 }
 
+func parseCronGrantFlags(args []string) (cron.CapabilityGrant, error) {
+	var grant cron.CapabilityGrant
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--mcp-server":
+			if i+1 >= len(args) {
+				return grant, fmt.Errorf("--mcp-server requires a server name")
+			}
+			grant.MCPServers = append(grant.MCPServers, args[i+1])
+			i++
+		case "--mcp-servers":
+			if i+1 >= len(args) {
+				return grant, fmt.Errorf("--mcp-servers requires a comma-separated list")
+			}
+			grant.MCPServers = append(grant.MCPServers, strings.Split(args[i+1], ",")...)
+			i++
+		case "--allow-memory-admin":
+			grant.AllowMemoryAdmin = true
+		}
+	}
+	return grant, nil
+}
+
 func formatCronJobs(jobs []cron.CronJob) string {
 	if len(jobs) == 0 {
 		return "Nenhum job cron cadastrado neste chat."
@@ -161,7 +192,14 @@ func formatCronJobs(jobs []cron.CronJob) string {
 		if job.ApprovalRecorded {
 			review = "revisão registrada; sujeita à validação ao executar"
 		}
-		lines = append(lines, fmt.Sprintf("- `%s` [%s] active=%t status=%s (%s) schedule=%s%s prompt=%s", job.ID, job.ScheduleType, job.Active, job.LastStatus, review, schedule, cwd, job.Prompt))
+		grant := ""
+		if len(job.MCPServers) > 0 {
+			grant = fmt.Sprintf(" mcp=%s", strings.Join(job.MCPServers, ","))
+		}
+		if job.AllowMemoryAdmin {
+			grant += " memory-admin=on"
+		}
+		lines = append(lines, fmt.Sprintf("- `%s` [%s] active=%t status=%s (%s) schedule=%s%s%s prompt=%s", job.ID, job.ScheduleType, job.Active, job.LastStatus, review, schedule, cwd, grant, job.Prompt))
 	}
 	return strings.Join(lines, "\n")
 }

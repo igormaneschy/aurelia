@@ -32,6 +32,11 @@ func (s *Service) CreateJob(ctx context.Context, job CronJob) (string, error) {
 	if job.Cwd == "" {
 		job.Cwd = extractCwdFromPrompt(job.Prompt)
 	}
+	mcpServers, err := normalizeMCPServers(job.MCPServers)
+	if err != nil {
+		return "", fmt.Errorf("invalid MCP server grant: %w", err)
+	}
+	job.MCPServers = mcpServers
 	if job.ID == "" {
 		job.ID = idgen.New()
 	}
@@ -118,34 +123,38 @@ func (s *Service) ResumeJobByOwner(ctx context.Context, ownerUserID, jobID strin
 }
 
 // AddRecurringJob creates a cron-scheduled job for the given chat/thread.
-func (s *Service) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string) (string, error) {
+func (s *Service) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant CapabilityGrant) (string, error) {
 	return s.CreateJob(ctx, CronJob{
-		ID:             idgen.New(),
-		OwnerUserID:    userID,
-		TargetChatID:   chatID,
-		TargetThreadID: threadID,
-		Cwd:            cwd,
-		ScheduleType:   "cron",
-		CronExpr:       expr,
-		Prompt:         prompt,
-		Timezone:       tzName,
+		ID:               idgen.New(),
+		OwnerUserID:      userID,
+		TargetChatID:     chatID,
+		TargetThreadID:   threadID,
+		Cwd:              cwd,
+		ScheduleType:     "cron",
+		CronExpr:         expr,
+		Prompt:           prompt,
+		Timezone:         tzName,
+		MCPServers:       grant.MCPServers,
+		AllowMemoryAdmin: grant.AllowMemoryAdmin,
 	})
 }
 
 // AddOnceJob creates a one-shot job scheduled at the given timestamp for the given chat/thread.
-func (s *Service) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string) (string, error) {
+func (s *Service) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant CapabilityGrant) (string, error) {
 	t, err := time.Parse(time.RFC3339, timestamp)
 	if err != nil {
 		return "", fmt.Errorf("invalid timestamp %q: %w", timestamp, err)
 	}
 	return s.CreateJob(ctx, CronJob{
-		ID:             idgen.New(),
-		OwnerUserID:    userID,
-		TargetChatID:   chatID,
-		TargetThreadID: threadID,
-		Cwd:            cwd,
-		ScheduleType:   "once",
-		RunAt:          &t,
-		Prompt:         prompt,
+		ID:               idgen.New(),
+		OwnerUserID:      userID,
+		TargetChatID:     chatID,
+		TargetThreadID:   threadID,
+		Cwd:              cwd,
+		ScheduleType:     "once",
+		RunAt:            &t,
+		Prompt:           prompt,
+		MCPServers:       grant.MCPServers,
+		AllowMemoryAdmin: grant.AllowMemoryAdmin,
 	})
 }

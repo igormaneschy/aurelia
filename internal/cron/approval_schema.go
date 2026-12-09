@@ -15,14 +15,16 @@ func (s *SQLiteCronStore) initializeReviewVersions() error {
 	BEGIN
 		INSERT OR IGNORE INTO cron_job_review_versions (job_id) VALUES (NEW.id);
 	END;
-	CREATE TRIGGER IF NOT EXISTS cron_review_version_on_change
+	DROP TRIGGER IF EXISTS cron_review_version_on_change;
+	CREATE TRIGGER cron_review_version_on_change
 	AFTER UPDATE OF owner_user_id, target_chat_id, target_thread_id, cwd, agent_name,
-		timezone, schedule_type, cron_expr, run_at, prompt ON cron_jobs
+		timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin ON cron_jobs
 	WHEN OLD.owner_user_id IS NOT NEW.owner_user_id OR OLD.target_chat_id IS NOT NEW.target_chat_id
 		OR OLD.target_thread_id IS NOT NEW.target_thread_id OR OLD.cwd IS NOT NEW.cwd
 		OR OLD.agent_name IS NOT NEW.agent_name OR OLD.timezone IS NOT NEW.timezone
 		OR OLD.schedule_type IS NOT NEW.schedule_type OR OLD.cron_expr IS NOT NEW.cron_expr
 		OR OLD.run_at IS NOT NEW.run_at OR OLD.prompt IS NOT NEW.prompt
+		OR OLD.mcp_servers IS NOT NEW.mcp_servers OR OLD.allow_memory_admin IS NOT NEW.allow_memory_admin
 	BEGIN
 		UPDATE cron_job_review_versions SET revision = revision + 1 WHERE job_id = NEW.id;
 	END;

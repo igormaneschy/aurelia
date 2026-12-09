@@ -40,6 +40,7 @@ type BridgeCronRuntime struct {
 	exePath         string // path to the aurelia binary for CLI instructions
 	userResolver    persona.UserPromptResolver
 	secCfg          *security.SecurityConfig
+	mcpConfigPath   string
 	verifyApproval  approvalVerifier
 }
 
@@ -111,6 +112,12 @@ func (r *BridgeCronRuntime) SetApprovalStore(store *SQLiteCronStore) {
 // unset, the prompt uses the bare "aurelia" command name.
 func (r *BridgeCronRuntime) SetExePath(path string) {
 	r.exePath = path
+}
+
+// SetMCPConfigPath configures the mcp.json file used to resolve and hash the
+// MCP server grant. Jobs without an MCP grant do not read it.
+func (r *BridgeCronRuntime) SetMCPConfigPath(path string) {
+	r.mcpConfigPath = path
 }
 
 // SetUserResolver configures the user path resolver for per-user persona support.
@@ -307,6 +314,9 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	if cron := r.buildCronInstructions(job.TargetChatID, job.OwnerUserID, job.Cwd); cron != "" {
 		sections = append(sections, cron)
 	}
+	if mcp := buildMCPInstructions(job); mcp != "" {
+		sections = append(sections, mcp)
+	}
 
 	// Inject global memory so the agent has continuity across runs. Per-project
 	// memory layers are intentionally skipped — cron jobs are not tied to a
@@ -454,37 +464,39 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 		secCfg = &def
 	}
 
-	// Downgrade privileged profile if not explicitly allowed.
-	// Uses ResolveProfile so DisallowedTools are respected.
-	if !secCfg.AllowPrivilegedAgents {
-		if security.CapabilityProfile(profileStr) == security.ProfilePrivileged {
-			profileStr = string(security.ProfileExecuteSafe)
-			_, allowedTools = security.ResolveProfile(
-				security.ProfileExecuteSafe,
-				allowedTools,
-				opts.DisallowedTools,
-				cwd != "",
-			)
-		}
+	// Reject tools the agent explicitly requested but cron cannot review. The
+	// builder intersects with profile tools, so an unknown name would otherwise
+	// be dropped silently.
+	if err := validateCronTools(allowedTools); err != nil {
+		return bridge.Request{}, err
+	}
+	if containsToolName(allowedTools, "mcp") && len(job.MCPServers) == 0 {
+		return bridge.Request{}, fmt.Errorf("agent requests the mcp proxy but the job has no MCP server grant")
 	}
 
-	opts.Security = &bridge.SecurityContext{
-		Enabled:           true,
-		Profile:           profileStr,
-		Mode:              string(secCfg.Mode),
-		Cwd:               cwd,
-		SensitivePaths:    secCfg.SensitivePathPatterns,
-		AllowedOutsideCWD: secCfg.AllowedOutsideCWDPaths,
-		ChatID:            job.TargetChatID,
-		ThreadID:          job.TargetThreadID,
-		UserID:            ownerNumeric,
-		AgentName:         job.AgentName,
-	}
+	// Use the same profile and extension-tool resolution as interactive
+	// requests, then apply the cron-specific grant on top.
+	_, effectiveTools, secCtx := bridge.BuildSecurityContext(
+		security.CapabilityProfile(profileStr),
+		allowedTools,
+		opts.DisallowedTools,
+		cwd != "",
+		secCfg,
+		cwd,
+		job.TargetChatID,
+		job.TargetThreadID,
+		ownerNumeric,
+		job.AgentName,
+		"",
+	)
+	secCtx.RequestSource = "cron"
+
 	opts.ChatID = job.TargetChatID
 	opts.ThreadID = job.TargetThreadID
 	opts.UserID = ownerNumeric
-	opts.AllowedTools = allowedTools
-	if err := constrainCronTools(&opts); err != nil {
+	opts.Security = secCtx
+	opts.AllowedTools = effectiveTools
+	if err := applyCronCapabilityGrant(&opts, job, r.mcpConfigPath); err != nil {
 		return bridge.Request{}, err
 	}
 
@@ -494,6 +506,18 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 		Options:  opts,
 		Priority: bridge.PriorityCron,
 	}, nil
+}
+
+func buildMCPInstructions(job CronJob) string {
+	if len(job.MCPServers) == 0 {
+		return ""
+	}
+	servers := strings.Join(job.MCPServers, ", ")
+	if len(job.MCPServers) == 1 && job.MCPServers[0] == mcpServerWildcard {
+		servers = "all configured servers"
+	}
+	return "## MCP access\nThis job is approved for MCP. Always call the `mcp` tool with an explicit `server` field (approved: " +
+		servers + "). Calls without a server, mutating gateway actions and MCP script tools are blocked."
 }
 
 // buildCronInstructions mirrors the text injected by the telegram pipeline so

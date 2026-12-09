@@ -18,6 +18,8 @@ type CronJob struct {
 	CronExpr           string
 	RunAt              *time.Time
 	Prompt             string
+	MCPServers         []string // explicit MCP server grant; empty = no MCP
+	AllowMemoryAdmin   bool     // explicit opt-in; effective only with the privileged profile
 	Active             bool
 	Timezone           string // IANA timezone for recurring cron; empty = UTC
 	LastRunAt          *time.Time
@@ -29,6 +31,14 @@ type CronJob struct {
 	ApprovalRecorded   bool // derived from the store; current policy is checked at dispatch
 	reviewRevision     int64
 	definitionRevision int64
+}
+
+// CapabilityGrant is the explicit, non-profile capability surface a job may
+// request. It is part of the reviewed definition and must be supplied on
+// creation and when refreshing scheduled agents.
+type CapabilityGrant struct {
+	MCPServers       []string
+	AllowMemoryAdmin bool
 }
 
 // Delivery outcome values recorded in CronExecution.DeliveryStatus.

@@ -1075,6 +1075,9 @@ function isBlockedWebFetchURL(urlString) {
 function evaluateToolPolicy(toolName, input, security) {
   const cfg = security;
   const mode = cfg.mode || "block";
+  if (cfg.request_source === "cron" && (toolName === "mcp" || toolName === "mcpScript" || toolName.startsWith("mcp__"))) {
+    return evaluateCronMCPPolicy(toolName, input, cfg);
+  }
   if (cfg.profile === "privileged") {
     return { decision: "allow", reason: "privileged profile bypass" };
   }
@@ -1182,6 +1185,52 @@ function evaluateToolPolicy(toolName, input, security) {
     default:
       return { decision: "allow" };
   }
+}
+function evaluateCronMCPPolicy(toolName, input, cfg) {
+  if (toolName !== "mcp") {
+    return {
+      decision: "block",
+      reason: "direct or script MCP tools are not available to cron; use the mcp gateway with an approved server"
+    };
+  }
+  const allowed = cfg.allowed_mcp_servers ?? [];
+  if (input.action !== void 0) {
+    return {
+      decision: "block",
+      reason: "mutating MCP gateway actions are blocked for cron"
+    };
+  }
+  if (input.cancelTask !== void 0) {
+    return {
+      decision: "block",
+      reason: "MCP task cancellation is blocked for cron"
+    };
+  }
+  const server = typeof input.server === "string" ? input.server : "";
+  const connect = typeof input.connect === "string" ? input.connect : "";
+  const instructions = typeof input.instructions === "string" ? input.instructions : "";
+  const serverFields = [server, connect, instructions].filter((value) => value !== "");
+  for (const candidate of serverFields) {
+    if (!allowed.includes(candidate)) {
+      return { decision: "block", reason: "MCP server not approved: ".concat(candidate) };
+    }
+  }
+  if (input.tool !== void 0) {
+    if (!server) {
+      return {
+        decision: "block",
+        reason: "MCP tool calls from cron must name the approved server with server"
+      };
+    }
+    return { decision: "allow" };
+  }
+  if (serverFields.length > 0) {
+    return { decision: "allow" };
+  }
+  return {
+    decision: "block",
+    reason: "MCP calls from cron must name an approved server"
+  };
 }
 var auditLogMaxBytes = 5 * 1024 * 1024;
 var auditLogBackups = 3;

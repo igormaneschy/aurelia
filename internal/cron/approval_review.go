@@ -9,21 +9,25 @@ import (
 	"time"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/security"
 )
 
 const approvalReviewLifetime = 5 * time.Minute
 const maxApprovalReviews = 128
 
 type ApprovalReview struct {
-	Token        string
-	Job          CronJob
-	Prompt       string // dispatched prompt with secrets redacted
-	AllowedTools []string
-	DeniedTools  []string
-	Model        string
-	Provider     string
-	Security     bridge.SecurityContext
-	ExpiresAt    time.Time
+	Token            string
+	Job              CronJob
+	Prompt           string // dispatched prompt with secrets redacted
+	AllowedTools     []string
+	DeniedTools      []string
+	MCPServers       []string
+	MCPConfigHash    string
+	AllowMemoryAdmin bool
+	Model            string
+	Provider         string
+	Security         bridge.SecurityContext
+	ExpiresAt        time.Time
 }
 
 type pendingApprovalReview struct {
@@ -96,7 +100,9 @@ func (r *ApprovalReviews) Begin(ctx context.Context, jobID, owner string) (*Appr
 		requestHash: requestHash, revision: revision, expiresAt: expires}
 	return &ApprovalReview{Token: token, Job: *job, Prompt: request.Prompt,
 		AllowedTools: request.Options.AllowedTools, DeniedTools: request.Options.DisallowedTools,
-		Model: request.Options.Model, Provider: request.Options.Provider,
+		MCPServers: request.Options.Security.AllowedMCPServers, MCPConfigHash: request.Options.Security.MCPConfigHash,
+		AllowMemoryAdmin: job.AllowMemoryAdmin && request.Options.Security.Profile == string(security.ProfilePrivileged),
+		Model:            request.Options.Model, Provider: request.Options.Provider,
 		Security: *request.Options.Security, ExpiresAt: expires}, nil
 }
 

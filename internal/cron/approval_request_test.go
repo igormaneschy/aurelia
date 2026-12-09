@@ -17,15 +17,18 @@ func TestApprovalRequestFingerprintBindsEffectiveRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := map[string]func(*bridge.Request){
-		"prompt":        func(r *bridge.Request) { r.Prompt = "other" },
-		"model":         func(r *bridge.Request) { r.Options.Model = "model-b" },
-		"provider":      func(r *bridge.Request) { r.Options.Provider = "provider-b" },
-		"cwd":           func(r *bridge.Request) { r.Options.Cwd = "/other" },
-		"tools":         func(r *bridge.Request) { r.Options.AllowedTools = []string{"Read", "Write"} },
-		"denied tools":  func(r *bridge.Request) { r.Options.DisallowedTools = nil },
-		"profile":       func(r *bridge.Request) { r.Options.Security.Profile = "privileged" },
-		"policy mode":   func(r *bridge.Request) { r.Options.Security.Mode = "warn" },
-		"outside paths": func(r *bridge.Request) { r.Options.Security.AllowedOutsideCWD = []string{"/other"} },
+		"prompt":         func(r *bridge.Request) { r.Prompt = "other" },
+		"model":          func(r *bridge.Request) { r.Options.Model = "model-b" },
+		"provider":       func(r *bridge.Request) { r.Options.Provider = "provider-b" },
+		"cwd":            func(r *bridge.Request) { r.Options.Cwd = "/other" },
+		"tools":          func(r *bridge.Request) { r.Options.AllowedTools = []string{"Read", "Write"} },
+		"denied tools":   func(r *bridge.Request) { r.Options.DisallowedTools = nil },
+		"profile":        func(r *bridge.Request) { r.Options.Security.Profile = "privileged" },
+		"policy mode":    func(r *bridge.Request) { r.Options.Security.Mode = "warn" },
+		"outside paths":  func(r *bridge.Request) { r.Options.Security.AllowedOutsideCWD = []string{"/other"} },
+		"request source": func(r *bridge.Request) { r.Options.Security.RequestSource = "chat" },
+		"mcp servers":    func(r *bridge.Request) { r.Options.Security.AllowedMCPServers = []string{"notebooklm"} },
+		"mcp config":     func(r *bridge.Request) { r.Options.Security.MCPConfigHash = "hash" },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {

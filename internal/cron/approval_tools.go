@@ -5,23 +5,140 @@ import (
 	"strings"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/security"
 )
 
-// constrainCronTools denies dynamic MCP tools until their effects can be
-// enumerated and reviewed; the bridge otherwise adds its MCP proxy implicitly.
-func constrainCronTools(opts *bridge.RequestOptions) error {
-	known := map[string]bool{
-		"read": true, "write": true, "edit": true, "bash": true,
-		"grep": true, "glob": true, "find": true, "ls": true, "list": true,
-		"websearch": true, "websearchpremium": true, "webfetch": true,
-		"web_search": true, "web_search_premium": true,
-		"code_search": true, "fetch_content": true, "get_search_content": true,
+// cronBuiltinTools is the closed set of built-in and web tool names a cron
+// request may carry. Extension tools are checked separately through the
+// canonical labels in package security.
+var cronBuiltinTools = map[string]bool{
+	"read": true, "write": true, "edit": true, "bash": true,
+	"grep": true, "glob": true, "find": true, "ls": true, "list": true,
+	"websearch": true, "websearchpremium": true, "webfetch": true,
+	"web_search": true, "web_search_premium": true,
+	"code_search": true, "fetch_content": true, "get_search_content": true,
+	"mcp": true,
+}
+
+// applyCronCapabilityGrant applies the job's explicit, non-profile grant on
+// top of the profile-resolved request. It must run after
+// bridge.BuildSecurityContext so extension tools granted by the profile are
+// already present.
+func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfigPath string) error {
+	if opts == nil || opts.Security == nil {
+		return fmt.Errorf("cron request is missing a security context")
 	}
-	for _, tool := range opts.AllowedTools {
-		if !known[strings.ToLower(strings.TrimSpace(tool))] {
-			return fmt.Errorf("cron tool %q cannot be reviewed: only built-in and web tools are supported", tool)
+
+	// The installed MCP adapter no longer registers mcpScript; script tools are
+	// outside the cron grant in this phase. Remove the stale profile grant and
+	// deny the name defensively.
+	opts.AllowedTools = removeToolNames(opts.AllowedTools, "mcpScript")
+	opts.DisallowedTools = appendToolNames(opts.DisallowedTools, "mcpScript")
+
+	adminTools := security.MemoryAdminTools()
+	if !job.AllowMemoryAdmin || opts.Security.Profile != string(security.ProfilePrivileged) {
+		hadAdmin := anyToolName(opts.AllowedTools, adminTools...)
+		opts.AllowedTools = removeToolNames(opts.AllowedTools, adminTools...)
+		// Only surface the denial when admin was actually requested or the job
+		// opted in. Adding six admin names to every review would bloat the text
+		// and hide the tools that matter.
+		if hadAdmin || job.AllowMemoryAdmin {
+			opts.DisallowedTools = appendToolNames(opts.DisallowedTools, adminTools...)
 		}
 	}
-	opts.DisallowedTools = append(opts.DisallowedTools, "mcp", "mcpScript")
+
+	if len(job.MCPServers) == 0 {
+		opts.AllowedTools = removeToolNames(opts.AllowedTools, "mcp")
+		opts.DisallowedTools = appendToolNames(opts.DisallowedTools, "mcp")
+	} else {
+		if containsToolName(opts.DisallowedTools, "mcp") {
+			return fmt.Errorf("job requests MCP servers but the agent disallows the mcp proxy")
+		}
+		available, err := loadMCPConfig(mcpConfigPath)
+		if err != nil {
+			return fmt.Errorf("load MCP configuration: %w", err)
+		}
+		servers, hash, err := resolveMCPGrant(job.MCPServers, available)
+		if err != nil {
+			return err
+		}
+		opts.Security.AllowedMCPServers = servers
+		opts.Security.MCPConfigHash = hash
+		opts.AllowedTools = appendToolNames(opts.AllowedTools, "mcp")
+	}
+
+	return validateCronTools(opts.AllowedTools)
+}
+
+// validateCronTools rejects tool names that were not granted by the profile,
+// the extension-tool map or the explicit MCP grant. This preserves the closed
+// allowlist semantics of the PI SDK.
+func validateCronTools(tools []string) error {
+	for _, tool := range tools {
+		name := strings.ToLower(strings.TrimSpace(tool))
+		if name == "" {
+			continue
+		}
+		if cronBuiltinTools[name] {
+			continue
+		}
+		if label, ok := security.ExtensionToolLabel(name); ok && strings.ToLower(label) != "mcpscript" {
+			continue
+		}
+		return fmt.Errorf("cron tool %q cannot be reviewed: only built-in, web and granted extension tools are supported", tool)
+	}
 	return nil
+}
+
+func removeToolNames(tools []string, names ...string) []string {
+	if len(tools) == 0 || len(names) == 0 {
+		return tools
+	}
+	remove := make(map[string]bool, len(names))
+	for _, name := range names {
+		remove[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	out := tools[:0]
+	for _, tool := range tools {
+		if remove[strings.ToLower(strings.TrimSpace(tool))] {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
+func appendToolNames(tools []string, names ...string) []string {
+	existing := make(map[string]bool, len(tools)+len(names))
+	for _, tool := range tools {
+		existing[strings.ToLower(strings.TrimSpace(tool))] = true
+	}
+	for _, name := range names {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" || existing[key] {
+			continue
+		}
+		existing[key] = true
+		tools = append(tools, name)
+	}
+	return tools
+}
+
+func containsToolName(tools []string, name string) bool {
+	key := strings.ToLower(strings.TrimSpace(name))
+	for _, tool := range tools {
+		if strings.ToLower(strings.TrimSpace(tool)) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func anyToolName(tools []string, names ...string) bool {
+	for _, name := range names {
+		if containsToolName(tools, name) {
+			return true
+		}
+	}
+	return false
 }

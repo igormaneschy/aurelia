@@ -832,3 +832,143 @@ describe("waitForRegisteredTools", () => {
     assert.strictEqual(calls, 1);
   });
 });
+
+
+// ── MCP policy (cron) ────────────────────────────────────────────────────
+
+describe("MCP policy (cron)", () => {
+  const cronCtx = (overrides: Partial<SecurityContext> = {}) =>
+    execSafeCtx({
+      request_source: "cron",
+      allowed_mcp_servers: ["notebooklm"],
+      ...overrides,
+    });
+
+  it("allows a tool call on an approved server", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { server: "notebooklm", tool: "notebook_list", args: {} },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "allow");
+  });
+
+  it("blocks a tool call on a server outside the allowlist", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { server: "vault", tool: "search", args: {} },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "block");
+    assert.match(r.reason ?? "", /MCP server not approved: vault/);
+  });
+
+  it("blocks a tool call without a server name", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { tool: "notebook_list", args: {} },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "block");
+    assert.match(r.reason ?? "", /must name the approved server/);
+  });
+
+  it("allows connect to an approved server", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { connect: "notebooklm" },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "allow");
+  });
+
+  it("blocks connect to another server", () => {
+    const r = evaluateToolPolicy("mcp", { connect: "vault" }, cronCtx());
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("blocks a second disallowed server alongside an approved one", () => {
+    for (const input of [
+      { server: "notebooklm", connect: "vault" },
+      { server: "notebooklm", instructions: "vault" },
+      { server: "notebooklm", tool: "notebook_list", connect: "vault" },
+    ]) {
+      const r = evaluateToolPolicy("mcp", input, cronCtx());
+      assert.strictEqual(r.decision, "block", JSON.stringify(input));
+    }
+  });
+
+  it("compares server names exactly, without trimming", () => {
+    const r = evaluateToolPolicy("mcp", { server: " notebooklm" }, cronCtx());
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("blocks an unscoped search for a specific allowlist", () => {
+    const r = evaluateToolPolicy("mcp", { search: "list" }, cronCtx());
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("allows a search scoped to an approved server", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { server: "notebooklm", search: "list" },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "allow");
+  });
+
+  it("blocks mutating gateway actions", () => {
+    for (const action of ["install", "auth-start", "auth-complete", "save-script"]) {
+      const r = evaluateToolPolicy("mcp", { action }, cronCtx());
+      assert.strictEqual(r.decision, "block", `expected block for action: ${action}`);
+    }
+  });
+
+  it("blocks task cancellation", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { cancelTask: "notebooklm/task-1" },
+      cronCtx(),
+    );
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("blocks direct and script MCP tools", () => {
+    for (const name of ["mcpScript", "mcp__script__saved", "mcp__vault__search"]) {
+      const r = evaluateToolPolicy(name, { server: "notebooklm" }, cronCtx());
+      assert.strictEqual(r.decision, "block", `expected block for tool: ${name}`);
+    }
+  });
+
+  it("allows a server-scoped tool call with a multi-server grant", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { server: "vault", tool: "search", args: {} },
+      cronCtx({ allowed_mcp_servers: ["notebooklm", "vault"] }),
+    );
+    assert.strictEqual(r.decision, "allow");
+  });
+
+  it("still requires a server name with a multi-server grant", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { tool: "notebook_list", args: {} },
+      cronCtx({ allowed_mcp_servers: ["notebooklm", "vault"] }),
+    );
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("gates privileged cron requests through the MCP allowlist", () => {
+    const r = evaluateToolPolicy(
+      "mcp",
+      { server: "vault", tool: "search" },
+      cronCtx({ profile: "privileged" }),
+    );
+    assert.strictEqual(r.decision, "block");
+  });
+
+  it("does not change chat MCP behavior", () => {
+    const r = evaluateToolPolicy("mcp", { action: "install" }, execSafeCtx());
+    assert.strictEqual(r.decision, "allow");
+  });
+});

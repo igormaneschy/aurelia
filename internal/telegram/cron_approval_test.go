@@ -89,6 +89,33 @@ func TestFormatCronApprovalShowsCompleteReview(t *testing.T) {
 	}
 }
 
+func TestFormatCronApprovalShowsMCPGrant(t *testing.T) {
+	review := &cron.ApprovalReview{
+		Job:              cron.CronJob{ID: "job-mcp", OwnerUserID: "42", Prompt: "summarize notebook"},
+		MCPServers:       []string{"notebooklm", "vault"},
+		MCPConfigHash:    strings.Repeat("a", 64),
+		AllowMemoryAdmin: true,
+		Security:         bridge.SecurityContext{Profile: "execute_safe", Mode: "block"},
+	}
+	text, err := formatCronApproval(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Servidores MCP: notebooklm, vault",
+		"config aaaaaaaaaaaa",
+		"Memória admin: sim",
+		"ações de instalação",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("review missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "MCP estão bloqueadas") {
+		t.Fatalf("review still claims MCP is blocked:\n%s", text)
+	}
+}
+
 func TestFormatCronApprovalShowsDispatchedRedactedPrompt(t *testing.T) {
 	review := &cron.ApprovalReview{
 		Job:    cron.CronJob{ID: "job-123", Prompt: "use API key sk-live-secret"},

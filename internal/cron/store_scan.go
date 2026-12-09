@@ -3,12 +3,14 @@ package cron
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
 )
 
 func scanCronJob(scanner interface{ Scan(dest ...any) error }) (*CronJob, error) {
 	var job CronJob
 	var runAt, lastRunAt, nextRunAt sql.NullTime
-	var active, approvalRecorded int
+	var mcpServers string
+	var active, allowMemoryAdmin, approvalRecorded int
 	err := scanner.Scan(
 		&job.ID,
 		&job.OwnerUserID,
@@ -21,6 +23,8 @@ func scanCronJob(scanner interface{ Scan(dest ...any) error }) (*CronJob, error)
 		&job.CronExpr,
 		&runAt,
 		&job.Prompt,
+		&mcpServers,
+		&allowMemoryAdmin,
 		&active,
 		&lastRunAt,
 		&nextRunAt,
@@ -35,8 +39,19 @@ func scanCronJob(scanner interface{ Scan(dest ...any) error }) (*CronJob, error)
 	if err != nil {
 		return nil, err
 	}
+	mcpServersDecoded, err := decodeMCPServers(mcpServers)
+	if err != nil {
+		// A corrupt grant must not fail the whole due batch. Treat the job as
+		// having no MCP grant: the approval hash will then fail closed if the
+		// job had been approved for MCP.
+		slog.Warn("cron.store: invalid mcp_servers value; treating the job as having no MCP grant",
+			"job_id", job.ID, "error", err)
+		mcpServersDecoded = nil
+	}
 	job.Active = active == 1
+	job.AllowMemoryAdmin = allowMemoryAdmin == 1
 	job.ApprovalRecorded = approvalRecorded == 1
+	job.MCPServers = mcpServersDecoded
 	if runAt.Valid {
 		ts := runAt.Time
 		job.RunAt = &ts

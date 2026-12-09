@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -426,6 +427,9 @@ func setupCronScheduler(
 		defaultModel,
 	)
 	cronRuntime.SetExePath(exePath)
+	if agentDir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); agentDir != "" {
+		cronRuntime.SetMCPConfigPath(filepath.Join(agentDir, "mcp.json"))
+	}
 	cronRuntime.SetSecurityConfig(secCfg)
 	cronRuntime.SetApprovalStore(cronStore)
 	bot.SetCronApprovalReviews(cron.NewApprovalReviews(cronStore, cronRuntime, nil))
@@ -939,6 +943,11 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 	defer cancel()
 	for _, a := range scheduled {
 		jobID := "scheduled-agent-" + a.Name
+		mcpServers, err := cron.NormalizeMCPServers(agentMCPServers(a))
+		if err != nil {
+			log.Printf("Warning: scheduled agent %q has an invalid MCP server grant: %v", a.Name, err)
+			continue
+		}
 
 		// Skip if a job with this ID already exists.
 		existing, err := store.GetJob(ctx, jobID)
@@ -949,7 +958,8 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 		if existing != nil {
 			changed := existing.OwnerUserID != owner || existing.AgentName != a.Name ||
 				existing.Cwd != a.Cwd || existing.ScheduleType != "cron" ||
-				existing.CronExpr != a.Schedule || existing.Prompt != a.Prompt
+				existing.CronExpr != a.Schedule || existing.Prompt != a.Prompt ||
+				!slices.Equal(existing.MCPServers, mcpServers)
 			invalidatesApproval := existing.ApprovalRecorded && changed
 			existing.OwnerUserID = owner
 			existing.AgentName = a.Name
@@ -957,6 +967,7 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 			existing.ScheduleType = "cron"
 			existing.CronExpr = a.Schedule
 			existing.Prompt = a.Prompt
+			existing.MCPServers = mcpServers
 			if err := store.UpdateJob(ctx, *existing); err != nil {
 				log.Printf("Warning: failed to refresh scheduled agent %q metadata: %v", a.Name, err)
 				continue
@@ -976,9 +987,22 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 			ScheduleType: "cron",
 			CronExpr:     a.Schedule,
 			Prompt:       a.Prompt,
+			MCPServers:   mcpServers,
 		})
 		if err != nil {
 			log.Printf("Warning: failed to register scheduled agent %q: %v", a.Name, err)
 		}
 	}
+}
+
+func agentMCPServers(a *agents.Agent) []string {
+	if a == nil || len(a.MCPServers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(a.MCPServers))
+	for name := range a.MCPServers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }

@@ -44,13 +44,39 @@ curso não é cancelada. Uma falha depois desse ponto e antes do envio ao bridge
 pode provocar uma nova tentativa; operações externas não têm garantia de
 execução exatamente uma vez.
 
-Nesta primeira versão, ferramentas MCP e nomes de ferramentas desconhecidos
-são bloqueados para jobs de cron; o bridge pode acrescentar as ferramentas web
-`code_search`, `fetch_content` e `get_search_content`, salvo se negadas. Essas
-ferramentas têm acesso à rede. Esta é uma confirmação de produto, não uma
-barreira contra código malicioso com acesso local ao daemon ou ao seu banco.
-O ai-jail do NAS permanece uma proteção adicional contra acidentes, não um
-sandbox completo contra código hostil.
+Jobs de cron podem receber um grant explícito de MCP por servidor. Sem
+`mcp_servers`, o proxy `mcp` continua negado. Com a lista, a revisão mostra os
+servidores resolvidos e o hash da configuração; toda chamada `mcp` precisa
+nomear um servidor permitido. Ações mutáveis do gateway (install, auth,
+save-script) e scripts (`mcp__script__*`) ficam bloqueadas. As ferramentas web
+`code_search`, `fetch_content` e `get_search_content` continuam disponíveis
+quando não negadas e têm acesso à rede.
+
+O grant MCP é por servidor: aprovar um servidor aprova todas as tools que ele
+expõe. O hash cobre os entries dos servidores permitidos no `mcp.json`; mudar
+qualquer um deles invalida a aprovação. Aprovações gravadas antes desta versão
+são descartadas na primeira abertura do store e todos os jobs voltam a
+`review-pending`. Memory admin exige o perfil `privileged` e
+`--allow-memory-admin`; não é herdado só do perfil. O grant MCP pode dar acesso
+a credenciais e a conteúdo externo; trate o job como autônomo e revise o
+servidor antes de aprovar.
+
+Para criar um job com MCP:
+
+```bash
+aurelia cron add "0 8 * * *" "resuma o notebook X" --mcp-server notebooklm
+aurelia cron add "0 8 * * *" "resuma todos os notebooks" --mcp-servers notebooklm,vault
+```
+
+No Telegram, as mesmas flags valem para `/cron add` e `/cron once`:
+`--mcp-server <nome>` (repetível), `--mcp-servers <a,b>` e
+`--allow-memory-admin`. O caminho natural (linguagem livre) não define grant de
+MCP; use o comando explícito.
+
+Esta é uma confirmação de produto, não uma barreira contra código malicioso
+com acesso local ao daemon ou ao seu banco. O ai-jail do NAS permanece uma
+proteção adicional contra acidentes, não um sandbox completo contra código
+hostil.
 
 ## Execução, entrega e falhas
 
