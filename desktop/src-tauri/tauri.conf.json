@@ -31,6 +31,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "macOS": {
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "10.15"
+    },
     "category": "Productivity",
     "shortDescription": "Cliente desktop do Aurelia",
     "longDescription": "Cliente desktop local para o daemon Aurelia via Unix socket.",

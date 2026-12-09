@@ -10,7 +10,7 @@ TUI_BINARY    := $(HOME)/.aurelia/bin/aurelia-tui
 TUI_PKG       := ./cmd/aurelia-tui
 TUI_TMP       := $(TUI_BINARY).new
 
-.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui desktop-dev desktop-build desktop-build-debug desktop-check desktop-clean install-desktop install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
+.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui desktop-dev desktop-build desktop-sign desktop-notarize desktop-build-debug desktop-check desktop-clean install-desktop install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
 
 help:
 	@echo "Common targets:"
@@ -84,6 +84,28 @@ desktop-dev:
 
 desktop-build:
 	cd desktop && npm run tauri build
+
+desktop-sign:
+	@chmod +x scripts/desktop-sign.sh
+	@./scripts/desktop-sign.sh
+
+# Notarization requires an Apple Developer ID certificate plus
+# APPLE_TEAM_ID, APPLE_ID and APPLE_APP_PASSWORD (app-specific password).
+desktop-notarize:
+	@if [ -z "$${APPLE_TEAM_ID:-}" ] || [ -z "$${APPLE_ID:-}" ] || [ -z "$${APPLE_APP_PASSWORD:-}" ]; then \
+		echo "notarização indisponível: defina APPLE_TEAM_ID, APPLE_ID e APPLE_APP_PASSWORD"; \
+		exit 1; \
+	fi
+	@chmod +x scripts/desktop-sign.sh
+	@./scripts/desktop-sign.sh
+	@tmp=$$(mktemp -d); \
+		ditto -c -k --keepParent desktop/target/release/bundle/macos/Aurelia.app "$$tmp/Aurelia.zip"; \
+		xcrun notarytool submit "$$tmp/Aurelia.zip" --apple-id "$$APPLE_ID" --team-id "$$APPLE_TEAM_ID" --password "$$APPLE_APP_PASSWORD" --wait; \
+		status=$$?; \
+		rm -rf "$$tmp"; \
+		if [ $$status -ne 0 ]; then echo "notarização falhou"; exit $$status; fi
+	@xcrun stapler staple desktop/target/release/bundle/macos/Aurelia.app
+	@xcrun stapler validate desktop/target/release/bundle/macos/Aurelia.app
 
 # Standalone debug build (assets embedded, no .app bundle): fast enough for
 # the daily loop and usable as a standalone app.

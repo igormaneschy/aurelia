@@ -165,6 +165,24 @@ o binário sem gerar DMG:
 npm run tauri build -- --debug --no-bundle
 ```
 
+## Assinatura e notarização
+
+`make desktop-build` gera o bundle em `desktop/target/release/bundle/macos/Aurelia.app`.
+`make desktop-sign` assina com Developer ID quando o certificado está no
+keychain e cai para assinatura ad-hoc quando não está; `--check` só reporta o
+modo.
+
+A notarização exige `APPLE_TEAM_ID`, `APPLE_ID` e `APPLE_APP_PASSWORD`
+(password específica de app) no ambiente:
+
+```bash
+APPLE_TEAM_ID=... APPLE_ID=... APPLE_APP_PASSWORD=... make desktop-notarize
+```
+
+Sem credenciais o alvo falha com uma mensagem accionável e não publica o
+artefacto. O bundle ad-hoc continua a funcionar localmente, mas não é
+distribuível.
+
 ## Troubleshooting (modo NAS)
 
 ```bash

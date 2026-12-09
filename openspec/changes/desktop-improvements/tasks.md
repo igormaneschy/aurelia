@@ -79,10 +79,10 @@
 
 ## 5. Slice E — distribuição assinada e notarizada
 
-- [ ] 5.1 Criar `scripts/desktop-sign.sh` (create) com Developer ID e fallback ad-hoc — Done: o script assina o bundle e imprime o modo usado — Verify: `bash scripts/desktop-sign.sh --check` — Reqs: specs/desktop-distribution/spec.md Requirement: Signed build with local fallback
-- [ ] 5.2 Adicionar `desktop-notarize` ao `Makefile` (edit) — Done: o alvo falha com mensagem accionável sem credenciais e não publica artefacto — Verify: `make desktop-notarize` sem credenciais devolve erro claro — Reqs: specs/desktop-distribution/spec.md Requirement: Credentials stay outside the repository
-- [ ] 5.3 Configurar hardened runtime e entitlements em `desktop/src-tauri/tauri.conf.json` (edit) — Done: o bundle builda com hardened runtime e mantém o acesso ao socket — Verify: `make desktop-build` — Reqs: specs/desktop-distribution/spec.md Requirement: Signed build with local fallback
-- [ ] 5.4 Documentar assinatura/notarização em `desktop/README.md` (edit) — Done: o README distingue build ad-hoc de build distribuível e lista as credenciais necessárias — Verify: revisão manual do README — Reqs: design Decision 7
+- [x] 5.1 Criar `scripts/desktop-sign.sh` (create) com Developer ID e fallback ad-hoc — Done: o script assina o bundle e imprime o modo usado — Verify: `bash scripts/desktop-sign.sh --check` — Reqs: specs/desktop-distribution/spec.md Requirement: Signed build with local fallback
+- [x] 5.2 Adicionar `desktop-notarize` ao `Makefile` (edit) — Done: o alvo falha com mensagem accionável sem credenciais e não publica artefacto — Verify: `make desktop-notarize` sem credenciais devolve erro claro — Reqs: specs/desktop-distribution/spec.md Requirement: Credentials stay outside the repository
+- [x] 5.3 Configurar hardened runtime e entitlements em `desktop/src-tauri/tauri.conf.json` (edit) — Done: o bundle builda com hardened runtime e mantém o acesso ao socket — Verify: `make desktop-build` — Reqs: specs/desktop-distribution/spec.md Requirement: Signed build with local fallback
+- [x] 5.4 Documentar assinatura/notarização em `desktop/README.md` (edit) — Done: o README distingue build ad-hoc de build distribuível e lista as credenciais necessárias — Verify: revisão manual do README — Reqs: design Decision 7
 - [ ] 5.5 Validar Gatekeeper num Mac limpo quando houver credenciais — Done: o bundle notarizado abre sem aviso — Verify: `spctl --assess --type execute --verbose` — Reqs: specs/desktop-distribution/spec.md Requirement: Notarization when credentials exist
 
 ## 6. Validação final e promoção
