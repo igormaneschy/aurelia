@@ -167,7 +167,12 @@
             .map((run) => run.completed_at as string)
             .sort()
             .pop();
-          if (latest && latest > seen) markSessionUnread(session.chat_id);
+          if (!latest) return;
+          if (seen === "") {
+            localStorage.setItem(runSeenKey(session.chat_id), latest);
+            return;
+          }
+          if (latest > seen) markSessionUnread(session.chat_id);
         } catch {
           // Ignore per-session failures during boot.
         }
