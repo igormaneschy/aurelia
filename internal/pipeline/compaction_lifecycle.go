@@ -127,6 +127,17 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 		return
 	}
 	if lcResult := s.applyLifecycle(reservedCtx, &req, input.chatID, input.threadID, input.userID, ownership); lcResult.SkipExecution {
+		if lcResult.OwnerLost {
+			// The run was superseded while lifecycle was evaluating. Record
+			// it as a cancellation, not as a lifecycle failure, and leave the
+			// user-facing reply to the newer run.
+			if runLogStarted {
+				s.recordPipelineEvent(input.chatID, input.threadID, input.userID,
+					observability.NewEvent("", observability.PhaseRunCanceled, "owner_lost_after_lifecycle"), ownership)
+				s.completeRunLog(input.chatID, input.threadID, input.userID, runlog.RunCanceled, "", "owner_lost_after_lifecycle", ownership)
+			}
+			return
+		}
 		log.Printf("lifecycle: execution skipped for chat=%d: %s", input.chatID, lcResult.ErrorMessage)
 		if runLogStarted {
 			s.recordPipelineEvent(input.chatID, input.threadID, input.userID,
