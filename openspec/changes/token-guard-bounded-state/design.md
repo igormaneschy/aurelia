@@ -27,7 +27,7 @@ recebe a policy e descarta-a (`_ = policy`).
    lógico (`useSeq`) por entrada. Antes de inserir uma chave nova no limite,
    remove-se a entrada com `lastUseSeq` mais baixo. Alternativa: TTL com
    `time.Now`; rejeitada porque exige relógio injectável nos testes e não é
-   necessária numa estrutura tan pequena. Alternativa: despejar ao acaso;
+   necessária numa estrutura tão pequena. Alternativa: despejar ao acaso;
    rejeitada porque pode perder a sessão activa.
 2. **Política explícita com fallback.** `LifecyclePolicy.LargeTurnsBeforeCompact`
    é preenchido a partir de `session_lifecycle.large_turns_before_compact`;

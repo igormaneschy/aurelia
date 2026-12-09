@@ -31,6 +31,9 @@ func TestSessionLifecycleConfig_Defaults(t *testing.T) {
 	if cfg.SessionLifecycle.IdleTimeoutMinutes != 20 {
 		t.Fatalf("expected idle_timeout=20, got %d", cfg.SessionLifecycle.IdleTimeoutMinutes)
 	}
+	if cfg.SessionLifecycle.LargeTurnsBeforeCompact != session.DefaultLargeTurnsBeforeCompact {
+		t.Fatalf("expected large_turns_before_compact=%d, got %d", session.DefaultLargeTurnsBeforeCompact, cfg.SessionLifecycle.LargeTurnsBeforeCompact)
+	}
 }
 
 func TestSessionLifecycleConfig_LoadFromFile(t *testing.T) {
