@@ -287,3 +287,64 @@ func TestSanitizeCronMenuTextRemovesControlsAndFormat(t *testing.T) {
 		t.Fatalf("sanitized text lost content: %q", got)
 	}
 }
+
+func TestCronMenuConcludedOnceIsNotPaused(t *testing.T) {
+	t.Parallel()
+
+	runAt := time.Now().Add(-time.Hour).UTC()
+	job := cron.CronJob{
+		ID: "job-once", OwnerUserID: "100", Active: false, ApprovalRecorded: true,
+		ScheduleType: "once", RunAt: &runAt, LastStatus: "success", Prompt: "report",
+	}
+	label := cronJobButtonLabel(job)
+	if !strings.HasPrefix(label, "⏹️") || strings.Contains(label, "⏸️") {
+		t.Fatalf("concluded once label = %q", label)
+	}
+	text := formatCronJobDetail(job)
+	if !strings.Contains(text, "encerrado") || strings.Contains(text, "pausado") {
+		t.Fatalf("concluded once detail = %q", text)
+	}
+	if !strings.Contains(text, "novo /cron once") {
+		t.Fatalf("concluded once detail lacks recreation hint: %q", text)
+	}
+
+	bc := testCronMenuController(&fakeCronCommandService{})
+	c := newTestTelegramContext(100, 0, 100, "")
+	c.chat.Type = telebot.ChatPrivate
+	menu := bc.cronJobActions(c, job)
+	var labels []string
+	for _, row := range menu.InlineKeyboard {
+		for _, button := range row {
+			labels = append(labels, button.Text)
+		}
+	}
+	joined := strings.Join(labels, " | ")
+	if strings.Contains(joined, "Retomar") || strings.Contains(joined, "Pausar") {
+		t.Fatalf("concluded once offered pause/resume: %s", joined)
+	}
+	if !strings.Contains(joined, "Excluir") {
+		t.Fatalf("concluded once lacks delete: %s", joined)
+	}
+}
+
+func TestCronMenuPausedRecurringWithoutNextRunOffersResume(t *testing.T) {
+	t.Parallel()
+
+	job := cron.CronJob{
+		ID: "job-cron", OwnerUserID: "100", Active: false,
+		ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "report",
+	}
+	bc := testCronMenuController(&fakeCronCommandService{})
+	c := newTestTelegramContext(100, 0, 100, "")
+	c.chat.Type = telebot.ChatPrivate
+	menu := bc.cronJobActions(c, job)
+	var labels []string
+	for _, row := range menu.InlineKeyboard {
+		for _, button := range row {
+			labels = append(labels, button.Text)
+		}
+	}
+	if !strings.Contains(strings.Join(labels, " | "), "Retomar") {
+		t.Fatalf("paused recurring job did not offer resume: %v", labels)
+	}
+}

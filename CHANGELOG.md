@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.62.1] - 2026-12-09
+
+### Fixed
+- **Cron: retomar jobs e status de `once` encerrados.** Jobs de execução única
+  já concluídos não aparecem mais como "pausados": o menu os marca como
+  encerrados e explica que é preciso criar um novo `/cron once`. Retomar um
+  job recorrente sem `next_run_at` recalcula o próximo run; retomar um `once`
+  concluído falha com mensagem clara e não o ativa.
+
 ## [0.62.0] - 2026-12-09
 
 ### Added
