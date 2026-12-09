@@ -407,6 +407,7 @@ func (bc *BotController) handleModelCommand(c telebot.Context) error {
 	// requiring the user to know about /model refresh first.
 	models, err := bc.getModels(ctx, true)
 	if err != nil {
+		log.Printf("model list failed: %v", err)
 		return SendTextWithThread(bc.bot, c.Chat(), currentLine+fmt.Sprintf("\n\nLista não disponível: %v", err), threadID)
 	}
 	if len(models) == 0 {
@@ -420,7 +421,11 @@ func (bc *BotController) handleModelCommand(c telebot.Context) error {
 		}
 	}
 
-	return bc.sendProviderMenu(c, false)
+	if err := bc.sendProviderMenu(c, false); err != nil {
+		log.Printf("model menu send failed: %v", err)
+		return err
+	}
+	return nil
 }
 
 func (bc *BotController) sendProviderMenu(c telebot.Context, edit bool) error {
@@ -480,6 +485,7 @@ func (bc *BotController) handleModelCallback(c telebot.Context) error {
 	if idx := strings.IndexByte(data, '|'); idx >= 0 {
 		data = data[:idx]
 	}
+	log.Printf("model callback: data=%q owner=%t", data, bc.isOwner(c))
 
 	// Route by the model identifier prefix
 	switch {
@@ -509,6 +515,7 @@ func (bc *BotController) handleModelCallback(c telebot.Context) error {
 }
 
 func (bc *BotController) refreshModelsFromCallback(c telebot.Context) error {
+	log.Printf("model refresh: start")
 	// Always send a new message instead of editing — ensures visibility of
 	// errors and allows users to see what models were refreshed. Editing can
 	// fail silently if the message was deleted or timing issues occur.
