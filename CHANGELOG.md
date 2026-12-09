@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.3] - 2026-12-09
+
+### Added
+- **Telemetria da recolha de stats por turno (AUR-005).** O evento
+  `session_lifecycle` regista `stats_attempted`, `stats_ok`, `stats_ms` e
+  `stats_err` (allowlist), permitindo medir o custo do `get-session-stats`
+  antes de otimizar. A recolha continua fail-open e separada do `/usage` e do
+  painel TUI.
+
 ## [0.59.2] - 2026-12-09
 
 ### Fixed

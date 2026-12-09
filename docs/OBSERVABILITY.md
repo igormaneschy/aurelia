@@ -183,6 +183,7 @@ The `run_events` table records these phases during a run:
 | `bridge_system` | Bridge system event (model, tools) | info |
 | `bridge_tool_use` | Each tool call | info |
 | `bridge_tool_result` | Each tool result | info |
+| `session_lifecycle` | Lifecycle decision + per-turn stats outcome | info |
 | `bridge_result` | Terminal result (tokens, cost) | info |
 | `run_completed` | Run completed successfully | info |
 | `run_failed` | Run terminated with error | error |
@@ -194,6 +195,32 @@ The `run_events` table records these phases during a run:
 | `retry_failed` | Retry attempt failed | error |
 | `fallback_started` | Fallback to secondary provider | warn |
 | `fallback_result` | Fallback completed | warn |
+
+## Lifecycle stats telemetry
+
+Antes de cada query interactiva com sessão existente, o lifecycle chama
+`get-session-stats` (timeout 15s) para decidir sobre contexto/compaction. Isso é
+um fluxo diferente do `/usage` e do painel TUI, que recolhem stats on-demand. O
+evento `session_lifecycle` registra o resultado limitado dessa recolha:
+
+| Campo | Significado |
+|---|---|
+| `stats_attempted` | A recolha correu (sessão com `session_file`) |
+| `stats_ok` | A recolha devolveu stats utilizáveis |
+| `stats_ms` | Duração da chamada, limitada (só quando tentada) |
+| `stats_err` | `timeout`, `bridge_error` ou `nil`; texto cru fica no journal |
+
+Uma falha é fail-open: a decisão usa os sinais do store e o TokenGuard não escala
+com contexto desconhecido. Para medir p50/p95 e taxa de falha:
+
+```bash
+sqlite3 ~/.aurelia/data/runlog.db \
+  "SELECT json_extract(metadata_json,'$.stats_ms') AS ms,
+          json_extract(metadata_json,'$.stats_ok') AS ok
+     FROM run_events
+    WHERE phase='session_lifecycle' AND ts >= strftime('%s','now','-24 hours')
+      AND json_extract(metadata_json,'$.stats_attempted') = 1;"
+```
 
 ## Privacy & redaction
 
