@@ -122,6 +122,8 @@ const (
 	MsgTypeUploadAbort = "upload_abort"
 	// MsgTypeFileDownload requests a generated file by daemon path.
 	MsgTypeFileDownload = "file_download"
+	// MsgTypeFileList lists generated files persisted for a session.
+	MsgTypeFileList = "file_list"
 )
 
 // IPC event types sent from server to client.
@@ -180,6 +182,8 @@ const (
 	EventTypeFileChunk = "file_chunk"
 	// EventTypeFileEnd terminates a file download.
 	EventTypeFileEnd = "file_end"
+	// EventTypeFileList returns a JSON-encoded []GeneratedFile in Body.
+	EventTypeFileList = "file_list"
 )
 
 // TUIModelEntry is a provider/model pair for the TUI model wizard catalog.

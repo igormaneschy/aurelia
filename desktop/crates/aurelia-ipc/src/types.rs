@@ -27,6 +27,7 @@ pub const MSG_RUN_LIST: &str = "run_list";
 pub const MSG_RUN_ATTACH: &str = "run_attach";
 pub const MSG_RUN_CANCEL: &str = "run_cancel";
 pub const MSG_FILE_DOWNLOAD: &str = "file_download";
+pub const MSG_FILE_LIST: &str = "file_list";
 
 // Daemon -> client event types.
 pub const EVENT_ACK: &str = "ack";
@@ -55,6 +56,7 @@ pub const EVENT_FILE: &str = "file";
 pub const EVENT_FILE_START: &str = "file_start";
 pub const EVENT_FILE_CHUNK: &str = "file_chunk";
 pub const EVENT_FILE_END: &str = "file_end";
+pub const EVENT_FILE_LIST: &str = "file_list";
 
 /// Maximum document attachment size accepted by the daemon (25 MB).
 pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -333,6 +335,18 @@ impl IpcMessage {
             ..Self::new(MSG_FILE_DOWNLOAD, request_id.into())
         }
     }
+
+    pub fn file_list(
+        chat_id: i64,
+        user_id: i64,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            user_id: Some(user_id),
+            ..Self::new(MSG_FILE_LIST, request_id.into())
+        }
+    }
 }
 
 /// Event sent from the daemon to the desktop client.
@@ -533,6 +547,13 @@ mod tests {
         assert_eq!(json["user_id"], 501);
         assert_eq!(json["images"][0]["media_type"], "image/png");
         assert!(json.get("attachments").is_none());
+    }
+
+    #[test]
+    fn file_list_uses_wire_fields() {
+        let message = IpcMessage::file_list(RESERVED_TUI_CHAT_ID, 501, "req-files");
+        assert_eq!(message.msg_type, MSG_FILE_LIST);
+        assert_eq!(message.chat_id, Some(RESERVED_TUI_CHAT_ID));
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   CommandResult,
   DaemonStatus,
+  GeneratedFile,
   HistoryMessage,
   ModelEntry,
   ProjectState,
@@ -47,6 +48,7 @@ export const api = {
   notifyRun: (title: string, body: string) => invoke<void>("notify_run", { title, body }),
   downloadFile: (chat_id: number, path: string, destination: string) =>
     invoke<number>("download_file", { chat_id, path, destination }),
+  listFiles: (chat_id: number) => invoke<GeneratedFile[]>("list_files", { chat_id }),
 };
 
 export function errorMessage(error: unknown): string {

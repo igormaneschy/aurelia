@@ -78,6 +78,9 @@ func makeTUIHandler(a *app) func(context.Context, ipc.IPCMessage, func(ipc.IPCEv
 		case ipc.MsgTypeFileDownload:
 			forceTUIIDs(&msg, personaID)
 			return handleTUIFileDownload(ctx, a, msg, emit)
+		case ipc.MsgTypeFileList:
+			forceTUIIDs(&msg, personaID)
+			return handleTUIFileList(ctx, a, msg, emit)
 		case ipc.MsgTypeSubscribe:
 			// Terminal error: subscribe not supported.
 			return emitSessionError(emit, msg.RequestID, "subscribe not supported")

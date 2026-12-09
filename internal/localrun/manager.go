@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/runlog"
 )
 
@@ -172,6 +173,19 @@ func (m *Manager) finalize(run *Run, state State, out *Output) {
 					continue
 				}
 				run.append(ipc.IPCEvent{Type: ipc.EventTypeFile, Body: string(body)})
+				eventCtx, eventCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				recordErr := m.opts.RunLog.RecordEvent(eventCtx, runlog.RunEvent{
+					RunID:        run.ID,
+					Timestamp:    m.now().Unix(),
+					Phase:        observability.PhaseFileGenerated,
+					Level:        "info",
+					Message:      file.Name,
+					MetadataJSON: string(body),
+				})
+				eventCancel()
+				if recordErr != nil {
+					log.Printf("localrun: persist generated file: %v", recordErr)
+				}
 			}
 		}
 	}

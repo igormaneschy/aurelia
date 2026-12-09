@@ -23,6 +23,8 @@
 
 - [x] 4.1 Criar `wantsFileDelivery` e testes em `cmd/aurelia/file_intent.go` e `cmd/aurelia/file_intent_test.go` (create) — Done: criação de documento/ficheiro ou download/envio ativa; code work sem intenção não — Verify: `go test ./cmd/aurelia -run TestWantsFileDelivery -count=1` — Reqs: specs/desktop-file-downloads/spec.md Scenario: No card without file intent
 - [x] 4.2 Passar `EmitFiles` ao `localrun.Manager` e só fazer scan quando verdadeiro em `cmd/aurelia/tui_handler.go` e `internal/localrun/manager.go` (edit) — Done: run sem intenção não emite eventos `file` — Verify: `go test ./internal/localrun -run TestManagerSkipsGeneratedFilesWithoutIntent -count=1` — Reqs: specs/desktop-file-downloads/spec.md Requirement: Desktop presents generated files for download
+- [x] 4.3 Persistir eventos `file_generated` no runlog e expor `file_list` em `internal/localrun/manager.go` e `cmd/aurelia/tui_file_handler.go` (edit) — Done: metadados sobrevivem a reinício e são filtrados pela raiz atual — Verify: `go test ./cmd/aurelia -run TestTUIFileList -count=1` — Reqs: specs/desktop-file-downloads/spec.md Scenario: Card survives a session switch
+- [x] 4.4 Carregar `list_files` ao abrir/trocar de sessão em `desktop/src/App.svelte` e `desktop/src/lib/api.ts` (edit) — Done: cartão reaparece após trocar de chat e voltar — Verify: `npm --prefix desktop run check` + teste manual — Reqs: specs/desktop-file-downloads/spec.md Scenario: Card survives a session switch
 
 ## 5. Validação
 
@@ -33,4 +35,6 @@
 **Release (2026-12-09):** v0.64.0, branch `stable/desktop-file-downloads`, deploy no NAS e PR #108. Merge para `main` pendente de aprovação.
 
 **Correção 2026-12-09:** cartões passam a ser emitidos apenas com intenção explícita de criar documento/ficheiro ou pedir download/envio. Validado no NAS: `oi.py` criado num pedido de código não gerou cartão; `doc-intent.txt` num pedido explícito gerou cartão. Ficheiros de teste removidos.
+
+**Persistência 2026-12-09:** eventos `file_generated` gravados no runlog e `file_list` carregado ao abrir sessão. Validado no Desktop: cartão `persist-file.txt` continuou visível depois de ir a Finanças e voltar a Geral.
 **Estado 2026-12-09:** implementado e validado no NAS: ficheiro criado em projeto (evento `file` + download 30 bytes), ficheiro criado sem projeto em `~/.aurelia/tmp/desktop/-9000002`, rejeição de `/etc/passwd`, cartão no Desktop e download via Guardar como para o Mac. Ficheiros de teste removidos.
