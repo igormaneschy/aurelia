@@ -238,8 +238,11 @@ func TestRefreshModelsFromCallback_RedrawsProvidersWithNewModel(t *testing.T) {
 	if fake.calls != 1 {
 		t.Fatalf("expected forced callback fetch, got %d", fake.calls)
 	}
-	if !strings.Contains(c.editedText, "Selecione o provedor") {
-		t.Fatalf("expected provider menu redraw, got %q", c.editedText)
+	if c.editedText != "" {
+		t.Fatalf("expected a new message instead of editing the callback message, got %q", c.editedText)
+	}
+	if len(c.sentTexts) == 0 || !strings.Contains(c.sentTexts[len(c.sentTexts)-1], "Selecione o provedor") {
+		t.Fatalf("expected provider menu in a new message, got %#v", c.sentTexts)
 	}
 	if !modelExists(bc.modelCache, "newpi", "new-model") {
 		t.Fatalf("expected new PI model in cache, got %#v", bc.modelCache)
@@ -505,6 +508,29 @@ func TestSendProviderMenu_IncludesRefreshButton(t *testing.T) {
 	}
 }
 
+func TestHandleModelCallback_OwnerRefreshSendsNewMessage(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeModelLister{models: [][]bridge.ModelInfo{{{Provider: "openai", ID: "gpt-5.1"}}}}
+	bc := testModelController(session.NewStore())
+	bc.modelLister = fake
+	bc.bot = newOfflineTestBot(t)
+	c := newTestTelegramContext(42, 0, 100, "mdl_refresh")
+
+	// The offline bot cannot deliver the new menu message; the assertion is
+	// that the callback result is not edited into the original message.
+	_ = bc.refreshModelsFromCallback(c)
+	if c.editedText != "" {
+		t.Fatalf("refresh result was edited into the callback message instead of sent as a new message: %q", c.editedText)
+	}
+	if len(c.sentTexts) == 0 || !strings.Contains(c.sentTexts[len(c.sentTexts)-1], "Modelos atualizados") {
+		t.Fatalf("expected a new refresh message, got %#v", c.sentTexts)
+	}
+	if len(fake.refreshs) != 1 || !fake.refreshs[0] {
+		t.Fatalf("expected one forced refresh, got %v", fake.refreshs)
+	}
+}
+
 func TestHandleModelCallback_NonOwnerRefreshDeniedWithoutFetch(t *testing.T) {
 	t.Parallel()
 
@@ -573,6 +599,8 @@ type testTelegramContext struct {
 	data       string
 	editedText string
 	editedOpts []interface{}
+	sentTexts  []string
+	sentOpts   [][]interface{}
 	values     map[string]interface{}
 }
 
@@ -590,30 +618,34 @@ func newTestTelegramContext(chatID int64, threadID int, senderID int64, data str
 	}
 }
 
-func (c *testTelegramContext) Bot() *telebot.Bot                                         { return c.bot }
-func (c *testTelegramContext) Update() telebot.Update                                    { return telebot.Update{} }
-func (c *testTelegramContext) Message() *telebot.Message                                 { return c.message }
-func (c *testTelegramContext) Callback() *telebot.Callback                               { return c.callback }
-func (c *testTelegramContext) Query() *telebot.Query                                     { return nil }
-func (c *testTelegramContext) InlineResult() *telebot.InlineResult                       { return nil }
-func (c *testTelegramContext) ShippingQuery() *telebot.ShippingQuery                     { return nil }
-func (c *testTelegramContext) PreCheckoutQuery() *telebot.PreCheckoutQuery               { return nil }
-func (c *testTelegramContext) Poll() *telebot.Poll                                       { return nil }
-func (c *testTelegramContext) PollAnswer() *telebot.PollAnswer                           { return nil }
-func (c *testTelegramContext) ChatMember() *telebot.ChatMemberUpdate                     { return nil }
-func (c *testTelegramContext) ChatJoinRequest() *telebot.ChatJoinRequest                 { return nil }
-func (c *testTelegramContext) Migration() (int64, int64)                                 { return 0, 0 }
-func (c *testTelegramContext) Topic() *telebot.Topic                                     { return nil }
-func (c *testTelegramContext) Boost() *telebot.BoostUpdated                              { return nil }
-func (c *testTelegramContext) BoostRemoved() *telebot.BoostRemoved                       { return nil }
-func (c *testTelegramContext) Sender() *telebot.User                                     { return c.sender }
-func (c *testTelegramContext) Chat() *telebot.Chat                                       { return c.chat }
-func (c *testTelegramContext) Recipient() telebot.Recipient                              { return c.chat }
-func (c *testTelegramContext) Text() string                                              { return c.message.Text }
-func (c *testTelegramContext) Entities() telebot.Entities                                { return nil }
-func (c *testTelegramContext) Data() string                                              { return c.data }
-func (c *testTelegramContext) Args() []string                                            { return nil }
-func (c *testTelegramContext) Send(what interface{}, opts ...interface{}) error          { return nil }
+func (c *testTelegramContext) Bot() *telebot.Bot                           { return c.bot }
+func (c *testTelegramContext) Update() telebot.Update                      { return telebot.Update{} }
+func (c *testTelegramContext) Message() *telebot.Message                   { return c.message }
+func (c *testTelegramContext) Callback() *telebot.Callback                 { return c.callback }
+func (c *testTelegramContext) Query() *telebot.Query                       { return nil }
+func (c *testTelegramContext) InlineResult() *telebot.InlineResult         { return nil }
+func (c *testTelegramContext) ShippingQuery() *telebot.ShippingQuery       { return nil }
+func (c *testTelegramContext) PreCheckoutQuery() *telebot.PreCheckoutQuery { return nil }
+func (c *testTelegramContext) Poll() *telebot.Poll                         { return nil }
+func (c *testTelegramContext) PollAnswer() *telebot.PollAnswer             { return nil }
+func (c *testTelegramContext) ChatMember() *telebot.ChatMemberUpdate       { return nil }
+func (c *testTelegramContext) ChatJoinRequest() *telebot.ChatJoinRequest   { return nil }
+func (c *testTelegramContext) Migration() (int64, int64)                   { return 0, 0 }
+func (c *testTelegramContext) Topic() *telebot.Topic                       { return nil }
+func (c *testTelegramContext) Boost() *telebot.BoostUpdated                { return nil }
+func (c *testTelegramContext) BoostRemoved() *telebot.BoostRemoved         { return nil }
+func (c *testTelegramContext) Sender() *telebot.User                       { return c.sender }
+func (c *testTelegramContext) Chat() *telebot.Chat                         { return c.chat }
+func (c *testTelegramContext) Recipient() telebot.Recipient                { return c.chat }
+func (c *testTelegramContext) Text() string                                { return c.message.Text }
+func (c *testTelegramContext) Entities() telebot.Entities                  { return nil }
+func (c *testTelegramContext) Data() string                                { return c.data }
+func (c *testTelegramContext) Args() []string                              { return nil }
+func (c *testTelegramContext) Send(what interface{}, opts ...interface{}) error {
+	c.sentTexts = append(c.sentTexts, fmt.Sprint(what))
+	c.sentOpts = append(c.sentOpts, opts)
+	return nil
+}
 func (c *testTelegramContext) SendAlbum(a telebot.Album, opts ...interface{}) error      { return nil }
 func (c *testTelegramContext) Reply(what interface{}, opts ...interface{}) error         { return nil }
 func (c *testTelegramContext) Forward(msg telebot.Editable, opts ...interface{}) error   { return nil }
