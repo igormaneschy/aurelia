@@ -84,6 +84,13 @@ interruption instead of silently re-running the job. `KillMode=mixed` was tested
 on 2026-12-08 and did not let ai-jail drain before the cgroup was terminated;
 keep the default unit and rely on the running-row reconciliation.
 
+## Bridge dispatch priority
+
+Interactive requests dispatch ahead of cron and background work. One cron or
+background request may use a reserved slot while interactive work is active; a
+second lower-priority request waits, and background still yields to cron. This
+prevents starvation under continuous interactive traffic.
+
 ## Cron concurrency
 
 Up to two due cron jobs run concurrently. A third due job waits for a slot, and

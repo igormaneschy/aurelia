@@ -20,16 +20,16 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 
 ## Current Evolution Track
 
-> **Prioridade actual (2026-12-08, v0.57.0):** continuar a remediação de
+> **Prioridade actual (2026-12-09, v0.58.0):** continuar a remediação de
 > `.specs/project/REVIEW_2026_11.md`. `session-continuity-integrity` (v0.55.6),
 > `session-recovery-consistency` (v0.55.7), `cron-execution-approval`
-> (AUR-028, v0.56.0) e a primeira slice de `runtime-cron-hardening`
-> (AUR-025/029/030/031/032, v0.57.0), AUR-034 (shutdown/restart do cron,
-> v0.57.1) e AUR-033/037/038 (hardening de runtime, v0.57.2) estão concluídas.
-> A próxima prioridade é medição/decisão para AUR-026/027. O track Multi-SDK permanece deferido até a
-> remediação. Phase A **não** é trabalho pendente: `ProjectWorkState` foi
-> implementado em Julho de 2026 e removido na consolidação de memória de
-> 2026-11-08. Ver §13.
+> (AUR-028, v0.56.0) e `runtime-cron-hardening` (AUR-024/025/026/027/029/030/031/032/034,
+> v0.57.0–v0.58.0) estão concluídas. A próxima workstream é
+> `context-observability-hardening` (AUR-005/006/045/046 + restante runlog),
+> seguida de `desktop-session-parity` e continuidade cross-surface. O track
+> Multi-SDK permanece deferido até a remediação. Phase A **não** é trabalho
+> pendente: `ProjectWorkState` foi implementado em Julho de 2026 e removido na
+> consolidação de memória de 2026-11-08. Ver §13.
 
 Aurelia continua sendo um **personal agent persistente via Telegram e TUI**, com PI SDK como motor de execução agentica e Go como camada de produto: Telegram/TUI UX, identidade/persona, memória operacional, scheduling, project binding, governância e continuidade.
 

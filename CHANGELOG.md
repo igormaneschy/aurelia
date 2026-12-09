@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.58.0] - 2026-12-09
+
+### Changed
+- **Prioridade e liveness do cron (AUR-026/027).** O bridge reserva um slot de
+  dispatch para uma única operação cron/background enquanto há trabalho
+  interactive ativo; um segundo pedido de prioridade inferior espera e
+  background continua a ceder a cron. O runtime de cron faz um ping de liveness
+  (30s) antes de preparar/aprovar/executar e não repete automaticamente um run
+  após o dispatch: falhas ficam registadas, jobs recorrentes tentam no próximo
+  agendamento e jobs `once` exigem nova aprovação.
+
 ## [0.57.7] - 2026-12-09
 
 ### Fixed

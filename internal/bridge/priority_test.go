@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 )
@@ -22,12 +21,15 @@ func TestEffectivePriority(t *testing.T) {
 	}
 }
 
-func TestRequestSlotTracker_BackgroundWaitsForInteractive(t *testing.T) {
+func TestRequestSlotTracker_ReservedLowerPrioritySlot(t *testing.T) {
 	tracker := newRequestSlotTracker()
 	ctx := context.Background()
 
 	if err := tracker.acquire(ctx, PriorityInteractive); err != nil {
 		t.Fatal(err)
+	}
+	if err := tracker.acquire(ctx, PriorityCron); err != nil {
+		t.Fatalf("cron should use the reserved slot while interactive is active: %v", err)
 	}
 
 	done := make(chan struct{})
@@ -41,41 +43,87 @@ func TestRequestSlotTracker_BackgroundWaitsForInteractive(t *testing.T) {
 
 	select {
 	case <-done:
-		t.Fatal("background should wait while interactive is active")
+		t.Fatal("a second lower-priority request should wait for the reserved slot")
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	tracker.release(PriorityInteractive)
-
+	tracker.release(PriorityCron)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("background did not acquire after interactive released")
+		t.Fatal("background did not acquire after the reserved slot was freed")
 	}
+	tracker.release(PriorityInteractive)
 }
 
-func TestRequestSlotTracker_CronWaitsForInteractive(t *testing.T) {
+func TestRequestSlotTracker_BackgroundUsesReservedSlot(t *testing.T) {
 	tracker := newRequestSlotTracker()
 	ctx := context.Background()
 
 	if err := tracker.acquire(ctx, PriorityInteractive); err != nil {
 		t.Fatal(err)
 	}
+	if err := tracker.acquire(ctx, PriorityBackground); err != nil {
+		t.Fatalf("background should use the reserved slot: %v", err)
+	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(done)
 		if err := tracker.acquire(ctx, PriorityCron); err != nil {
 			t.Errorf("cron acquire: %v", err)
-			return
 		}
 		tracker.release(PriorityCron)
 	}()
 
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("cron should wait while the reserved slot is occupied by background")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	tracker.release(PriorityBackground)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cron did not acquire after background released the reserved slot")
+	}
 	tracker.release(PriorityInteractive)
-	wg.Wait()
+}
+
+func TestRequestSlotTracker_CronUsesReservedSlot(t *testing.T) {
+	tracker := newRequestSlotTracker()
+	ctx := context.Background()
+
+	if err := tracker.acquire(ctx, PriorityInteractive); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.acquire(ctx, PriorityCron); err != nil {
+		t.Fatalf("cron should use the reserved slot while interactive is active: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := tracker.acquire(ctx, PriorityBackground); err != nil {
+			t.Errorf("background acquire: %v", err)
+		}
+		tracker.release(PriorityBackground)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("background should wait while cron occupies the reserved slot")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	tracker.release(PriorityCron)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("background did not acquire after cron released the reserved slot")
+	}
+	tracker.release(PriorityInteractive)
 }
 
 func TestRequestSlotTracker_BackgroundWaitsForCron(t *testing.T) {
@@ -109,7 +157,7 @@ func TestRequestSlotTracker_BackgroundWaitsForCron(t *testing.T) {
 	}
 }
 
-func TestBridge_PriorityQueue_BackgroundWaitsForInteractive(t *testing.T) {
+func TestBridge_PriorityQueue_ReservedSlotLetsBackgroundRun(t *testing.T) {
 	dir := t.TempDir()
 	const slowJS = `
 const readline = require('readline');
@@ -158,8 +206,8 @@ rl.on('line', (line) => {
 	if ev.Content != "background" {
 		t.Fatalf("content = %q, want background", ev.Content)
 	}
-	if elapsed < 100*time.Millisecond {
-		t.Fatalf("background started too early (%v), expected to wait for interactive", elapsed)
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("background waited for interactive (%v), expected the reserved slot", elapsed)
 	}
 
 	<-interactiveDone
@@ -170,13 +218,17 @@ func TestRequestSlotTracker_AcquireRespectsContextCancel(t *testing.T) {
 	if err := tracker.acquire(context.Background(), PriorityInteractive); err != nil {
 		t.Fatal(err)
 	}
+	if err := tracker.acquire(context.Background(), PriorityCron); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := tracker.acquire(ctx, PriorityCron); err == nil {
+	if err := tracker.acquire(ctx, PriorityBackground); err == nil {
 		t.Fatal("expected context error while waiting for slot")
-		tracker.release(PriorityCron)
+		tracker.release(PriorityBackground)
 	}
+	tracker.release(PriorityCron)
 	tracker.release(PriorityInteractive)
 }

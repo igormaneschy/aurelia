@@ -100,6 +100,9 @@ func waitForCronBridgeState(t *testing.T, ctx context.Context, b *bridge.Bridge,
 		case <-ticker.C:
 			ev, err := b.ExecuteSync(ctx, bridge.Request{Command: "ping"})
 			if err != nil {
+				if strings.Contains(err.Error(), "too many active request streams") {
+					continue
+				}
 				t.Fatal(err)
 			}
 			if id, found := strings.CutPrefix(ev.Content, prefix); found && id != "" {

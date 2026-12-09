@@ -25,6 +25,8 @@ const (
 	maxBridgeRequestBytes = 256 * 1024
 )
 
+var errTooManyStreams = errors.New("bridge: too many active request streams")
+
 // MaxBridgeRequestBytes is the maximum size of a serialized Request written
 // to the bridge process stdin. The pipeline uses it as the budget when
 // downsampling attached images to fit the transport.
@@ -416,7 +418,7 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 		acquired = streamBudget.acquire()
 	}
 	if !acquired {
-		return nil, fmt.Errorf("bridge: too many active request streams")
+		return nil, errTooManyStreams
 	}
 	stream := newRequestStream(eventChannelBuffer, streamBudget)
 	switch {
@@ -645,18 +647,32 @@ func (b *Bridge) executeSync(ctx context.Context, req Request, process *exec.Cmd
 }
 
 // Ping verifies the bridge process can start and respond to a ping command.
+// A concurrent liveness probe can briefly occupy the reserved probe slot; the
+// ping retries that transient condition before reporting the bridge unhealthy.
 func (b *Bridge) Ping(ctx context.Context) error {
-	ev, err := b.ExecuteSync(ctx, Request{Command: "ping"})
-	if err != nil {
-		return fmt.Errorf("bridge: ping failed: %w", err)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		ev, err := b.ExecuteSync(ctx, Request{Command: "ping"})
+		if err == nil {
+			if ev.Type == "error" {
+				return fmt.Errorf("bridge: ping returned error: %s", ev.Message)
+			}
+			if ev.Type != "pong" {
+				return fmt.Errorf("bridge: ping expected pong, got %q", ev.Type)
+			}
+			return nil
+		}
+		lastErr = err
+		if !errors.Is(err, errTooManyStreams) {
+			return fmt.Errorf("bridge: ping failed: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("bridge: ping failed: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	if ev.Type == "error" {
-		return fmt.Errorf("bridge: ping returned error: %s", ev.Message)
-	}
-	if ev.Type != "pong" {
-		return fmt.Errorf("bridge: ping expected pong, got %q", ev.Type)
-	}
-	return nil
+	return fmt.Errorf("bridge: ping failed: %w", lastErr)
 }
 
 // RotateSessionResult holds the result of a rotate-session command.

@@ -77,6 +77,14 @@ sem ficar órfã.
 Até dois jobs devidos podem correr em paralelo; um terceiro espera por um slot.
 O mesmo job nunca corre em duplicado: o lock por `jobID` mantém a exclusão.
 
+## Liveness e retry
+
+Antes de preparar, aprovar ou executar um job, o runtime faz um ping ao bridge
+com timeout de 30 segundos. Se o ping falhar, o job não executa e a aprovação
+não é consumida. Depois do dispatch não há retry automático: falhas ficam
+registadas; jobs recorrentes tentam no próximo agendamento e jobs `once` exigem
+nova criação/aprovação. Isto evita duplicar efeitos externos de um prompt.
+
 Uma execução é registada como `running` antes do despacho. Se o daemon for
 reiniciado ou morto durante o run, o arranque seguinte marca a execução como
 `interrupted` antes de o scheduler começar. Um job `once` é desativado e não
