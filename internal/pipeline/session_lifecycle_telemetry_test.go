@@ -123,12 +123,15 @@ func TestApplyLifecycle_CompactRecordsLifecycleNotice(t *testing.T) {
 	}
 
 	runID := idgen.New()
-	s.runLogStates[runLogKey(1, 2, 100)] = &runLogState{runID: runID, startedAt: time.Now()}
+	owner := newActiveRun()
+	state := &runLogState{runID: runID, startedAt: time.Now(), owner: owner}
+	owner.runLogState = state
+	s.runLogStates[runLogKey(1, 2, 100)] = state
 	s.sessions.SetSession(1, 2, 100, "/tmp/test.jsonl")
 	req := &bridge.Request{Command: "query", Options: bridge.RequestOptions{Continue: true, Resume: "/tmp/test.jsonl"}}
 
 	for i := 0; i < 3; i++ {
-		s.applyLifecycle(context.Background(), req, 1, 2, 100)
+		s.applyLifecycle(context.Background(), req, 1, 2, 100, runOwnership{owner: owner})
 	}
 	s.completeRunLog(1, 2, 100, runlog.RunCompleted, "", "")
 
@@ -189,6 +192,34 @@ func TestApplyLifecycle_DisabledRecordsDecision(t *testing.T) {
 	}
 }
 
+func TestApplyLifecycle_MissingConfigRecordsDecision(t *testing.T) {
+	spy := &spyRunLogStore{}
+	s := &Service{
+		output:       &fakeOutput{},
+		runLog:       spy,
+		runLogStates: make(map[string]*runLogState),
+		runLogMu:     sync.Mutex{},
+	}
+	runID := idgen.New()
+	s.runLogStates[runLogKey(1, 2, 100)] = &runLogState{runID: runID, startedAt: time.Now()}
+
+	res := s.applyLifecycle(context.Background(), &bridge.Request{}, 1, 2, 100)
+	if res.SkipExecution || res.Decision.Action != session.ActionContinue {
+		t.Fatalf("missing config = %+v, want continue without skip", res)
+	}
+	s.completeRunLog(1, 2, 100, runlog.RunCompleted, "", "")
+
+	found := false
+	for _, ev := range spy.recordedEvents() {
+		if ev.Phase == string(observability.PhaseSessionLifecycle) && strings.Contains(ev.Message, "lifecycle unavailable: missing config") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing missing-config decision event in runlog")
+	}
+}
+
 func TestApplyLifecycle_OwnerLostReportsOwnerLost(t *testing.T) {
 	superseded := &activeRun{superseded: true}
 	s := &Service{
@@ -218,10 +249,13 @@ func TestMaybeNudgeLongSessionRecordsNotice(t *testing.T) {
 		runLogMu:     sync.Mutex{},
 	}
 	runID := idgen.New()
-	s.runLogStates[runLogKey(1, 2, 100)] = &runLogState{runID: runID, startedAt: time.Now()}
+	owner := newActiveRun()
+	state := &runLogState{runID: runID, startedAt: time.Now(), owner: owner}
+	owner.runLogState = state
+	s.runLogStates[runLogKey(1, 2, 100)] = state
 	s.sessions.SetSession(1, 2, 100, "/tmp/test.jsonl")
 
-	s.maybeNudgeLongSession(1, 2, 100, 850_000, 1_000_000, 85)
+	s.maybeNudgeLongSession(1, 2, 100, 850_000, 1_000_000, 85, runOwnership{owner: owner})
 	s.completeRunLog(1, 2, 100, runlog.RunCompleted, "", "")
 
 	found := false

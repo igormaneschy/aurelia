@@ -121,3 +121,58 @@ func TestHandleContextOutcome_StaleOwnerDoesNotPatchOrNotify(t *testing.T) {
 		t.Fatal("replacement state was mutated by stale context outcome")
 	}
 }
+func TestCancelLifecycleLostRunLog_OwnerLostDuringLifecycle(t *testing.T) {
+	spy := &spyRunLogStore{}
+	s := &Service{runLog: spy, runLogStates: make(map[string]*runLogState)}
+	oldRun, newRun := newActiveRun(), newActiveRun()
+	const (
+		chatID = int64(909)
+		userID = int64(910)
+	)
+	key := runLogKey(chatID, 0, userID)
+	oldState := &runLogState{
+		runID: "lifecycle-lost-run", owner: oldRun,
+		pendingEvents: []runlog.RunEvent{{RunID: "lifecycle-lost-run", Phase: "bridge_request_started"}},
+		startedAt:     time.Now(),
+	}
+	newState := &runLogState{runID: "replacement-run", owner: newRun}
+	oldRun.runLogState = oldState
+	s.runLogStates[key] = oldState
+	s.activeSessions.Store(sessionKey(chatID, 0, userID), oldRun)
+
+	activeRunSlotMu.Lock()
+	markRunSuperseded(oldRun)
+	s.runLogStates[key] = newState
+	s.activeSessions.Store(sessionKey(chatID, 0, userID), newRun)
+	activeRunSlotMu.Unlock()
+
+	s.cancelLifecycleLostRunLog(pipelineInput{chatID: chatID, userID: userID},
+		runOwnership{owner: oldRun})
+
+	completions := spy.recordedCompletions()
+	if len(completions) != 1 || completions[0].runID != oldState.runID || completions[0].status != runlog.RunCanceled {
+		t.Fatalf("completions = %+v, want one canceled completion for %q", completions, oldState.runID)
+	}
+	events := spy.recordedEvents()
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want pending plus terminal event", events)
+	}
+	terminalFound := false
+	for _, event := range events {
+		if event.RunID != oldState.runID {
+			t.Fatalf("event RunID = %q, want old run %q", event.RunID, oldState.runID)
+		}
+		if event.Phase == "run_canceled" && event.Message == "owner_lost_after_lifecycle" {
+			terminalFound = true
+		}
+	}
+	if !terminalFound {
+		t.Fatal("missing run_canceled/owner_lost_after_lifecycle event")
+	}
+	if s.runLogStates[key] != newState {
+		t.Fatal("replacement runlog state was deleted or overwritten")
+	}
+	if newState.finalized || newState.finalizing {
+		t.Fatal("replacement runlog state was finalized by stale owner")
+	}
+}
