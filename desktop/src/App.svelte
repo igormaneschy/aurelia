@@ -10,6 +10,8 @@
   import Transcript from "./lib/components/Transcript.svelte";
   import Composer from "./lib/components/Composer.svelte";
   import ProjectPanel from "./lib/components/ProjectPanel.svelte";
+  import ModelPanel from "./lib/components/ModelPanel.svelte";
+  import CronPanel from "./lib/components/CronPanel.svelte";
   import Modal from "./lib/components/Modal.svelte";
 
   import { api, friendlyError } from "./lib/api";
@@ -18,9 +20,11 @@
     addPendingPaths,
     clearNotice,
     clearPending,
+    clearSessionUnread,
     daemon,
     loadingHistory,
     loadingProject,
+    markSessionUnread,
     messages,
     models,
     notice,
@@ -28,18 +32,25 @@
     pendingAttachments,
     projectState,
     running,
+    runningChats,
     runStatus,
     sessions,
+    setSessionRunning,
+    unreadSessions,
   } from "./lib/stores";
   import {
     DM_CHAT_ID,
     type ChatMessage,
+    type CommandResult,
     type ProgressPayload,
     type SessionInfo,
     type StreamPayload,
+    type UsageData,
   } from "./lib/types";
 
   let showProject = false;
+  let showModels = false;
+  let showCronPanel = false;
   let modelsLoading = false;
   let modalTitle = "";
   let modalBody = "";
@@ -124,13 +135,57 @@
     }
   }
 
-  async function selectSession(session: SessionInfo) {
-    if (get(running)) {
-      notify("info", "Aguarde a resposta atual antes de trocar de sessão.");
-      return;
-    }
+  function runSeenKey(chatId: number): string {
+    return `aurelia.runSeen.${chatId}`;
+  }
 
+  async function restoreRuns(chatId: number) {
+    try {
+      const runs = await api.listRuns(chatId);
+      const active = runs.find((run) => run.state === "running");
+      if (active) {
+        setSessionRunning(chatId, true);
+        await api.attachRun(chatId, active.run_id, 0);
+      }
+      const seen = localStorage.getItem(runSeenKey(chatId)) ?? "";
+      for (const run of runs) {
+        if (run.state !== "running" && run.completed_at && run.completed_at > seen) {
+          markSessionUnread(chatId);
+          break;
+        }
+      }
+    } catch {
+      // An offline or older daemon must not block opening the session.
+    }
+  }
+
+  async function restoreUnread(list: SessionInfo[]) {
+    await Promise.all(
+      list.map(async (session) => {
+        try {
+          const runs = await api.listRuns(session.chat_id);
+          const seen = localStorage.getItem(runSeenKey(session.chat_id)) ?? "";
+          const latest = runs
+            .filter((run) => run.state !== "running" && run.completed_at)
+            .map((run) => run.completed_at as string)
+            .sort()
+            .pop();
+          if (!latest) return;
+          if (seen === "") {
+            localStorage.setItem(runSeenKey(session.chat_id), latest);
+            return;
+          }
+          if (latest > seen) markSessionUnread(session.chat_id);
+        } catch {
+          // Ignore per-session failures during boot.
+        }
+      }),
+    );
+  }
+
+  async function selectSession(session: SessionInfo) {
     activeSession.set(session);
+    running.set(get(runningChats).has(session.chat_id));
     localStorage.setItem("aurelia.lastChatId", String(session.chat_id));
     messages.set([]);
     runStatus.set("");
@@ -140,6 +195,9 @@
       await api.openSession(session.chat_id);
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
+      await restoreRuns(session.chat_id);
+      clearSessionUnread(session.chat_id);
+      localStorage.setItem(runSeenKey(session.chat_id), new Date().toISOString());
     } catch (error) {
       notify("error", friendlyError(error));
     } finally {
@@ -164,6 +222,7 @@
     const list = await refreshSessions();
     const status = get(daemon);
     if (status?.online === false || list.length === 0) return;
+    await restoreUnread(list);
 
     const saved = Number(localStorage.getItem("aurelia.lastChatId"));
     const savedSession = Number.isFinite(saved)
@@ -297,8 +356,36 @@
   }
 
   function handleStreamEvent(payload: StreamPayload) {
+    const terminal =
+      payload.kind === "done" || payload.kind === "cancelled" || payload.kind === "error";
     const session = get(activeSession);
-    if (!session || payload.chat_id !== session.chat_id) return;
+    const isActive = session !== null && payload.chat_id === session.chat_id;
+
+    if (terminal) {
+      setSessionRunning(payload.chat_id, false);
+      if (!isActive) {
+        markSessionUnread(payload.chat_id);
+        const target = get(sessions).find((item) => item.chat_id === payload.chat_id);
+        const label = target
+          ? target.chat_id === DM_CHAT_ID
+            ? "DM"
+            : target.name
+          : "sessão";
+        const outcome =
+          payload.kind === "error"
+            ? "terminou com erro"
+            : payload.kind === "cancelled"
+              ? "foi cancelada"
+              : "terminou";
+        void api.notifyRun("Aurelia", `A ${label} ${outcome}.`).catch(() => {});
+        void refreshSessions();
+        return;
+      }
+      clearSessionUnread(payload.chat_id);
+      localStorage.setItem(runSeenKey(payload.chat_id), new Date().toISOString());
+    } else if (!isActive) {
+      return;
+    }
 
     switch (payload.kind) {
       case "chunk":
@@ -312,14 +399,12 @@
         break;
       case "done":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         void afterTurn(payload.chat_id);
         break;
       case "cancelled":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         messages.update((current) => [
@@ -334,7 +419,6 @@
         break;
       case "error":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         messages.update((current) => [
@@ -357,8 +441,8 @@
       notify("error", "Nenhuma sessão ativa.");
       return false;
     }
-    if (get(running)) {
-      notify("info", "Aguarde a resposta atual.");
+    if (get(runningChats).has(session.chat_id)) {
+      notify("info", "Aguarde a resposta atual desta sessão.");
       return false;
     }
     if (get(daemon)?.online !== true) {
@@ -368,9 +452,10 @@
     }
 
     const trimmed = text.trim();
-    if (/^\/(help|status|model|cwd|mode|agents|reset|new)(\s|$)/i.test(trimmed)) {
+    if (/^\/(help|status|model|cwd|mode|agents|reset|new|usage|cron|stop)(\s|$)/i.test(trimmed)) {
       try {
-        const response = await api.runCommand(session.chat_id, trimmed);
+        const result = await api.runCommand(session.chat_id, trimmed);
+        const response = result.text;
         if (/^\/(reset|new)(\s|$)/i.test(trimmed)) {
           notify("info", response || "Sessão reiniciada.");
           await loadHistory(session.chat_id);
@@ -418,15 +503,15 @@
       { id: newId(), role: "user", text },
       { id: newId(), role: "assistant", text: "", streaming: true },
     ]);
-    running.set(true);
-    runStatus.set("Pensando…");
-    clearPending();
+    setSessionRunning(session.chat_id, true);
+    runStatus.set(pending.length > 0 ? "A enviar anexos…" : "Pensando…");
 
     try {
       await api.sendMessage(session.chat_id, text, images, attachments);
+      clearPending();
       return true;
     } catch (error) {
-      running.set(false);
+      setSessionRunning(session.chat_id, false);
       finishStreamingAssistant();
       const message = friendlyError(error);
       messages.update((current) => [
@@ -439,8 +524,10 @@
   }
 
   async function cancel() {
+    const session = get(activeSession);
+    if (!session) return;
     try {
-      await api.cancelRun();
+      await api.cancelRun(session.chat_id);
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -501,22 +588,38 @@
     }
   }
 
+  async function loadModels() {
+    modelsLoading = true;
+    try {
+      models.set(await api.getModels());
+    } catch (error) {
+      notify("error", friendlyError(error));
+    } finally {
+      modelsLoading = false;
+    }
+  }
+
   async function openProjectPanel() {
     showProject = true;
+    showModels = false;
+    showCronPanel = false;
     const session = get(activeSession);
     if (!session) return;
-
     if (get(models).length === 0) {
-      modelsLoading = true;
-      try {
-        models.set(await api.getModels());
-      } catch (error) {
-        notify("error", friendlyError(error));
-      } finally {
-        modelsLoading = false;
-      }
+      await loadModels();
     }
+    await refreshProject(session.chat_id);
+  }
 
+  async function openModelsPanel() {
+    showModels = true;
+    showProject = false;
+    showCronPanel = false;
+    const session = get(activeSession);
+    if (!session) return;
+    if (get(models).length === 0) {
+      await loadModels();
+    }
     await refreshProject(session.chat_id);
   }
 
@@ -525,7 +628,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, `/cwd ${path}`);
+      const result = await api.runCommand(session.chat_id, `/cwd ${path}`);
+      const response = result.text;
       notify("info", response || "Projeto atualizado.");
       await refreshProject(session.chat_id);
     } catch (error) {
@@ -538,7 +642,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/cwd clear");
+      const result = await api.runCommand(session.chat_id, "/cwd clear");
+      const response = result.text;
       notify("info", response || "Projeto removido.");
       await refreshProject(session.chat_id);
     } catch (error) {
@@ -551,7 +656,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, `/model ${provider}/${id}`);
+      const result = await api.runCommand(session.chat_id, `/model ${provider}/${id}`);
+      const response = result.text;
       notify("info", response || "Modelo atualizado.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -565,7 +671,8 @@
     if (!session) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/model auto");
+      const result = await api.runCommand(session.chat_id, "/model auto");
+      const response = result.text;
       notify("info", response || "Modelo PI default ativado.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -579,10 +686,39 @@
     if (!session) return;
     try {
       modalTitle = "Status";
-      modalBody = (await api.runCommand(session.chat_id, "/status")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/status")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
     }
+  }
+
+  function formatUsageResult(result: CommandResult): string {
+    const data = result.data as UsageData | undefined;
+    if (!data) return result.text;
+    return [
+      `🧠 Contexto: ${data.context_tokens} / ${data.context_window} tokens (${data.context_usage_pct.toFixed(0)}%)`,
+      `💵 Custo acumulado: $${data.cost_usd.toFixed(4)}`,
+      `📊 Billing: in ${data.input_tokens} · out ${data.output_tokens} tokens`,
+      `Respostas: ${data.assistant_messages} · Mensagens: ${data.total_messages}`,
+    ].join("\n");
+  }
+
+  async function showUsage() {
+    const session = get(activeSession);
+    if (!session) return;
+    try {
+      const result = await api.runCommand(session.chat_id, "/usage");
+      modalTitle = "Uso da sessão";
+      modalBody = formatUsageResult(result);
+    } catch (error) {
+      notify("error", friendlyError(error));
+    }
+  }
+
+  function openCronPanel() {
+    showCronPanel = true;
+    showProject = false;
+    showModels = false;
   }
 
   async function showProfiles() {
@@ -590,7 +726,7 @@
     if (!session) return;
     try {
       modalTitle = "Perfis";
-      modalBody = (await api.runCommand(session.chat_id, "/agents")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/agents")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -601,7 +737,7 @@
     if (!session) return;
     try {
       modalTitle = "Ajuda";
-      modalBody = (await api.runCommand(session.chat_id, "/help")) || "Sem resposta.";
+      modalBody = (await api.runCommand(session.chat_id, "/help")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -618,7 +754,8 @@
     if (!accepted) return;
 
     try {
-      const response = await api.runCommand(session.chat_id, "/reset");
+      const result = await api.runCommand(session.chat_id, "/reset");
+      const response = result.text;
       notify("info", response || "Sessão reiniciada.");
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
@@ -674,13 +811,18 @@
     daemon={$daemon}
     project={$projectState}
     running={$running}
+    runningChats={$runningChats}
+    unreadChats={$unreadSessions}
     onSelect={selectSession}
     onCreate={createSession}
     onDelete={deleteSession}
     onRename={renameSession}
     onRefresh={refreshAll}
     onShowProject={openProjectPanel}
+    onShowModels={openModelsPanel}
     onShowStatus={showStatus}
+    onShowUsage={showUsage}
+    onShowCron={openCronPanel}
     onShowProfiles={showProfiles}
     onShowHelp={showHelp}
     onReset={resetSession}
@@ -748,6 +890,26 @@
         if (session) void refreshProject(session.chat_id);
       }}
       onClose={() => (showProject = false)}
+    />
+  {/if}
+
+  {#if showModels}
+    <ModelPanel
+      models={$models}
+      modelsLoading={modelsLoading}
+      currentModel={$projectState?.model ?? ""}
+      running={$running}
+      onSetModel={setModel}
+      onSetAutoModel={setAutoModel}
+      onRefresh={loadModels}
+      onClose={() => (showModels = false)}
+    />
+  {/if}
+
+  {#if showCronPanel && $activeSession}
+    <CronPanel
+      chatId={$activeSession.chat_id}
+      onClose={() => (showCronPanel = false)}
     />
   {/if}
 

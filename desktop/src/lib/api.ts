@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CommandResult,
   DaemonStatus,
   HistoryMessage,
   ModelEntry,
   ProjectState,
+  RunInfo,
   SessionInfo,
 } from "./types";
 
@@ -31,14 +33,18 @@ export const api = {
     invoke<ProjectState>("get_project_state", { chat_id }),
   getModels: () => invoke<ModelEntry[]>("get_models"),
   runCommand: (chat_id: number, text: string) =>
-    invoke<string>("run_command", { chat_id, text }),
+    invoke<CommandResult>("run_command", { chat_id, text }),
   sendMessage: (
     chat_id: number,
     text: string,
     images: ImageInput[],
     attachments: AttachmentInput[],
   ) => invoke<void>("send_message", { chat_id, text, images, attachments }),
-  cancelRun: () => invoke<boolean>("cancel_run"),
+  cancelRun: (chat_id: number) => invoke<boolean>("cancel_run", { chat_id }),
+  listRuns: (chat_id: number) => invoke<RunInfo[]>("list_runs", { chat_id }),
+  attachRun: (chat_id: number, run_id: string, after_seq: number) =>
+    invoke<void>("attach_run", { chat_id, run_id, after_seq }),
+  notifyRun: (title: string, body: string) => invoke<void>("notify_run", { title, body }),
 };
 
 export function errorMessage(error: unknown): string {

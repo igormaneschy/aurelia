@@ -94,6 +94,7 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 	// second run. If Start fails the run stays fail-open (compaction still
 	// runs, but its events are not persisted).
 	runLogStarted := s.startRunLog(startRunLogParams{
+		RunID:      s.runID,
 		ChatID:     input.chatID,
 		ThreadID:   input.threadID,
 		RequestID:  req.RequestID,

@@ -13,6 +13,8 @@ export const sessions = writable<SessionInfo[]>([]);
 export const activeSession = writable<SessionInfo | null>(null);
 export const messages = writable<ChatMessage[]>([]);
 export const running = writable(false);
+export const runningChats = writable<Set<number>>(new Set());
+export const unreadSessions = writable<Set<number>>(new Set());
 export const runStatus = writable("");
 export const projectState = writable<ProjectState | null>(null);
 export const models = writable<ModelEntry[]>([]);
@@ -33,6 +35,37 @@ export function notify(kind: Notice["kind"], text: string) {
 export function clearNotice() {
   clearTimeout(noticeTimer);
   notice.set(null);
+}
+
+export function markSessionUnread(chatId: number) {
+  unreadSessions.update((current) => {
+    const next = new Set(current);
+    next.add(chatId);
+    return next;
+  });
+}
+
+export function clearSessionUnread(chatId: number) {
+  unreadSessions.update((current) => {
+    const next = new Set(current);
+    next.delete(chatId);
+    return next;
+  });
+}
+
+export function setSessionRunning(chatId: number, active: boolean) {
+  runningChats.update((current) => {
+    const next = new Set(current);
+    if (active) {
+      next.add(chatId);
+    } else {
+      next.delete(chatId);
+    }
+    return next;
+  });
+  if (get(activeSession)?.chat_id === chatId) {
+    running.set(active);
+  }
 }
 
 const IMAGE_MIME: Record<string, string> = {

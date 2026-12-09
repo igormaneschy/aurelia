@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.63.0] - 2026-12-09
+
+### Added
+- **Aurelia Desktop: execução por sessão, cancelamento e background.** O daemon
+  gere runs por sessão (`localrun`), permite concorrência entre sessões,
+  cancelamento explícito e runs que continuam após o fecho do app. O Desktop
+  reata a runs activos/recentes e recebe os eventos em falta sem duplicar o
+  output.
+- **Upload de anexos no modo NAS.** O cliente envia imagens e documentos em
+  chunks de 32 KB; o daemon materializa-os em ficheiros temporários seguros,
+  copia documentos para `<cwd>/uploads/` e valida tamanho/tipo. O envio por
+  caminho local mantém-se como compatibilidade.
+- **Comandos e perfil no Desktop.** `/usage`, `/cron` (list/review/pause/
+  resume/del), `/stop` e criação do perfil inicial sem onboarding do Telegram;
+  resultados de comando podem vir em payload estruturado (`command_result`).
+- **Painéis Cron e Modelos no Desktop.** Painel de cron com lista, pausar/
+  retomar, apagar com confirmação e detalhes; painel de modelos com pesquisa,
+  filtro por provider e seleção por botões.
+- **Notificações e não lidos.** O Desktop notifica a conclusão de runs noutras
+  sessões e mantém um badge de não lidos que sobrevive a reinícios; sem push
+  com a app totalmente fechada.
+- **Assinatura e notarização condicionadas.** `make desktop-sign` e
+  `make desktop-notarize`, hardened runtime e entitlements. A notarização só
+  corre quando existirem credenciais Apple Developer.
+
+### Changed
+- **Protocolo IPC extensível.** Novas mensagens para runs (`run_list`,
+  `run_attach`, `run_cancel`), upload chunked, capacidades opt-in por cliente
+  e campos de sequência para reattach. Clientes antigos mantêm o comportamento
+  anterior.
+- **Run IDs alinhados.** O pipeline aceita o run ID do chamador, pelo que o
+  `run_list` e o runlog usam o mesmo identificador e não duplicam runs.
+
+### Fixed
+- **Cancelamento antes do arranque.** Um cancelamento pedido na janela entre o
+  `Start` e a criação do contexto é agora respeitado.
+- **Estado de não lidos no primeiro arranque.** Runs históricos não são todos
+  marcados como não lidos; o baseline é registado na primeira abertura.
+
 ## [0.62.1] - 2026-12-09
 
 ### Fixed

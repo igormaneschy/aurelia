@@ -8,200 +8,22 @@ import (
 	"log"
 	"os"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
+	"github.com/igormaneschy/aurelia/internal/commandresult"
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/localrun"
 	"github.com/igormaneschy/aurelia/internal/memorycontext"
 	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/pipeline"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runlog"
 	"github.com/igormaneschy/aurelia/internal/runtime"
-	"github.com/igormaneschy/aurelia/internal/transport"
+	"github.com/igormaneschy/aurelia/pkg/idgen"
 	"github.com/igormaneschy/aurelia/pkg/images"
 )
-
-// tuiOutput implements pipeline.Output by writing IPC events through an emit
-// function. It signals completion when a terminal output method is called.
-// All emit calls are serialized with a mutex since the pipeline may invoke
-// output methods from multiple goroutines.
-type tuiOutput struct {
-	mu       sync.Mutex
-	emit     func(ipc.IPCEvent) error
-	done     chan struct{}
-	doneOnce sync.Once
-	errored  bool // true if a terminal error was emitted
-}
-
-func newTUIOutput(emit func(ipc.IPCEvent) error) *tuiOutput {
-	return &tuiOutput{
-		emit: emit,
-		done: make(chan struct{}),
-	}
-}
-
-// markDone closes the done channel exactly once.
-func (o *tuiOutput) markDone() {
-	o.doneOnce.Do(func() {
-		close(o.done)
-	})
-}
-
-// send serializes an emit call under the mutex and returns the error.
-func (o *tuiOutput) send(ev ipc.IPCEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.emit(ev)
-}
-
-func (o *tuiOutput) StartTyping(_ int64, _ int) func() {
-	return func() {}
-}
-
-func (o *tuiOutput) NewProgress(_ int64, _ int) pipeline.ProgressReporter {
-	return &tuiProgress{out: o, startTime: time.Now()}
-}
-
-func (o *tuiOutput) SendError(_ int64, _ int, text string) error {
-	o.mu.Lock()
-	o.errored = true
-	o.mu.Unlock()
-	err := o.send(ipc.IPCEvent{Type: ipc.EventTypeError, Error: text})
-	o.markDone()
-	return err
-}
-
-func (o *tuiOutput) SendReply(_ int64, _ int, text string) (int64, error) {
-	err := o.send(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: text})
-	o.markDone()
-	return 0, err
-}
-
-func (o *tuiOutput) SendText(_ int64, _ int, text string) (transport.MessageHandle, error) {
-	err := o.send(ipc.IPCEvent{Type: ipc.EventTypeStreamChunk, Body: text})
-	return nil, err
-}
-
-func (o *tuiOutput) DeleteMessage(_ transport.MessageHandle) {}
-
-// ConfirmMessage marks done for local-handled paths (project preflight, etc.)
-// that call SendText then ConfirmMessage without SendReply/SendError.
-func (o *tuiOutput) ConfirmMessage(_ int64, _ int) {
-	o.markDone()
-}
-
-// tuiProgress streams assistant progress to the TUI. Real assistant text
-// goes through stream_chunk events; tool/state changes go through dedicated
-// EventTypeProgress events so technical markers never pollute the transcript.
-type tuiProgress struct {
-	out       *tuiOutput
-	lastText  string
-	startTime time.Time
-}
-
-func (p *tuiProgress) ReportText(text string) {
-	if text == "" || text == p.lastText {
-		return
-	}
-	if len(text) > len(p.lastText) && text[:len(p.lastText)] == p.lastText {
-		delta := text[len(p.lastText):]
-		_ = p.out.send(ipc.IPCEvent{Type: ipc.EventTypeStreamChunk, Body: delta})
-	} else {
-		_ = p.out.send(ipc.IPCEvent{
-			Type: ipc.EventTypeStreamChunk,
-			Body: "\n" + text + "\n",
-		})
-	}
-	p.lastText = text
-}
-
-// emitProgress marshals and sends an EventTypeProgress event.
-func (p *tuiProgress) emitProgress(payload ipc.ProgressPayload) {
-	payload.ElapsedMs = time.Since(p.startTime).Milliseconds()
-	body, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("tui: progress marshal error: %v", err)
-		return
-	}
-	_ = p.out.send(ipc.IPCEvent{Type: ipc.EventTypeProgress, Body: string(body)})
-}
-
-func (p *tuiProgress) ReportTool(toolName, detail string) {
-	p.emitProgress(ipc.ProgressPayload{State: string(pipeline.ProgressStateWorking), ToolName: toolName, Detail: detail})
-}
-
-func (p *tuiProgress) ReportToolResult(_ string) {
-	p.emitProgress(ipc.ProgressPayload{State: string(pipeline.ProgressStateWorking), ToolDone: true})
-}
-
-func (p *tuiProgress) ReportState(state pipeline.ProgressState, detail string) {
-	p.emitProgress(ipc.ProgressPayload{State: string(state), Detail: detail})
-}
-
-func (p *tuiProgress) Delete() {}
-
-// tuiRunGuard limits TUI pipeline runs to one at a time.
-// Initialized in bootstrapApp and passed to makeTUIHandler.
-type tuiRunGuard struct {
-	mu           sync.Mutex
-	active       bool
-	cancelActive func()
-}
-
-// tryAcquire returns true if the run slot was acquired.
-func (g *tuiRunGuard) tryAcquire() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.active {
-		return false
-	}
-	g.active = true
-	return true
-}
-
-// release frees the run slot.
-func (g *tuiRunGuard) release() {
-	g.mu.Lock()
-	g.active = false
-	g.cancelActive = nil
-	g.mu.Unlock()
-}
-
-func (g *tuiRunGuard) setCancel(fn func()) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	g.cancelActive = fn
-	g.mu.Unlock()
-}
-
-func (g *tuiRunGuard) clearCancel() {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	g.cancelActive = nil
-	g.mu.Unlock()
-}
-
-// cancelIfActive aborts the in-flight TUI pipeline run, if any.
-func (g *tuiRunGuard) cancelIfActive() bool {
-	if g == nil {
-		return false
-	}
-	g.mu.Lock()
-	fn := g.cancelActive
-	g.mu.Unlock()
-	if fn == nil {
-		return false
-	}
-	fn()
-	return true
-}
 
 // makeTUIHandler creates the IPC stream handler for TUI clients.
 // All TUI requests are forced into the local TUI namespace:
@@ -244,6 +66,15 @@ func makeTUIHandler(a *app) func(context.Context, ipc.IPCMessage, func(ipc.IPCEv
 		case ipc.MsgTypeModels:
 			forceTUIIDs(&msg, personaID)
 			return handleTUIModels(ctx, a, msg, emit)
+		case ipc.MsgTypeRunList:
+			forceTUIIDs(&msg, personaID)
+			return handleTUIRunList(ctx, a, msg, emit)
+		case ipc.MsgTypeRunAttach:
+			forceTUIIDs(&msg, personaID)
+			return handleTUIRunAttach(ctx, a, msg, emit)
+		case ipc.MsgTypeRunCancel:
+			forceTUIIDs(&msg, personaID)
+			return handleTUIRunCancel(ctx, a, msg, emit)
 		case ipc.MsgTypeSubscribe:
 			// Terminal error: subscribe not supported.
 			return emitSessionError(emit, msg.RequestID, "subscribe not supported")
@@ -294,25 +125,51 @@ func handleTUICommand(ctx context.Context, a *app, msg ipc.IPCMessage, emit func
 		threadID = 0
 	}
 
-	var response string
+	var response, kind string
+	var data any
 
 	switch {
 	case text == "/help" || text == "help":
-		response = buildTUIHelp()
+		response, kind = buildTUIHelp(), "help"
 	case text == "/model" || strings.HasPrefix(text, "/model "):
-		response = handleTUIModel(ctx, a, chatID, threadID, userID, text)
+		response, kind = handleTUIModel(ctx, a, chatID, threadID, userID, text), "model"
 	case strings.HasPrefix(text, "/cwd"):
-		response = handleTUICwd(ctx, a, chatID, threadID, userID, text)
+		response, kind = handleTUICwd(ctx, a, chatID, threadID, userID, text), "cwd"
 	case text == "/mode" || strings.HasPrefix(text, "/mode "):
-		response = handleTUIMode(a, userID, text)
+		response, kind = handleTUIMode(a, userID, text), "mode"
 	case text == "/agents" || strings.HasPrefix(text, "/agents "):
-		response = handleTUIAgents(a, userID, text)
+		response, kind = handleTUIAgents(a, userID, text), "agents"
+	case text == "/usage" || strings.HasPrefix(text, "/usage "):
+		var usage *commandresult.Usage
+		response, usage = handleTUIUsage(ctx, a, chatID, threadID, userID)
+		kind, data = "usage", usage
+	case text == "/cron" || strings.HasPrefix(text, "/cron "):
+		response, kind, data = handleTUICron(ctx, a, userID, text)
+	case text == "/stop" || strings.HasPrefix(text, "/stop "):
+		canceled := a.localRuns != nil && a.localRuns.Cancel(chatID, "")
+		if canceled {
+			response = "🛑 Execução cancelada."
+		} else {
+			response = "Nenhuma execução ativa."
+		}
+		kind, data = "stop", commandresult.Stop{Cancelled: canceled}
 	case text == "/reset" || text == "/new":
 		response = handleTUIReset(a, chatID, threadID, userID)
 	case strings.HasPrefix(text, "/status"):
-		response = handleTUIStatus(ctx, a, chatID, threadID, userID)
+		response, kind = handleTUIStatus(ctx, a, chatID, threadID, userID), "status"
 	default:
-		response = fmt.Sprintf("Unknown command: %s", text)
+		response, kind = fmt.Sprintf("Unknown command: %s", text), "unknown"
+	}
+
+	if hasCapability(msg.Capabilities, "structured_commands") && kind != "" {
+		payload, err := json.Marshal(commandresult.New(kind, response, data))
+		if err != nil {
+			return emitSessionError(emit, msg.RequestID, "failed to encode command result")
+		}
+		if err := emit(ipc.IPCEvent{Type: ipc.EventTypeCommandResult, Body: string(payload), RequestID: msg.RequestID}); err != nil {
+			return err
+		}
+		return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
 	}
 
 	if err := emit(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: response, RequestID: msg.RequestID}); err != nil {
@@ -329,6 +186,9 @@ Type a message and press Enter to chat.
 Commands:
 - /help — show this help
 - /status — show daemon, model, cwd, and session status
+- /usage — show context, tokens, and cost for the active session
+- /stop — cancel the active local run
+- /cron — list scheduled jobs (review/pause/resume/del)
 - /model — list available models
 - /model <name> — switch model
 - /model auto — use PI automatic model selection
@@ -379,7 +239,9 @@ func shouldSurfaceProcessError(err error) bool {
 	return !errors.Is(err, pipeline.ErrNoActiveSession)
 }
 
-// handleTUISend processes a TUI send message through the pipeline.
+// handleTUISend starts a local run and streams it to the requesting client.
+// The run is owned by localrun.Manager so it survives a client disconnect when
+// the client declares the background_runs capability.
 func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
 	chatID, threadID, userID := msg.ChatID, int(msg.ThreadID), msg.UserID
 
@@ -391,8 +253,8 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
 	}
 
-	// Handle document attachments BEFORE the concurrency guard so that
-	// I/O (stat, copy) does not block other TUI sends (fix A3).
+	// Handle document attachments before reserving the run slot so I/O does
+	// not block another session's send.
 	var attachmentNote string
 	if len(msg.Attachments) > 0 {
 		chatKey := projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID}
@@ -401,7 +263,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 			return emitSessionError(emit, msg.RequestID, "Set a project with /cwd first to attach documents")
 		}
 
-		copied, err := copyAttachmentsToCWD(ctx, resolved.Binding.CWD, msg.Attachments)
+		copied, err := copyAttachmentsToCWD(ctx, resolved.Binding.CWD, msg.Attachments, a.uploads)
 		if err != nil {
 			log.Printf("tui: attachment copy error: %s", err)
 			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to copy attachment: %s", err))
@@ -410,95 +272,146 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		attachmentNote = buildAttachmentNote(copied)
 	}
 
-	// Enrich text with attachment note if any.
 	enrichedText := text
 	if attachmentNote != "" {
 		enrichedText = text + attachmentNote
 	}
 
-	// Concurrency guard: only one TUI pipeline run at a time.
-	if a.tuiRunGuard != nil && !a.tuiRunGuard.tryAcquire() {
-		return emitSessionError(emit, msg.RequestID, "TUI request already in progress")
-	}
-	if a.tuiRunGuard != nil {
-		defer a.tuiRunGuard.release()
+	if a.localRuns == nil {
+		return emitSessionError(emit, msg.RequestID, "local run manager unavailable")
 	}
 
-	// Create TUI output for pipeline events.
-	output := newTUIOutput(emit)
+	runID := idgen.New()
+	run, err := a.localRuns.Start(localrun.StartOptions{
+		ChatID:    chatID,
+		ThreadID:  threadID,
+		UserID:    userID,
+		RequestID: msg.RequestID,
+		RunID:     runID,
+		Execute: func(_ context.Context, out *localrun.Output) (func(), error) {
+			pipeCfg := pipeline.Config{
+				AppConfig:      a.config,
+				Bridge:         a.bridge,
+				Agents:         a.agents,
+				Sessions:       a.sessions,
+				Resolver:       a.resolver,
+				ExePath:        a.resolver.Root(),
+				BotCwd:         a.resolver.Root(),
+				Output:         out,
+				Bindings:       a.bindings,
+				RunLog:         a.runLog,
+				MemoryProvider: a.memoryProvider,
+				EntryPoint:     observability.EntryPointTUI,
+				RunID:          runID,
+			}
+			if a.bot != nil {
+				pipeCfg.Profiles = a.bot.ProfileResolver()
+				pipeCfg.Persona = a.bot.PersonaService()
+				pipeCfg.UsersStore = a.bot.UserStore()
+				pipeCfg.UserResolver = a.bot.UserResolver()
+				pipeCfg.TokenGuard = a.bot.TokenGuard()
+			}
+			pipeSvc := pipeline.NewService(pipeCfg)
 
-	// Build pipeline config sharing the daemon's services.
-	pipeCfg := pipeline.Config{
-		AppConfig:      a.config,
-		Bridge:         a.bridge,
-		Agents:         a.agents,
-		Sessions:       a.sessions,
-		Resolver:       a.resolver,
-		ExePath:        a.resolver.Root(),
-		BotCwd:         a.resolver.Root(),
-		Output:         output,
-		Bindings:       a.bindings,
-		RunLog:         a.runLog,
-		MemoryProvider: a.memoryProvider,
-		EntryPoint:     observability.EntryPointTUI,
-	}
-	if a.bot != nil {
-		pipeCfg.Profiles = a.bot.ProfileResolver()
-		pipeCfg.Persona = a.bot.PersonaService()
-		pipeCfg.UsersStore = a.bot.UserStore()
-		pipeCfg.UserResolver = a.bot.UserResolver()
-		pipeCfg.TokenGuard = a.bot.TokenGuard()
-	}
-	pipeSvc := pipeline.NewService(pipeCfg)
+			var attachments []bridge.ImageAttachment
+			if len(msg.Images) > 0 {
+				var convErr error
+				attachments, convErr = convertIPCImages(msg.Images, 0, a.uploads)
+				if convErr != nil {
+					log.Printf("tui: image conversion error: %s", images.SanitizedError(convErr))
+					out.FailWith(fmt.Errorf("failed to process image: %s", images.SanitizedError(convErr)), true)
+					return nil, nil
+				}
+			}
 
-	// Convert images if present.
-	var attachments []bridge.ImageAttachment
-	if len(msg.Images) > 0 {
-		var err error
-		attachments, err = convertIPCImages(msg.Images, 0) // 0 = use default max
-		if err != nil {
-			// Log a sanitized version — no full local paths in routine logs.
-			log.Printf("tui: image conversion error: %s", images.SanitizedError(err))
-			// Use SanitizedError to avoid leaking full local paths in
-			// user-visible error messages.
-			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to process image: %s", images.SanitizedError(err)))
+			if pipeErr := pipeSvc.Process(chatID, threadID, 0, enrichedText, attachments, userID, true); pipeErr != nil {
+				log.Printf("tui: pipeline process error: %s", pipeline.RedactSecrets(pipeErr.Error()))
+				out.FailWith(pipeErr, shouldSurfaceProcessError(pipeErr))
+				return nil, nil
+			}
+			return func() { pipeSvc.Cancel(chatID, threadID, userID) }, nil
+		},
+	})
+	if errors.Is(err, localrun.ErrBusy) {
+		return emitSessionError(emit, msg.RequestID, "session already has an active run")
+	}
+	if err != nil {
+		return emitSessionError(emit, msg.RequestID, err.Error())
+	}
+
+	return attachLocalRun(ctx, a, msg, run, emit)
+}
+
+// attachLocalRun streams a run to the current connection. Legacy clients that
+// do not declare background_runs keep the old behavior: a disconnect cancels
+// the run.
+func attachLocalRun(ctx context.Context, a *app, msg ipc.IPCMessage, run *localrun.Run, emit func(ipc.IPCEvent) error) error {
+	attachErr := a.localRuns.Attach(ctx, run.ChatID, run.ID, 0, emit)
+	if attachErr != nil && !errors.Is(attachErr, context.Canceled) && !errors.Is(attachErr, context.DeadlineExceeded) {
+		return attachErr
+	}
+	if attachErr != nil && !hasCapability(msg.Capabilities, "background_runs") {
+		a.localRuns.Cancel(run.ChatID, run.ID)
+	}
+	return nil
+}
+
+// hasCapability reports whether the client declared an optional capability.
+func hasCapability(capabilities []string, want string) bool {
+	for _, capability := range capabilities {
+		if capability == want {
+			return true
 		}
 	}
+	return false
+}
 
-	// Launch pipeline processing (async).
-	pipeErr := pipeSvc.Process(chatID, threadID, 0, enrichedText, attachments, userID, true)
-	if a.tuiRunGuard != nil {
-		a.tuiRunGuard.setCancel(func() { pipeSvc.Cancel(chatID, threadID, userID) })
-		defer a.tuiRunGuard.clearCancel()
+// handleTUIRunList returns active and recent runs for a local session.
+func handleTUIRunList(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
+	if a.localRuns == nil {
+		return emitSessionError(emit, msg.RequestID, "local run manager unavailable")
 	}
-	if pipeErr != nil {
-		log.Printf("tui: pipeline process error: %s", pipeline.RedactSecrets(pipeErr.Error()))
-		// AUR-002: a no-active-session follow-up already produced the
-		// pipeline's actionable notice; surfacing the raw error here too
-		// would duplicate the message on the Desktop surface.
-		if shouldSurfaceProcessError(pipeErr) {
-			_ = output.SendError(chatID, threadID, pipeline.RedactSecrets(pipeErr.Error()))
-		}
+	body, err := json.Marshal(a.localRuns.List(ctx, msg.ChatID, msg.UserID, 20))
+	if err != nil {
+		return emitSessionError(emit, msg.RequestID, fmt.Sprintf("failed to encode run list: %v", err))
 	}
+	if err := emit(ipc.IPCEvent{Type: ipc.EventTypeRunList, Body: string(body), RequestID: msg.RequestID}); err != nil {
+		return err
+	}
+	return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
+}
 
-	// Wait for pipeline completion or context cancellation (client
-	// disconnected). On cancellation, abort the pipeline so it stops
-	// consuming tokens and running tools.
-	select {
-	case <-output.done:
-	case <-ctx.Done():
-		pipeSvc.Cancel(chatID, threadID, userID)
-		return ctx.Err()
+// handleTUIRunAttach streams buffered and live events for a run.
+func handleTUIRunAttach(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
+	if a.localRuns == nil {
+		return emitSessionError(emit, msg.RequestID, "local run manager unavailable")
 	}
-
-	// Skip stream_end if a terminal error was already emitted (SendError).
-	output.mu.Lock()
-	errored := output.errored
-	output.mu.Unlock()
-	if errored {
+	err := a.localRuns.Attach(ctx, msg.ChatID, msg.RunID, msg.AfterSeq, emit)
+	switch {
+	case err == nil:
 		return nil
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return nil
+	case errors.Is(err, localrun.ErrNotFound):
+		return emitSessionError(emit, msg.RequestID, "run not found")
+	default:
+		return err
 	}
+}
 
+// handleTUIRunCancel requests cancellation of a session's active run.
+func handleTUIRunCancel(_ context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
+	canceled := false
+	if a.localRuns != nil {
+		canceled = a.localRuns.Cancel(msg.ChatID, msg.RunID)
+	}
+	text := "Nenhuma execução ativa."
+	if canceled {
+		text = "Cancelamento solicitado."
+	}
+	if err := emit(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: text, RequestID: msg.RequestID}); err != nil {
+		return err
+	}
 	return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
 }
 
@@ -630,8 +543,8 @@ func cancelTUIHandoffs(a *app, chatID int64, threadID int, userID int64) {
 // handleTUIReset clears the PI session for the active TUI chat.
 func handleTUIReset(a *app, chatID int64, threadID int, userID int64) string {
 	canceled := false
-	if a.tuiRunGuard != nil {
-		canceled = a.tuiRunGuard.cancelIfActive()
+	if a.localRuns != nil {
+		canceled = a.localRuns.Cancel(chatID, "")
 	}
 	if a.bot != nil {
 		if a.bot.ResetSession(chatID, threadID, userID, true, true) {

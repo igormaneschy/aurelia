@@ -6,6 +6,8 @@
   export let daemon: DaemonStatus | null = null;
   export let project: ProjectState | null = null;
   export let running = false;
+  export let runningChats: Set<number> = new Set();
+  export let unreadChats: Set<number> = new Set();
 
   export let onSelect: (session: SessionInfo) => void = () => {};
   export let onCreate: (name: string) => void | Promise<void> = () => {};
@@ -13,7 +15,10 @@
   export let onRename: (session: SessionInfo, name: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void = () => {};
   export let onShowProject: () => void = () => {};
+  export let onShowModels: () => void = () => {};
   export let onShowStatus: () => void = () => {};
+  export let onShowUsage: () => void = () => {};
+  export let onShowCron: () => void = () => {};
   export let onShowProfiles: () => void = () => {};
   export let onShowHelp: () => void = () => {};
   export let onReset: () => void | Promise<void> = () => {};
@@ -71,7 +76,7 @@
 
   <div class="section-header">
     <span>Sessões</span>
-    <button class="icon-button" title="Nova sessão" on:click={() => (creating = true)} disabled={running}>
+    <button class="icon-button" title="Nova sessão" on:click={() => (creating = true)}>
       +
     </button>
   </div>
@@ -111,11 +116,10 @@
           <button
             class="session-row"
             class:active={session.chat_id === activeSession?.chat_id}
-            disabled={running && session.chat_id !== activeSession?.chat_id}
             title={label(session)}
             on:click={() => onSelect(session)}
           >
-            <span class="session-dot"></span>
+            <span class="session-dot" class:unread={unreadChats.has(session.chat_id)}></span>
             <span class="session-name">{label(session)}</span>
             {#if session.message_count > 0}
               <span class="session-count">{session.message_count}</span>
@@ -126,7 +130,7 @@
               <button
                 class="icon-button"
                 title="Renomear sessão"
-                disabled={running}
+                disabled={runningChats.has(session.chat_id)}
                 on:click|stopPropagation={() => startRename(session)}
               >
                 ✎
@@ -134,7 +138,7 @@
               <button
                 class="icon-button"
                 title="Eliminar sessão"
-                disabled={running}
+                disabled={runningChats.has(session.chat_id)}
                 on:click|stopPropagation={() => onDelete(session)}
               >
                 🗑
@@ -171,7 +175,10 @@
 
   <div class="sidebar-actions">
     <button on:click={onShowProject}>Projeto</button>
+    <button on:click={onShowModels}>Modelos</button>
     <button on:click={onShowStatus}>Status</button>
+    <button on:click={onShowUsage}>Uso</button>
+    <button on:click={onShowCron}>Cron</button>
     <button on:click={onShowProfiles}>Perfis</button>
     <button on:click={onShowHelp}>Ajuda</button>
     <button on:click={onReset} disabled={running}>Reset</button>

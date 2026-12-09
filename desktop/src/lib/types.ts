@@ -52,6 +52,51 @@ export type ModelEntry = {
   id: string;
 };
 
+export type CommandResult = {
+  kind: string;
+  text: string;
+  data?: unknown;
+};
+
+export type UsageData = {
+  context_tokens: number;
+  context_window: number;
+  context_usage_pct: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  assistant_messages: number;
+  total_messages: number;
+};
+
+export type CronJobInfo = {
+  id: string;
+  schedule: string;
+  prompt: string;
+  cwd?: string;
+  active: boolean;
+  last_status?: string;
+  next_run_at?: string;
+};
+
+export type CronListData = {
+  jobs: CronJobInfo[];
+};
+
+export type CronReviewData = {
+  job: CronJobInfo;
+};
+
+export type RunInfo = {
+  run_id: string;
+  chat_id: number;
+  state: "running" | "completed" | "cancelled" | "failed";
+  started_at: string;
+  completed_at?: string;
+  last_seq: number;
+  error?: string;
+};
+
 export type ProgressPayload = {
   state: string;
   detail: string;

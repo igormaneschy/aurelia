@@ -1,5 +1,9 @@
 ## Context
 
+> **Nota (2026-12-09):** a Slice 2 (concorrência por sessão) foi transferida
+> para `openspec/changes/desktop-improvements`. Este documento mantém-se como
+> registo da Slice 1.
+
 Ver `proposal.md`. O Desktop fala com o daemon por IPC; `handleTUISessions`
 lista `tuisessions` e calcula `message_count` com `os.Getuid()`. O aviso de
 retoma vive em `internal/telegram/resume_notice.go` e usa
@@ -13,7 +17,6 @@ retoma vive em `internal/telegram/resume_notice.go` e usa
 - Alinhar a identidade do Desktop com a persona canónica.
 - Impedir notificações do Telegram para sessões locais.
 - Mostrar no Desktop o estado frio/interrompido sem retomar sozinho.
-- Permitir uma execução por sessão local, com cancelamento isolado.
 
 **Non-Goals:**
 
@@ -34,16 +37,12 @@ retoma vive em `internal/telegram/resume_notice.go` e usa
    (`GetSessionState` ou equivalente). Evita que listar sessões rejuvenesça
    `lastSeen` e altere a janela do aviso de retoma. O Desktop mostra um banner
    quando `cold=true`; não envia retoma automática.
-4. **Guard por sessão:** `tuiRunGuard` passa a mapear `chatID` → cancel/estado,
-   com `tryAcquire(chatID)`, `release(chatID)` e `cancelIfActive(chatID)`. O
-   `selectSession` do Desktop deixa de bloquear por uma execução noutra sessão.
-   Sem cap global nesta slice; se o uso real mostrar pressão, adicionar um
-   limite configurável numa slice futura.
+4. **Guard por sessão — transferido:** a substituição do `tuiRunGuard` global
+   passou para `desktop-improvements` (decisão 1 de `desktop-session-control`).
+   Esta change não altera a concorrência.
 
 ## Risks / Trade-offs
 
-- [Duas execuções locais consomem mais recursos] → aceitável para uso pessoal;
-  medir e adicionar cap só se necessário.
 - [Banner de sessão fria pode confundir com erro] → texto informativo e sem
   acção automática; o histórico continua disponível.
 - [Leitura de estado sem touch] → pequena API nova no store; testar que

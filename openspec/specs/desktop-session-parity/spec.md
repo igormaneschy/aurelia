@@ -1,4 +1,12 @@
-## ADDED Requirements
+# desktop-session-parity Specification
+
+## Purpose
+
+Garante que o Desktop usa a identidade canónica da persona e que os avisos
+de sessão interrompida respeitam a fronteira entre o Telegram e as superfícies
+locais.
+
+## Requirements
 
 ### Requirement: Desktop uses the canonical persona identity
 
@@ -34,18 +42,3 @@ seleccionada e mostrar um aviso informativo, sem retomar automaticamente.
   sem execução activa
 - **THEN** o Desktop mostra um aviso de sessão interrompida/fria
 - **AND** não inicia uma retoma automática
-
-### Requirement: Local execution concurrency is per session
-
-Uma execução local numa sessão SHALL NOT impedir a execução noutra sessão local.
-O cancelamento SHALL afectar apenas a sessão alvo.
-
-#### Scenario: Two sessions run concurrently
-
-- **WHEN** duas sessões locais enviam um pedido antes de a outra terminar
-- **THEN** ambas progridem, cada uma com o seu estado de execução
-
-#### Scenario: Cancel is scoped to the session
-
-- **WHEN** o utilizador cancela a execução de uma sessão
-- **THEN** as outras execuções locais continuam

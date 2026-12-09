@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aurelia_ipc::IpcClient;
@@ -20,16 +21,15 @@ fn resolve_user_id(value: Option<&str>) -> i64 {
 pub struct AppState {
     pub client: IpcClient,
     pub user_id: i64,
-    /// There is at most one in-flight agent turn, matching the daemon's global
-    /// TUI run guard.
-    pub run: Mutex<Option<RunState>>,
+    /// In-flight agent turns keyed by local session. The daemon allows one
+    /// active run per session and concurrent runs across sessions.
+    pub runs: Mutex<HashMap<i64, RunState>>,
     next_request: AtomicU64,
     next_run: AtomicU64,
 }
 
 pub struct RunState {
     pub id: u64,
-    pub chat_id: i64,
     pub token: CancellationToken,
 }
 
@@ -39,7 +39,7 @@ impl AppState {
         Self {
             client,
             user_id,
-            run: Mutex::new(None),
+            runs: Mutex::new(HashMap::new()),
             next_request: AtomicU64::new(1),
             next_run: AtomicU64::new(1),
         }

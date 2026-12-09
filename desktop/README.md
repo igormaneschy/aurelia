@@ -165,6 +165,24 @@ o binário sem gerar DMG:
 npm run tauri build -- --debug --no-bundle
 ```
 
+## Assinatura e notarização
+
+`make desktop-build` gera o bundle em `desktop/target/release/bundle/macos/Aurelia.app`.
+`make desktop-sign` assina com Developer ID quando o certificado está no
+keychain e cai para assinatura ad-hoc quando não está; `--check` só reporta o
+modo.
+
+A notarização exige `APPLE_TEAM_ID`, `APPLE_ID` e `APPLE_APP_PASSWORD`
+(password específica de app) no ambiente:
+
+```bash
+APPLE_TEAM_ID=... APPLE_ID=... APPLE_APP_PASSWORD=... make desktop-notarize
+```
+
+Sem credenciais o alvo falha com uma mensagem accionável e não publica o
+artefacto. O bundle ad-hoc continua a funcionar localmente, mas não é
+distribuível.
+
 ## Troubleshooting (modo NAS)
 
 ```bash
@@ -251,12 +269,17 @@ Em 2026-11-07, no modo NAS:
   markdown, não JSON. O app exibe o texto; uma evolução do protocolo pode
   estruturar esses payloads.
 
-## Próximos passos sugeridos
+## Próximos passos
 
-1. Upload de bytes para imagens/documentos no modo NAS (hoje o protocolo envia
-   caminhos locais do Mac).
-2. UI de renomear/apagar sessões.
-3. Endpoints estruturados para status/perfis e cancelamento explícito.
-4. Ampliar o namespace de sessões ou criar um namespace `desktop`.
-5. Notificações e runs em background (requer mudança no daemon).
-6. Notarização e targets de distribuição (`make desktop-build` + assinatura).
+O plano ativo está em `openspec/changes/desktop-improvements/`:
+
+1. Upload de bytes para imagens/documentos no modo NAS (AUR-019).
+2. Cancelamento explícito e runs em background com reattach (AUR-012/013).
+3. `/usage`, `/cron`, `/stop` e perfil sem Telegram, com resultados
+   estruturados (AUR-017).
+4. Notificações de conclusão e estado de não lidos.
+5. Assinatura/notarização do bundle, condicionada a credenciais Apple Developer.
+6. Ampliar o namespace de sessões ou criar um namespace `desktop` (fora desta
+   change).
+
+A UI de renomear/apagar sessões já está implementada.

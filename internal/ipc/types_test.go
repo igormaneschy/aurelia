@@ -128,7 +128,7 @@ func TestValidateMessage_ImagePathOrDataRequired(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for image without path or data")
 	}
-	if !strings.Contains(err.Error(), "path or data required") {
+	if !strings.Contains(err.Error(), "path, data or upload_id required") {
 		t.Errorf("expected 'path or data required' in error, got: %v", err)
 	}
 }
@@ -243,7 +243,7 @@ func TestValidateMessage_AttachmentPathRequired(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for attachment without path")
 	}
-	if !strings.Contains(err.Error(), "path required") {
+	if !strings.Contains(err.Error(), "path or upload_id required") {
 		t.Errorf("expected 'path required' in error, got: %v", err)
 	}
 }

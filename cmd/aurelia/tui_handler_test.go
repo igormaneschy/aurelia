@@ -18,6 +18,7 @@ import (
 	"github.com/igormaneschy/aurelia/internal/bridge"
 	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/localrun"
 	"github.com/igormaneschy/aurelia/internal/pipeline"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runlog"
@@ -70,14 +71,16 @@ func testApp(t *testing.T) (*app, context.Context, func()) {
 		t.Fatalf("runtime.New: %v", err)
 	}
 
+	localRuns := localrun.NewManager(localrun.Options{})
 	return &app{
 		bindings:    bindings,
 		sessions:    sessions,
 		config:      cfg,
 		resolver:    resolver,
-		tuiRunGuard: &tuiRunGuard{},
+		localRuns:   localRuns,
 		tuiSessions: tuiSessions,
 	}, ctx, func() {
+		localRuns.Close(context.Background())
 		bindings.Close()
 		tuiSessions.Close()
 	}
@@ -621,44 +624,52 @@ func TestTUIHandler_UnknownCommand(t *testing.T) {
 	}
 }
 
-func TestTUIHandler_ConcurrencyGuardRejectsSecondRun(t *testing.T) {
+func TestTUIRunGuardPerSession(t *testing.T) {
 	a, ctx, cleanup := testApp(t)
 	defer cleanup()
 
-	handler := makeTUIHandler(a)
-	te2 := &testEmit{}
-
-	// Acquire the guard manually to simulate an in-progress run.
-	if !a.tuiRunGuard.tryAcquire() {
-		t.Fatal("should be able to acquire guard")
+	release := make(chan struct{})
+	run, err := a.localRuns.Start(localrun.StartOptions{
+		ChatID: ipc.ReservedTUIChatID,
+		Execute: func(_ context.Context, _ *localrun.Output) (func(), error) {
+			<-release
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
 	}
-	defer a.tuiRunGuard.release()
+	defer func() {
+		close(release)
+		select {
+		case <-run.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("run did not finish")
+		}
+	}()
 
-	// Second send should be rejected.
-	err := handler(ctx, ipc.IPCMessage{
+	handler := makeTUIHandler(a)
+	te := &testEmit{}
+	if err := handler(ctx, ipc.IPCMessage{
 		Type: "send",
 		Text: "hello",
-	}, te2.emit)
-	if err != nil {
-		t.Fatalf("handler should not return error for guard rejection, got: %v", err)
+	}, te.emit); err != nil {
+		t.Fatalf("handler error: %v", err)
 	}
 
-	if te2.count() < 3 {
-		t.Fatalf("expected at least 3 events, got %d", te2.count())
+	if te.count() < 3 {
+		t.Fatalf("expected at least 3 events, got %d", te.count())
 	}
-
-	// Events: ack, error (concurrency), stream_end (terminal).
-	if te2.events[0].Type != "ack" {
-		t.Errorf("event[0] = %q, want ack", te2.events[0].Type)
+	if te.events[0].Type != "ack" {
+		t.Errorf("event[0] = %q, want ack", te.events[0].Type)
 	}
-	if te2.events[1].Type != "error" {
-		t.Errorf("event[1] = %q, want error (concurrency)", te2.events[1].Type)
+	if te.events[1].Type != "error" {
+		t.Errorf("event[1] = %q, want error (concurrency)", te.events[1].Type)
 	}
-	if !strings.Contains(te2.events[1].Error, "already in progress") {
-		t.Errorf("expected concurrency error, got %q", te2.events[1].Error)
+	if !strings.Contains(te.events[1].Error, "already has an active run") {
+		t.Errorf("expected concurrency error, got %q", te.events[1].Error)
 	}
-	// The request still ends with a terminal event so the client stops waiting.
-	last := te2.events[te2.count()-1]
+	last := te.events[te.count()-1]
 	if last.Type != "stream_end" {
 		t.Errorf("last event = %q, want stream_end (terminal)", last.Type)
 	}
@@ -680,55 +691,6 @@ func TestTUIHandler_EmitFailureDoesNotPanic(t *testing.T) {
 	}, failingEmit)
 	if err == nil {
 		t.Fatal("expected error from failing emit")
-	}
-}
-
-func TestTUIOutput_ConfirmMessageCompletes(t *testing.T) {
-	emitted := make([]ipc.IPCEvent, 0)
-	emit := func(ev ipc.IPCEvent) error {
-		emitted = append(emitted, ev)
-		return nil
-	}
-	output := newTUIOutput(emit)
-
-	// Simulate SendText + ConfirmMessage (non-terminal pipeline path).
-	output.SendText(ipc.ReservedTUIChatID, 0, "thinking...")
-	output.ConfirmMessage(ipc.ReservedTUIChatID, 0)
-
-	select {
-	case <-output.done:
-		// OK — ConfirmMessage completed the output.
-	case <-time.After(time.Second):
-		t.Fatal("output.done should have been closed by ConfirmMessage")
-	}
-
-	if len(emitted) != 1 {
-		t.Fatalf("expected 1 emitted event, got %d", len(emitted))
-	}
-	if emitted[0].Type != ipc.EventTypeStreamChunk {
-		t.Errorf("expected stream_chunk, got %q", emitted[0].Type)
-	}
-}
-
-func TestTUIOutput_ErrorSkipsStreamEnd(t *testing.T) {
-	emitted := make([]ipc.IPCEvent, 0)
-	emit := func(ev ipc.IPCEvent) error {
-		emitted = append(emitted, ev)
-		return nil
-	}
-	output := newTUIOutput(emit)
-
-	output.SendError(ipc.ReservedTUIChatID, 0, "something failed")
-
-	if !output.errored {
-		t.Error("expected errored=true after SendError")
-	}
-
-	select {
-	case <-output.done:
-		// OK
-	case <-time.After(time.Second):
-		t.Fatal("output.done should have been closed by SendError")
 	}
 }
 
@@ -1457,80 +1419,3 @@ func TestTUIHandler_AttachmentEmptyName_FallsBackToBasename(t *testing.T) {
 	}
 }
 
-// TestTUIProgress_EmitsProgressEventsInsteadOfToolChunks covers T2: tool and
-// state changes go through EventTypeProgress with a typed payload, and no
-// technical markers (🔧/✅ tool_done) ever reach stream_chunk — the transcript
-// stays clean. Real assistant text still flows as stream_chunk.
-func TestTUIProgress_EmitsProgressEventsInsteadOfToolChunks(t *testing.T) {
-	em := &testEmit{}
-	out := newTUIOutput(em.emit)
-	p := out.NewProgress(1, 0).(*tuiProgress)
-
-	p.ReportTool("Bash", "ls -la")
-	p.ReportToolResult("done")
-	p.ReportState(pipeline.ProgressStateStallWarning, "silêncio de 45s")
-	p.ReportText("hello world")
-
-	em.mu.Lock()
-	events := make([]ipc.IPCEvent, len(em.events))
-	copy(events, em.events)
-	em.mu.Unlock()
-
-	var progressEvents []ipc.IPCEvent
-	for _, ev := range events {
-		if ev.Type == ipc.EventTypeStreamChunk && (strings.Contains(ev.Body, "🔧") || strings.Contains(ev.Body, "tool_done")) {
-			t.Fatalf("technical marker leaked into stream_chunk: %q", ev.Body)
-		}
-		if ev.Type == ipc.EventTypeProgress {
-			progressEvents = append(progressEvents, ev)
-		}
-	}
-
-	// ReportText must still arrive as a stream chunk.
-	var textChunks int
-	for _, ev := range events {
-		if ev.Type == ipc.EventTypeStreamChunk && strings.Contains(ev.Body, "hello world") {
-			textChunks++
-		}
-	}
-	if textChunks != 1 {
-		t.Fatalf("ReportText stream chunks = %d, want 1", textChunks)
-	}
-
-	// ReportTool + ReportToolResult + ReportState → 3 progress events.
-	if len(progressEvents) != 3 {
-		t.Fatalf("progress events = %d, want 3: %+v", len(progressEvents), progressEvents)
-	}
-
-	var payload ipc.ProgressPayload
-	if err := json.Unmarshal([]byte(progressEvents[0].Body), &payload); err != nil {
-		t.Fatalf("progress event 0 not JSON: %v", err)
-	}
-	if payload.State != string(pipeline.ProgressStateWorking) || payload.ToolName != "Bash" || payload.Detail != "ls -la" {
-		t.Fatalf("progress event 0 = %+v, want working/Bash/ls -la", payload)
-	}
-
-	if err := json.Unmarshal([]byte(progressEvents[1].Body), &payload); err != nil {
-		t.Fatalf("progress event 1 not JSON: %v", err)
-	}
-	if !payload.ToolDone {
-		t.Fatalf("progress event 1 = %+v, want ToolDone=true", payload)
-	}
-
-	if err := json.Unmarshal([]byte(progressEvents[2].Body), &payload); err != nil {
-		t.Fatalf("progress event 2 not JSON: %v", err)
-	}
-	if payload.State != string(pipeline.ProgressStateStallWarning) || payload.Detail != "silêncio de 45s" {
-		t.Fatalf("progress event 2 = %+v, want stall_warning with detail", payload)
-	}
-
-	for _, ev := range progressEvents {
-		var pl ipc.ProgressPayload
-		if err := json.Unmarshal([]byte(ev.Body), &pl); err != nil {
-			t.Fatalf("bad progress payload: %v", err)
-		}
-		if pl.ElapsedMs < 0 {
-			t.Fatalf("ElapsedMs = %d, want >= 0", pl.ElapsedMs)
-		}
-	}
-}

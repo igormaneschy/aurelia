@@ -15,7 +15,7 @@ import (
 )
 
 func TestConvertIPCImages_Empty(t *testing.T) {
-	result, err := convertIPCImages(nil, 0)
+	result, err := convertIPCImages(nil, 0, nil)
 	if err != nil {
 		t.Fatalf("convertIPCImages(nil) error = %v", err)
 	}
@@ -36,7 +36,7 @@ func TestConvertIPCImages_FromPath(t *testing.T) {
 		{Path: path, MediaType: "image/png"},
 	}
 
-	result, err := convertIPCImages(images, 0)
+	result, err := convertIPCImages(images, 0, nil)
 	if err != nil {
 		t.Fatalf("convertIPCImages() error = %v", err)
 	}
@@ -56,7 +56,7 @@ func TestConvertIPCImages_FromData(t *testing.T) {
 		{Data: "base64data", MediaType: "image/jpeg"},
 	}
 
-	result, err := convertIPCImages(ipcImgs, 0)
+	result, err := convertIPCImages(ipcImgs, 0, nil)
 	if err != nil {
 		t.Fatalf("convertIPCImages() error = %v", err)
 	}
@@ -76,7 +76,7 @@ func TestConvertIPCImages_FileNotFound(t *testing.T) {
 		{Path: "/nonexistent/image.png", MediaType: "image/png"},
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected error for nonexistent file")
 	}
@@ -99,7 +99,7 @@ func TestConvertIPCImages_SymlinkRejected(t *testing.T) {
 		{Path: link, MediaType: "image/png"},
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected error for symlink")
 	}
@@ -122,7 +122,7 @@ func TestConvertIPCImages_OversizedRejected(t *testing.T) {
 		{Path: path, MediaType: "image/png"},
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected error for oversized file")
 	}
@@ -142,7 +142,7 @@ func TestConvertIPCImages_FakeContentRejected(t *testing.T) {
 		{Path: path, MediaType: "image/png"},
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected error for non-image content")
 	}
@@ -162,7 +162,7 @@ func TestConvertIPCImages_ClientMIMERejectedOverridden(t *testing.T) {
 		{Path: path, MediaType: "image/jpeg"},
 	}
 
-	result, err := convertIPCImages(ipcImgs, 0)
+	result, err := convertIPCImages(ipcImgs, 0, nil)
 	if err != nil {
 		t.Fatalf("expected success with real PNG content, got: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestConvertIPCImages_AggregateSizeExceeded(t *testing.T) {
 		t.Skipf("test setup: %d x %d = %d, need > %d", numFiles, perFileSize, totalExpected, ipc.MaxTotalImageBytes)
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected aggregate size error")
 	}
@@ -265,7 +265,7 @@ func TestConvertIPCImages_AggregateSizeJustUnderLimit(t *testing.T) {
 		})
 	}
 
-	result, err := convertIPCImages(ipcImgs, 0)
+	result, err := convertIPCImages(ipcImgs, 0, nil)
 	if err != nil {
 		t.Fatalf("expected success for 9 small images, got: %v", err)
 	}
@@ -295,8 +295,39 @@ func TestConvertIPCImages_MixedPathAndDataExceedsAggregate(t *testing.T) {
 		{Data: "data", MediaType: "image/png"},
 	}
 
-	_, err := convertIPCImages(ipcImgs, 0)
+	_, err := convertIPCImages(ipcImgs, 0, nil)
 	if err == nil {
 		t.Fatal("expected aggregate size error for mixed path+data exceeding limit")
+	}
+}
+
+func TestConvertIPCImages_FromUpload(t *testing.T) {
+	manager, err := ipc.NewUploadManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewUploadManager: %v", err)
+	}
+	defer manager.Close()
+
+	payload := testPNG()
+	id, err := manager.Begin("test.png", "image", "image/png", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := manager.WriteChunk(id, 1, payload); err != nil {
+		t.Fatalf("WriteChunk: %v", err)
+	}
+	if _, err := manager.Finish(id); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	result, err := convertIPCImages([]ipc.IPCImage{{UploadID: id, MediaType: "image/png"}}, 0, manager)
+	if err != nil {
+		t.Fatalf("convertIPCImages: %v", err)
+	}
+	if len(result) != 1 || result[0].Data == "" || result[0].MediaType != "image/png" {
+		t.Fatalf("result = %#v, want one image/png attachment", result)
+	}
+	if _, err := manager.Take(id); err == nil {
+		t.Fatal("upload temp was not consumed")
 	}
 }

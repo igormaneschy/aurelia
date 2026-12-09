@@ -1524,6 +1524,7 @@ func runLogKey(chatID int64, threadID int, userID int64) string {
 // startRunLogParams carries the extended context needed to populate a
 // run_journal start row. All fields are populated before Bridge execution.
 type startRunLogParams struct {
+	RunID      string
 	ChatID     int64
 	ThreadID   int
 	RequestID  string
@@ -1567,7 +1568,10 @@ func (s *Service) startRunLog(p startRunLogParams) bool {
 	s.runLogMu.Lock()
 	defer s.runLogMu.Unlock()
 
-	runID := idgen.New()
+	runID := p.RunID
+	if runID == "" {
+		runID = idgen.New()
+	}
 	now := time.Now()
 	runLogCtx, runLogCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer runLogCancel()

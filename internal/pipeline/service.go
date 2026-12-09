@@ -113,11 +113,15 @@ type Config struct {
 	// Accepted values from observability: "telegram" (default), "tui", "cron".
 	// When empty, NewService normalizes to observability.EntryPointTelegram.
 	EntryPoint string
+	// RunID optionally links this pipeline instance to a caller-owned run id.
+	// Empty means startRunLog generates a new id.
+	RunID string
 }
 
 // Service owns the LLM/message pipeline independent from Telegram routing.
 type Service struct {
 	config            *config.AppConfig
+	runID             string
 	bridge            *bridge.Bridge // PI-specific: lifecycle, cancel, model catalog
 	queryMaxRetries   int
 	queryRetryBackoff time.Duration
@@ -173,6 +177,7 @@ type activeToolState struct {
 func NewService(cfg Config) *Service {
 	s := &Service{
 		config:           cfg.AppConfig,
+		runID:            cfg.RunID,
 		bridge:           cfg.Bridge,
 		entryPoint:       normalizeEntryPoint(cfg.EntryPoint),
 		agents:           cfg.Agents,
