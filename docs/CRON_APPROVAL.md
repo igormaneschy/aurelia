@@ -78,6 +78,22 @@ com acesso local ao daemon ou ao seu banco. O ai-jail do NAS permanece uma
 proteção adicional contra acidentes, não um sandbox completo contra código
 hostil.
 
+## Menu no Telegram
+
+`/cron` e `/cron list` abrem um menu com botões inline, um por job do owner,
+com paginação. O detalhe mostra status, agenda, aprovação, MCP, memory admin,
+diretório e prompt. No detalhe:
+
+- Pausar/Retomar.
+- Revisar (somente no privado; em grupo o botão orienta a abrir o privado).
+- Revogar aprovação (somente no privado, quando aprovado).
+- Excluir (pede uma confirmação separada).
+- Atualizar, Voltar e Fechar.
+
+O ID completo aparece no detalhe. Os comandos `/cron add` e `/cron once`
+continuam sendo a forma de criar jobs. O menu não altera as regras de
+aprovação: pausar ou revogar não cancela uma execução já iniciada.
+
 ## Execução, entrega e falhas
 
 Cada execução regista dois resultados independentes. O `status` descreve

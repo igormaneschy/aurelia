@@ -77,6 +77,7 @@ func (bc *BotController) registerContentRoutes() {
 	bc.bot.Handle("\fforget_me_confirm", bc.handleForgetMeConfirm)
 	bc.bot.Handle("\fforget_me_cancel", bc.handleForgetMeCancel)
 	bc.bot.Handle("\fcron_approve", bc.handleCronApproval)
+	bc.bot.Handle("\fcron_menu", bc.handleCronMenuCallback)
 	bc.bot.Handle(telebot.OnCallback, bc.handleModelCallback)
 	bc.bot.Handle(telebot.OnText, bc.handleText)
 	bc.bot.Handle(telebot.OnPhoto, bc.handlePhoto)
@@ -129,7 +130,7 @@ func helpMessage() string {
 		"/status — Ver estado atual + trabalho ativo + fila\n" +
 		"/cwd <path> — Definir diretório de trabalho (tópicos herdam do grupo)\n" +
 		"/topic init <slug> — Isolar este tópico em um projeto de memória\n" +
-		"/cron — Gerenciar agendamentos\n" +
+		"/cron — Menu de agendamentos com botões\n" +
 		"/agents — Listar perfis de Prompt disponíveis\n" +
 		"/mode <perfil> — Definir perfil padrão (ex: developer, researcher)\n" +
 		"/memory — Ver status da memória e criar checkpoints\n" +
@@ -339,16 +340,20 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 	if bc.cronHandler == nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "Cron não está disponível.", c.Message().ThreadID)
 	}
+	payload := strings.TrimSpace(c.Message().Payload)
+	if payload == "" || payload == "list" {
+		return bc.sendCronMenu(c, 0, false)
+	}
+	if strings.HasPrefix(payload, "review ") {
+		return bc.sendCronReview(c, strings.TrimSpace(strings.TrimPrefix(payload, "review ")))
+	}
+	if strings.HasPrefix(payload, "revoke ") {
+		return bc.revokeCronApproval(c, strings.TrimSpace(strings.TrimPrefix(payload, "revoke ")))
+	}
+
 	userID := fmt.Sprintf("%d", c.Sender().ID)
 	chatID := c.Chat().ID
 	threadID := c.Message().ThreadID
-	text := c.Message().Text
-	if strings.HasPrefix(text, "/cron review ") {
-		return bc.sendCronReview(c, strings.TrimSpace(strings.TrimPrefix(text, "/cron review ")))
-	}
-	if strings.HasPrefix(text, "/cron revoke ") {
-		return bc.revokeCronApproval(c, strings.TrimSpace(strings.TrimPrefix(text, "/cron revoke ")))
-	}
 
 	// Resolve sender's profile timezone for recurring cron jobs.
 	// userTimezone validates the IANA name and falls back to UTC on any
@@ -356,7 +361,7 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 	// a corrupt profile timezone can't fail job creation.
 	tzName, _ := bc.userTimezone(safeSenderID(c.Sender()))
 
-	reply, err := bc.cronHandler.HandleText(context.Background(), userID, chatID, threadID, text, tzName)
+	reply, err := bc.cronHandler.HandleText(context.Background(), userID, chatID, threadID, "/cron "+payload, tzName)
 	if err != nil {
 		return SendErrorWithThread(bc.bot, c.Chat(), err.Error(), threadID)
 	}

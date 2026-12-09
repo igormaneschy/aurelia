@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.62.0] - 2026-12-09
+
+### Added
+- **Menu de gestão de cron no Telegram.** `/cron` e `/cron list` abrem um menu
+  inline owner-scoped com paginação e detalhe por job. O detalhe mostra status,
+  agenda, aprovação, MCP, memory admin, diretório e prompt, e oferece botões
+  para pausar/retomar, revisar (privado), revogar (privado), excluir com
+  confirmação, atualizar, voltar e fechar. Os callbacks usam um token curto
+  escopado ao owner; criação e edição continuam via `/cron add`, `/cron once`
+  e CLI.
+
 ## [0.61.0] - 2026-12-09
 
 ### Added
