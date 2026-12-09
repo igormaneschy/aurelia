@@ -25,8 +25,8 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 > `session-recovery-consistency` (v0.55.7), `cron-execution-approval`
 > (AUR-028, v0.56.0) e `runtime-cron-hardening` (AUR-024/025/026/027/029/030/031/032/034,
 > v0.57.0–v0.58.0) estão concluídas. A próxima workstream é
-> `context-observability-hardening` (AUR-005/045/046 + restante runlog; AUR-006
-> ✅ v0.59.1),
+> `context-observability-hardening` (AUR-005/046 + restante runlog; AUR-006
+> ✅ v0.59.1; AUR-045 ✅ v0.59.2),
 > seguida de `desktop-session-parity` e continuidade cross-surface. O track
 > Multi-SDK permanece deferido até a remediação. Phase A **não** é trabalho
 > pendente: `ProjectWorkState` foi implementado em Julho de 2026 e removido na
