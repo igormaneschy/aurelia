@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.6] - 2026-12-09
+
+### Changed
+- **Concorrência limitada no scheduler de cron (AUR-024).** Até dois jobs
+  devidos correm em paralelo; um terceiro espera por um slot. O lock por jobID
+  continua a impedir execuções duplicadas e os erros de persistência são
+  agregados no fim do lote. O timeout de 30 minutos por job não muda.
+
 ## [0.57.5] - 2026-12-08
 
 ### Fixed
