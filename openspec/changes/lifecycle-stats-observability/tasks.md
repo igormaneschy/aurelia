@@ -12,7 +12,7 @@
 ## 2. Documentação e validação
 
 - [x] 2.1 Clarificar na spec e no runbook que UI on-demand e lifecycle são fluxos distintos e fail-open — Files: docs/OBSERVABILITY.md (edit), openspec/specs/long-session-ux/spec.md (sync no archive) — Done: secção de telemetria e requisito A10 — Verify: revisão manual + openspec validate
-- [ ] 2.2 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short/race do pipeline e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/pipeline -short; openspec validate lifecycle-stats-observability --strict — Reqs: n/a
+- [x] 2.2 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short/race do pipeline e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/pipeline -short; openspec validate lifecycle-stats-observability --strict — Reqs: n/a
 - [ ] 2.3 Deploy no NAS e recolher 24-48h de `stats_ms`/`stats_ok` — Files: n/a — Done: serviço activo; ≥100 turnos com sessão medidos e p50/p95/falhas reportados — Verify: make deploy + query ao runlog — Reqs: n/a
 - [ ] 2.4 Decidir optimização com os números (sem optimizar antes) — Files: n/a — Done: decisão registada (fechar ou abrir task de cache/paralelização) — Verify: análise p95/falhas — Reqs: n/a
 - [ ] 2.5 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR aberto e merged; tag criada — Verify: gh pr view + git tag — Reqs: n/a
