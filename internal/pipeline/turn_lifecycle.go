@@ -98,7 +98,7 @@ func (s *Service) handleErrorEvent(chatID int64, threadID int, messageID int, ev
 	}
 
 	if s.activeRunStillOwned(chatID, threadID, userID, ownership.owner) {
-		if err := s.output.SendError(chatID, threadID, redacted); err != nil {
+		if err := s.output.SendError(chatID, threadID, SafeErrorMessage(errMsg)); err != nil {
 			log.Printf("Failed to send error to chat %d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		}
 	}

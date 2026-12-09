@@ -150,6 +150,26 @@ func TranslateError(provider, model, raw string) TranslatedError {
 	}
 }
 
+// SafeErrorMessage returns a user-facing summary for a terminal bridge error
+// without interpolating the raw provider text. The raw error is logged by the
+// caller for diagnosis.
+func SafeErrorMessage(raw string) string {
+	switch ClassifyError(raw) {
+	case ErrTransient:
+		return "⏳ O provider está sobrecarregado no momento.\n\nTente novamente em alguns minutos."
+	case ErrAuth:
+		return "🔐 Erro de autenticação com o provider.\n\nVerifique se a API key está configurada corretamente em ~/.aurelia/config/app.json"
+	case ErrModelNotFound:
+		return "⚠️ Modelo não encontrado no provider.\n\nUse 'lista modelos' para ver os modelos disponíveis."
+	case ErrContextLength:
+		return "📄 A conversa ficou muito longa para o modelo.\n\nUse 'nova conversa' para iniciar uma sessão nova."
+	case ErrRequestTooLarge:
+		return "📦 A mensagem ficou grande demais para enviar ao modelo (o limite é do transporte local, não do provider).\n\nSe enviou imagem, mande em resolução menor ou divida o conteúdo em mensagens menores."
+	default:
+		return "❌ Erro no processador.\n\nSe persistir, tente 'nova conversa' ou mude de modelo com 'lista modelos'. O detalhe técnico foi registado no servidor."
+	}
+}
+
 // FallbackMessage returns the brief notification shown when fallback is activated.
 func FallbackMessage(originalProvider string) string {
 	return "⚡ Provider " + originalProvider + " instável no momento. " +
