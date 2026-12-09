@@ -104,6 +104,11 @@ func (f *fakeCronCommandService) PauseJobByOwner(ctx context.Context, ownerUserI
 		userID string
 		jobID  string
 	}{userID: ownerUserID, jobID: jobID})
+	for i := range f.jobs {
+		if f.jobs[i].ID == jobID && f.jobs[i].OwnerUserID == ownerUserID {
+			f.jobs[i].Active = false
+		}
+	}
 	return nil
 }
 
@@ -112,6 +117,11 @@ func (f *fakeCronCommandService) ResumeJobByOwner(ctx context.Context, ownerUser
 		userID string
 		jobID  string
 	}{userID: ownerUserID, jobID: jobID})
+	for i := range f.jobs {
+		if f.jobs[i].ID == jobID && f.jobs[i].OwnerUserID == ownerUserID {
+			f.jobs[i].Active = true
+		}
+	}
 	return nil
 }
 
@@ -120,6 +130,12 @@ func (f *fakeCronCommandService) DeleteJobByOwner(ctx context.Context, ownerUser
 		userID string
 		jobID  string
 	}{userID: ownerUserID, jobID: jobID})
+	for i := range f.jobs {
+		if f.jobs[i].ID == jobID && f.jobs[i].OwnerUserID == ownerUserID {
+			f.jobs = append(f.jobs[:i], f.jobs[i+1:]...)
+			break
+		}
+	}
 	return nil
 }
 

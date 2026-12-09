@@ -106,7 +106,7 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 }
 
 func cronUsage() string {
-	return "Uso: /cron list | /cron review <id completo> | /cron revoke <id completo> | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron pause <id> | /cron resume <id> | /cron del <id>"
+	return "Uso: /cron — menu com botões | /cron add \"<expr>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron once \"<timestamp>\" \"<prompt>\" [--cwd <path>] [--mcp-server <nome>]... [--mcp-servers <a,b>] [--allow-memory-admin] | /cron review <id completo> | /cron revoke <id completo>"
 }
 
 func splitCronArgs(input string) []string {
