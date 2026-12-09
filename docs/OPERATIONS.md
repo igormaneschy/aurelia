@@ -100,6 +100,8 @@ the same job is never run twice concurrently. The bound is fixed at two; the
 - Structured logging starts immediately after config load. Legacy `log` lines are
   forwarded to slog with `component=legacy_log`; lines emitted before the config
   is read use the process defaults.
+- Terminal bridge errors are summarized in the chat with a safe category message;
+  the redacted raw error remains in the journal and runlog for diagnosis.
 
 ## Provider and model changes
 

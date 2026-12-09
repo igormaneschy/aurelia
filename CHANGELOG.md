@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.7] - 2026-12-09
+
+### Fixed
+- **Erros terminais do bridge sanitizados (AUR-039 residual).** O caminho de
+  erro terminal deixa de enviar o texto cru do provider/JSON ao chat; passa a
+  enviar uma mensagem segura por categoria (ou genérica) e mantém o detalhe
+  redigido no journal/runlog para diagnóstico.
+
 ## [0.57.6] - 2026-12-09
 
 ### Changed

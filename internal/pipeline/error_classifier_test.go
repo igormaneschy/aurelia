@@ -69,6 +69,17 @@ func TestTranslateErrorUnknownDoesNotLeakRaw(t *testing.T) {
 	}
 }
 
+func TestSafeErrorMessageDoesNotLeakRaw(t *testing.T) {
+	raw := `400: {"type":"invalid_request_error","message":"messages[3].reasoning_details: sk-secret-123 /home/user/private"}`
+	msg := SafeErrorMessage(raw)
+	if strings.Contains(msg, "reasoning_details") || strings.Contains(msg, "sk-secret-123") || strings.Contains(msg, "/home/user/private") || strings.Contains(msg, "400") {
+		t.Fatalf("safe error message leaked raw detail: %s", msg)
+	}
+	if !strings.Contains(msg, "Erro no processador") {
+		t.Fatalf("safe error message lost the generic prefix: %s", msg)
+	}
+}
+
 func TestIsRetryable(t *testing.T) {
 	if !ErrTransient.IsRetryable() {
 		t.Error("ErrTransient should be retryable")

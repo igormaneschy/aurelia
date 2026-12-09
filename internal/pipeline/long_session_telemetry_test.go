@@ -904,3 +904,22 @@ func TestNormalizeToolLabel_ExtensionToolsKeepTheirName(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleErrorEventSendsSafeMessage(t *testing.T) {
+	s, _, ownership, _ := newOwnedResultService(t, "")
+	out := s.output.(*fakeOutput)
+	raw := `400: {"type":"invalid_request_error","message":"messages[3].reasoning_details: sk-secret-123 /home/user/private"}`
+
+	if outcome := s.handleErrorEvent(1, 0, 7, bridge.Event{Type: "error", Message: raw}, 100, false, ownership); outcome != OutcomeLLMError {
+		t.Fatalf("outcome = %v, want OutcomeLLMError", outcome)
+	}
+	out.mu.Lock()
+	got := out.lastError
+	out.mu.Unlock()
+	if strings.Contains(got, "reasoning_details") || strings.Contains(got, "sk-secret-123") || strings.Contains(got, "/home/user/private") || strings.Contains(got, "400") {
+		t.Fatalf("terminal error message leaked raw detail: %s", got)
+	}
+	if !strings.Contains(got, "Erro no processador") {
+		t.Fatalf("terminal error message lost the generic prefix: %s", got)
+	}
+}
