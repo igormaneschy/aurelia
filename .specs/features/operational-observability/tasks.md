@@ -20,7 +20,7 @@ This spec was fully implemented in v0.14.0. All core acceptance criteria met:
 - `docs/OBSERVABILITY.md` operator guide ✅
 
 ### Residual Gap
-Circuit breaker state transitions (open → half-open → closed) are not yet persisted as `run_events`. The `circuit_breaker.go` has no event hook. This is a minor gap that can be closed opportunistically but does not block downstream specs.
+**Superseded (2026-12-09):** `circuit_breaker.go` foi removido em v0.48.0 (commit `fff15c1`, "remove engine abstraction layer, inline retry/fallback"). A resiliência actual é retry com backoff + fallback de provider + cooldown de process death, e já emite `retry_started`/`retry_failed`/`fallback_started`/`fallback_result` no runlog. Não há transições `open/half-open/closed` para observar.
 
 ---
 
@@ -162,14 +162,14 @@ flowchart TD
 ### T6: Retry, fallback and timeout events
 
 **What:** Make resilience visible in the timeline.
-**Where:** `internal/pipeline/resilient_bridge.go`, `internal/pipeline/pipeline.go`, `internal/pipeline/circuit_breaker.go`
+**Where:** `internal/pipeline/query_execute.go`, `internal/pipeline/process_death_retry.go`, `internal/pipeline/pipeline.go`
 **Depends on:** T5
 
 **Done when:**
 
 - [x] Retry attempts emit `retry_started` and `retry_failed` with attempt number.
 - [x] Fallback emits `fallback_started` and `fallback_result`.
-- [ ] Circuit breaker open/half-open/closed transitions are observable. *(gap: circuit_breaker.go has no event hook)*
+- [x] Circuit breaker open/half-open/closed transitions are observable. *(superseded: circuit breaker removido em v0.48.0, `fff15c1`; retry/fallback/cooldown já observáveis)*
 - [x] Timeout completion includes `timeout_origin` (`idle_bridge_timeout`, `max_execution_timeout`, etc.).
 - [x] Provider error category is persisted as `error_class`.
 
