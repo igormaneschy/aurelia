@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -31,6 +32,15 @@ type lifecycleDecisionResult struct {
 	SkipExecution bool            // true when the query should not proceed (critical failure)
 	OwnerLost     bool            // true when the active run was superseded before lifecycle
 	ErrorMessage  string          // user-facing message when SkipExecution
+}
+
+// lifecycleStatsTelemetry captures the bounded outcome of the per-turn
+// get-session-stats call. ErrClass is an allowlist value, never raw SDK text.
+type lifecycleStatsTelemetry struct {
+	Attempted  bool
+	OK         bool
+	DurationMs int
+	ErrClass   string
 }
 
 func (s *Service) sendLifecycleNotice(chatID int64, threadID int, userID int64, kind, message string, owners ...runOwnership) {
@@ -85,7 +95,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 			Action: session.ActionContinue,
 			Reason: "lifecycle unavailable: missing config",
 		}
-		s.recordLifecycleDecision(chatID, threadID, userID, dec, ownership)
+		s.recordLifecycleDecision(chatID, threadID, userID, dec, lifecycleStatsTelemetry{}, ownership)
 		return lifecycleDecisionResult{Decision: dec}
 	}
 
@@ -97,7 +107,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 			Action: session.ActionContinue,
 			Reason: "lifecycle disabled",
 		}
-		s.recordLifecycleDecision(chatID, threadID, userID, dec, ownership)
+		s.recordLifecycleDecision(chatID, threadID, userID, dec, lifecycleStatsTelemetry{}, ownership)
 		return lifecycleDecisionResult{Decision: dec}
 	}
 
@@ -109,7 +119,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 	if s.sessions != nil {
 		signals = s.sessions.GetHealthSignals(chatID, threadID, userID)
 	}
-	signals = s.enrichLifecycleSignals(ctx, req, signals)
+	signals, statsInfo := s.enrichLifecycleSignals(ctx, req, signals)
 	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
 		return lifecycleDecisionResult{SkipExecution: true, OwnerLost: true}
 	}
@@ -137,7 +147,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 		chatID, threadID, userID, dec.State, dec.Action, dec.Reason)
 
 	// Record lifecycle decision as runlog event
-	s.recordLifecycleDecision(chatID, threadID, userID, dec, ownership)
+	s.recordLifecycleDecision(chatID, threadID, userID, dec, statsInfo, ownership)
 
 	// Apply action
 	switch dec.Action {
@@ -303,15 +313,18 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 
 // enrichLifecycleSignals reads PI session stats when possible and merges them
 // into store-derived signals. Stats failures are non-fatal: lifecycle still
-// protects known cold/suspect sessions from the store metadata.
-func (s *Service) enrichLifecycleSignals(ctx context.Context, req *bridge.Request, signals session.HealthSignals) session.HealthSignals {
+// protects known cold/suspect sessions from the store metadata. The returned
+// telemetry is bounded (bools, milliseconds, error class) and never carries
+// raw SDK/provider text.
+func (s *Service) enrichLifecycleSignals(ctx context.Context, req *bridge.Request, signals session.HealthSignals) (session.HealthSignals, lifecycleStatsTelemetry) {
 	if s == nil || req == nil || req.Options.Resume == "" {
-		return signals
+		return signals, lifecycleStatsTelemetry{}
 	}
 	if s.testSessionStats == nil && s.bridge == nil {
-		return signals
+		return signals, lifecycleStatsTelemetry{}
 	}
 
+	started := time.Now()
 	statsCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -322,12 +335,26 @@ func (s *Service) enrichLifecycleSignals(ctx context.Context, req *bridge.Reques
 	} else {
 		stats, err = s.bridge.GetSessionStats(statsCtx, req.Options)
 	}
+	elapsedMs := int(time.Since(started).Milliseconds())
+	if elapsedMs < 0 {
+		elapsedMs = 0
+	}
 	if err != nil {
 		log.Printf("lifecycle: get-session-stats failed for session=%s: %s", filepath.Base(req.Options.Resume), sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
-		return signals
+		return signals, lifecycleStatsTelemetry{
+			Attempted:  true,
+			OK:         false,
+			DurationMs: elapsedMs,
+			ErrClass:   classifyLifecycleStatsError(err),
+		}
 	}
 	if stats == nil {
-		return signals
+		return signals, lifecycleStatsTelemetry{
+			Attempted:  true,
+			OK:         false,
+			DurationMs: elapsedMs,
+			ErrClass:   "nil",
+		}
 	}
 
 	signals.InputTokens = stats.InputTokens
@@ -340,7 +367,20 @@ func (s *Service) enrichLifecycleSignals(ctx context.Context, req *bridge.Reques
 	signals.ContextUsagePct = stats.ContextUsagePct
 	signals.ContextTokens = stats.ContextTokens
 	signals.ContextWindow = stats.ContextWindow
-	return signals
+	return signals, lifecycleStatsTelemetry{
+		Attempted:  true,
+		OK:         true,
+		DurationMs: elapsedMs,
+	}
+}
+
+// classifyLifecycleStatsError maps a stats failure to the bounded allowlist
+// persisted in the runlog. Raw error text never leaves the journal.
+func classifyLifecycleStatsError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "timeout"
+	}
+	return "bridge_error"
 }
 
 // rotateSession runs the rotate-session bridge command with a timeout.
@@ -498,14 +538,25 @@ func (s *Service) recordCompactionEvent(chatID int64, threadID int, userID int64
 	s.recordPipelineEvent(chatID, threadID, userID, evRun, firstRunOwnership(owners))
 }
 
-// recordLifecycleDecision records the lifecycle decision as a runlog event.
-func (s *Service) recordLifecycleDecision(chatID int64, threadID int, userID int64, dec session.Decision, owners ...runOwnership) {
+// recordLifecycleDecision records the lifecycle decision as a runlog event,
+// together with the bounded outcome of the per-turn stats call (AUR-005).
+func (s *Service) recordLifecycleDecision(chatID int64, threadID int, userID int64, dec session.Decision, stats lifecycleStatsTelemetry, owners ...runOwnership) {
 	if s.runLog == nil {
 		return
 	}
-	s.recordPipelineEvent(chatID, threadID, userID, observability.NewEvent("",
+	ev := observability.NewEvent("",
 		observability.PhaseSessionLifecycle,
-		fmt.Sprintf("state=%s action=%s reason=%s", dec.State, dec.Action, sanitizeForPersistence(dec.Reason, maxRunlogErrorRunes))), firstRunOwnership(owners))
+		fmt.Sprintf("state=%s action=%s reason=%s", dec.State, dec.Action, sanitizeForPersistence(dec.Reason, maxRunlogErrorRunes)))
+	meta := map[string]any{"stats_attempted": stats.Attempted}
+	if stats.Attempted {
+		meta["stats_ok"] = stats.OK
+		meta["stats_ms"] = boundedTelemetryMetric(stats.DurationMs, false)
+		if stats.ErrClass != "" {
+			meta["stats_err"] = stats.ErrClass
+		}
+	}
+	ev.MetadataJSON = telemetryMetadata(meta)
+	s.recordPipelineEvent(chatID, threadID, userID, ev, firstRunOwnership(owners))
 }
 
 // getLifecyclePolicy returns the active lifecycle policy from config.
@@ -591,7 +642,7 @@ func (s *Service) EvaluatePendingNudgesAtStartup(ctx context.Context) {
 			UserID:   info.UserID,
 			Resume:   info.SessionFile,
 		}}
-		signals = s.enrichLifecycleSignals(ctx, &req, signals)
+		signals, _ = s.enrichLifecycleSignals(ctx, &req, signals)
 		if signals.ContextUsagePct <= 0 || signals.ContextUsagePct < float64(warnPct) {
 			continue
 		}
