@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.64.0] - 2026-12-09
+
+### Added
+- **Downloads de ficheiros gerados no Desktop.** No fim de cada run local, o
+  daemon deteta ficheiros novos/alterados no cwd do projeto e emite um evento
+  `file`; o Desktop mostra um cartão com nome, tamanho e botão Descarregar.
+  O download valida que o caminho pertence ao projeto/workspace, faz stream dos
+  bytes em chunks e grava no destino escolhido pelo utilizador.
+- **Workspace temporário para sessões sem projeto.** Sessões locais do Desktop
+  sem projeto passam a usar `~/.aurelia/tmp/desktop/<chat_id>`, permitindo ao
+  agente criar ficheiros que depois podem ser descarregados. O Telegram mantém
+  o comportamento anterior (sem ferramentas de ficheiro sem projeto).
+- **Limites de segurança do scan.** Máximo de 20 ficheiros por run, 100 MB por
+  ficheiro, exclusão de `.git`, `node_modules`, `uploads` de entrada,
+  symlinks e ficheiros sensíveis.
+
 ## [0.63.0] - 2026-12-09
 
 ### Added

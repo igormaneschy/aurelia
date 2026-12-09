@@ -41,6 +41,7 @@ pub fn run() {
             commands::list_runs,
             commands::attach_run,
             commands::notify_run,
+            commands::download_file,
             commands::run_command,
             commands::get_project_state,
             commands::get_models,

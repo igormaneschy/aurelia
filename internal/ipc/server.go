@@ -483,7 +483,7 @@ func validateMessage(msg IPCMessage) error {
 	case MsgTypeSend, MsgTypeSubscribe, MsgTypeCommand, MsgTypeHistory,
 		MsgTypeSessions, MsgTypeSessionCreate, MsgTypeSessionOpen, MsgTypeSessionDelete, MsgTypeSessionRename,
 		MsgTypeProjectState, MsgTypeModels, MsgTypeRunList, MsgTypeRunAttach, MsgTypeRunCancel,
-		MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort:
+		MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort, MsgTypeFileDownload:
 		// valid
 	default:
 		return fmt.Errorf("unknown message type %q", msg.Type)
@@ -516,6 +516,16 @@ func validateMessage(msg IPCMessage) error {
 	}
 	if err := validateUploadMessage(msg); err != nil {
 		return err
+	}
+	if msg.Type == MsgTypeFileDownload {
+		if msg.Path == "" || len(msg.Path) > 4096 {
+			return fmt.Errorf("file_download: path length %d outside 1..4096", len(msg.Path))
+		}
+		cleaned := filepath.Clean(msg.Path)
+		if !filepath.IsAbs(cleaned) {
+			return fmt.Errorf("file_download: path must be absolute (got %q)", msg.Path)
+		}
+		msg.Path = cleaned
 	}
 	// Validate images if present.
 	if len(msg.Images) > MaxImageCount {

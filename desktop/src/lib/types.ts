@@ -52,6 +52,15 @@ export type ModelEntry = {
   id: string;
 };
 
+export type GeneratedFile = {
+  path: string;
+  rel_path?: string;
+  name: string;
+  size: number;
+  mod_time?: string;
+  run_id?: string;
+};
+
 export type CommandResult = {
   kind: string;
   text: string;
@@ -111,7 +120,8 @@ export type StreamPayload =
   | { kind: "progress"; chat_id: number; progress: ProgressPayload }
   | { kind: "done"; chat_id: number }
   | { kind: "cancelled"; chat_id: number }
-  | { kind: "error"; chat_id: number; message: string };
+  | { kind: "error"; chat_id: number; message: string }
+  | { kind: "file"; chat_id: number; file: GeneratedFile };
 
 export type DaemonStatus = {
   online: boolean;
@@ -133,6 +143,7 @@ export type ChatMessage = {
   text: string;
   timestamp?: string;
   streaming?: boolean;
+  files?: GeneratedFile[];
 };
 
 export type Notice = {

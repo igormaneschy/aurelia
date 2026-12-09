@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -257,6 +258,59 @@ func TestManagerRetention(t *testing.T) {
 	m.now = func() time.Time { return base.Add(2 * time.Minute) }
 	if infos := m.List(context.Background(), 42, 0, 10); len(infos) != 0 {
 		t.Fatalf("after retention: got %d runs, want 0", len(infos))
+	}
+}
+
+func TestManagerEmitsGeneratedFiles(t *testing.T) {
+	project := t.TempDir()
+	store, err := runlog.NewSQLiteStore(filepath.Join(t.TempDir(), "runlog.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	started := time.Now().Add(-time.Second)
+	if err := store.Start(ctx, runlog.RunRecord{
+		RunID: "run-file", ChatID: 51, RequestID: "req-file", CWD: project,
+		Status: runlog.RunRunning, StartedAt: started,
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	m := NewManager(Options{RunLog: store})
+	defer m.Close(context.Background())
+	run, err := m.Start(StartOptions{
+		ChatID: 51,
+		RunID:  "run-file",
+		Execute: func(_ context.Context, out *Output) (func(), error) {
+			if err := os.WriteFile(filepath.Join(project, "gerado.txt"), []byte("hello"), 0o600); err != nil {
+				t.Errorf("WriteFile: %v", err)
+			}
+			_, _ = out.SendReply(51, 0, "done")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start manager: %v", err)
+	}
+	waitRun(t, run)
+
+	var generated []ipc.GeneratedFile
+	if err := m.Attach(context.Background(), 51, run.ID, 0, func(event ipc.IPCEvent) error {
+		if event.Type == ipc.EventTypeFile {
+			var file ipc.GeneratedFile
+			if err := json.Unmarshal([]byte(event.Body), &file); err != nil {
+				return err
+			}
+			generated = append(generated, file)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if len(generated) != 1 || generated[0].Name != "gerado.txt" || generated[0].RelPath != "gerado.txt" {
+		t.Fatalf("generated = %#v", generated)
 	}
 }
 

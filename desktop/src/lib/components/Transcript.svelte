@@ -1,12 +1,13 @@
 <script lang="ts">
   import { afterUpdate } from "svelte";
-  import type { ChatMessage } from "../types";
+  import type { ChatMessage, GeneratedFile } from "../types";
   import Markdown from "./Markdown.svelte";
 
   export let messages: ChatMessage[] = [];
   export let runStatus = "";
   export let running = false;
   export let loading = false;
+  export let onDownload: (file: GeneratedFile) => void | Promise<void> = () => {};
 
   let viewport: HTMLDivElement;
   let stickToBottom = true;
@@ -47,6 +48,12 @@
     }
   }
 
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
   function formatTime(timestamp?: string): string {
     if (!timestamp) return "";
     const date = new Date(timestamp);
@@ -84,14 +91,32 @@
               <span>{formatTime(message.timestamp)}</span>
             {/if}
           </div>
-          <div class="bubble">
-            {#if message.role === "assistant"}
-              <Markdown text={message.text} streaming={message.streaming} />
-              {#if message.streaming}<span class="cursor"></span>{/if}
-            {:else}
-              <p>{message.text}</p>
-            {/if}
-          </div>
+          {#if message.text}
+            <div class="bubble">
+              {#if message.role === "assistant"}
+                <Markdown text={message.text} streaming={message.streaming} />
+                {#if message.streaming}<span class="cursor"></span>{/if}
+              {:else}
+                <p>{message.text}</p>
+              {/if}
+            </div>
+          {/if}
+          {#if message.files?.length}
+            <div class="file-cards">
+              {#each message.files as file (file.path)}
+                <div class="file-card">
+                  <span class="file-card-icon">📄</span>
+                  <div class="file-card-meta">
+                    <strong>{file.name}</strong>
+                    <small>{formatBytes(file.size)}</small>
+                  </div>
+                  <button class="ghost small" on:click={() => onDownload(file)}>
+                    Descarregar
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </article>
       {/if}
     {/each}

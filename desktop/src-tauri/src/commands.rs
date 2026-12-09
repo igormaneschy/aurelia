@@ -1,14 +1,17 @@
 use aurelia_ipc::{
-    HistoryMessage, IpcAttachment, IpcClient, IpcEvent, IpcImage, IpcMessage, ProgressPayload,
-    ProjectStatePayload, RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK,
-    EVENT_COMMAND_RESULT, EVENT_ERROR,
-    EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST,
-    EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED, EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED,
-    EVENT_STREAM_CHUNK, EVENT_STREAM_END,
+    FileChunkPayload, FileEndPayload, FileStartPayload, GeneratedFile, HistoryMessage, IpcAttachment,
+    IpcClient, IpcEvent, IpcImage, IpcMessage, ProgressPayload, ProjectStatePayload, RunInfo,
+    RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR, EVENT_FILE,
+    EVENT_FILE_CHUNK,
+    EVENT_FILE_END, EVENT_FILE_START, EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS,
+    EVENT_PROJECT_STATE, EVENT_RUN_LIST, EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED,
+    EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED, EVENT_STREAM_CHUNK, EVENT_STREAM_END,
 };
+use base64::Engine;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
@@ -49,6 +52,10 @@ enum StreamPayload {
     Error {
         chat_id: i64,
         message: String,
+    },
+    File {
+        chat_id: i64,
+        file: GeneratedFile,
     },
 }
 
@@ -462,6 +469,102 @@ pub fn notify_run(app: AppHandle, title: String, body: String) -> Result<(), Str
         .map_err(|error| error.to_string())
 }
 
+const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn download_file(
+    state: State<'_, AppState>,
+    chat_id: i64,
+    path: String,
+    destination: String,
+) -> Result<u64, String> {
+    if destination.trim().is_empty() {
+        return Err("destino vazio".to_owned());
+    }
+    let request_id = state.next_request_id();
+    let message = IpcMessage::file_download(chat_id, state.user_id, path, request_id);
+    let mut stream = state
+        .client
+        .send(&message)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let mut file: Option<tokio::fs::File> = None;
+    let mut expected: Option<u64> = None;
+    let mut written: u64 = 0;
+
+    loop {
+        let event = match stream.next().await.map_err(|error| error.to_string())? {
+            Some(event) => event,
+            None => {
+                let _ = tokio::fs::remove_file(&destination).await;
+                return Err("a conexão com o daemon foi encerrada durante o download".to_owned());
+            }
+        };
+        match event.msg_type.as_str() {
+            EVENT_FILE_START => {
+                let start: FileStartPayload = serde_json::from_str(&event.body)
+                    .map_err(|error| format!("file_start inválido: {error}"))?;
+                if start.size <= 0 || start.size as u64 > MAX_DOWNLOAD_BYTES {
+                    return Err(format!("ficheiro demasiado grande: {} bytes", start.size));
+                }
+                expected = Some(start.size as u64);
+                file = Some(
+                    tokio::fs::File::create(&destination)
+                        .await
+                        .map_err(|error| format!("não foi possível criar o destino: {error}"))?,
+                );
+            }
+            EVENT_FILE_CHUNK => {
+                let chunk: FileChunkPayload = serde_json::from_str(&event.body)
+                    .map_err(|error| format!("file_chunk inválido: {error}"))?;
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(chunk.data.as_bytes())
+                    .map_err(|error| format!("chunk base64 inválido: {error}"))?;
+                written += data.len() as u64;
+                if written > MAX_DOWNLOAD_BYTES {
+                    let _ = tokio::fs::remove_file(&destination).await;
+                    return Err("download excedeu o limite de 100 MB".to_owned());
+                }
+                let Some(file) = file.as_mut() else {
+                    let _ = tokio::fs::remove_file(&destination).await;
+                    return Err("chunk recebido antes de file_start".to_owned());
+                };
+                file.write_all(&data)
+                    .await
+                    .map_err(|error| format!("falha ao gravar o ficheiro: {error}"))?;
+            }
+            EVENT_FILE_END => {
+                let _: FileEndPayload = serde_json::from_str(&event.body)
+                    .map_err(|error| format!("file_end inválido: {error}"))?;
+                if let Some(mut file) = file.take() {
+                    file.flush()
+                        .await
+                        .map_err(|error| format!("falha ao terminar o ficheiro: {error}"))?;
+                }
+                if let Some(expected) = expected {
+                    if written != expected {
+                        let _ = tokio::fs::remove_file(&destination).await;
+                        return Err(format!(
+                            "download incompleto: {written} de {expected} bytes"
+                        ));
+                    }
+                }
+                return Ok(written);
+            }
+            EVENT_ERROR => {
+                let _ = tokio::fs::remove_file(&destination).await;
+                return Err(if event.error.is_empty() {
+                    "o daemon recusou o download".to_owned()
+                } else {
+                    event.error
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_turn(
     app: &AppHandle,
@@ -563,6 +666,11 @@ async fn stream_events(
                                 STREAM_EVENT,
                                 StreamPayload::Progress { chat_id, progress },
                             );
+                        }
+                    }
+                    EVENT_FILE => {
+                        if let Ok(file) = serde_json::from_str::<GeneratedFile>(&event.body) {
+                            let _ = app.emit(STREAM_EVENT, StreamPayload::File { chat_id, file });
                         }
                     }
                     EVENT_RUN_STATE => {
