@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/ipc"
 	"github.com/igormaneschy/aurelia/internal/observability"
@@ -45,6 +46,12 @@ func handleTUIFileList(ctx context.Context, a *app, msg ipc.IPCMessage, emit fun
 				if seen[file.Path] || !pathUnderRoot(root, file.Path) {
 					continue
 				}
+				info, statErr := os.Stat(file.Path)
+				if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+					continue
+				}
+				file.Size = info.Size()
+				file.ModTime = info.ModTime().UTC().Format(time.RFC3339)
 				seen[file.Path] = true
 				files = append(files, file)
 				if len(files) >= 50 {
