@@ -95,6 +95,14 @@ keep the default unit and rely on the running-row reconciliation.
   forwarded to slog with `component=legacy_log`; lines emitted before the config
   is read use the process defaults.
 
+## Provider and model changes
+
+Provider API keys and the bridge environment allowlist are read at daemon
+startup. `/model` can switch among providers already configured, and the bot
+refreshes the in-process environment after a model change. Adding a new provider
+or rotating a key in `~/.aurelia/config/app.json` requires a daemon restart:
+`systemctl --user restart aurelia.service`.
+
 ## Runlog retention
 
 Terminal runs older than `observability.retention_days` are pruned once at
