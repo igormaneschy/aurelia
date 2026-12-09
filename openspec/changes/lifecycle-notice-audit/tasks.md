@@ -13,6 +13,6 @@
 
 ## 2. Validação e promoção
 
-- [ ] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short/race do pipeline e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/pipeline -short; openspec validate lifecycle-notice-audit --strict — Reqs: n/a
+- [x] 2.1 Correr os gates locais completos — Files: n/a — Done: build, vet, testes short/race do pipeline e OpenSpec passam — Verify: go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/pipeline -short; openspec validate lifecycle-notice-audit --strict — Reqs: n/a
 - [ ] 2.2 Deploy no NAS e verificar um run real com decisão de lifecycle no runlog — Files: n/a — Done: serviço activo e `aurelia debug run`/runlog mostra o evento de lifecycle do run — Verify: make deploy + systemctl + runlog do último run — Reqs: n/a
 - [ ] 2.3 Promover com PR e merge após aprovação do bump/changelog — Files: n/a — Done: PR aberto e merged em `main`; tag criada e pushed — Verify: gh pr view + git tag — Reqs: n/a
