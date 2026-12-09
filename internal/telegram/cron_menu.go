@@ -86,7 +86,7 @@ func (bc *BotController) sendCronMenuMessage(c telebot.Context, page int, edit b
 	rows = append(rows, menu.Row(menu.Data("❌ Fechar", "cron_menu", "close", "0")))
 	menu.Inline(rows...)
 
-	text := fmt.Sprintf("Jobs cron — página %d/%d\n\nEscolha um job para pausar, retomar, revisar ou excluir.\n▶️ ativo · ⏸️ pausado · ⏳ revisão pendente · ✅ aprovado", page+1, totalPages)
+	text := fmt.Sprintf("Jobs cron — página %d/%d\n\nEscolha um job para pausar, retomar, revisar ou excluir.\n▶️ ativo · ⏸️ pausado · ⏹️ encerrado · ⏳ revisão pendente · ✅ aprovado", page+1, totalPages)
 	return sendOrEditCronPanel(c, edit, withCronMenuPrefix(prefix, text), menu)
 }
 
@@ -261,7 +261,7 @@ func (bc *BotController) cronJobActions(c telebot.Context, job cron.CronJob) *te
 	var rows []telebot.Row
 	if job.Active {
 		rows = append(rows, menu.Row(menu.Data("⏸ Pausar", "cron_menu", "pause", token)))
-	} else if job.NextRunAt != nil {
+	} else if job.ScheduleType == "cron" || job.NextRunAt != nil {
 		rows = append(rows, menu.Row(menu.Data("▶️ Retomar", "cron_menu", "resume", token)))
 	}
 
@@ -321,12 +321,18 @@ func sortCronMenuJobs(jobs []cron.CronJob) {
 
 func cronJobButtonLabel(job cron.CronJob) string {
 	state := "⏸️"
+	concludedOnce := !job.Active && job.NextRunAt == nil && job.ScheduleType == "once"
 	if job.Active {
 		state = "▶️"
+	} else if concludedOnce {
+		state = "⏹️"
 	}
 	approval := "⏳"
 	if job.ApprovalRecorded {
 		approval = "✅"
+	}
+	if concludedOnce {
+		approval = ""
 	}
 	prompt := sanitizeCronMenuText(strings.Join(strings.Fields(job.Prompt), " "))
 	label := fmt.Sprintf("%s%s %s · %s · %s", state, approval, shortRunID(job.ID), cronJobScheduleLabel(job), truncateTelegram(prompt, 28))
@@ -349,9 +355,12 @@ func cronJobScheduleLabel(job cron.CronJob) string {
 }
 
 func formatCronJobDetail(job cron.CronJob) string {
+	concludedOnce := !job.Active && job.NextRunAt == nil && job.ScheduleType == "once"
 	status := "⏸️ pausado"
 	if job.Active {
 		status = "▶️ ativo"
+	} else if concludedOnce {
+		status = "⏹️ encerrado"
 	}
 	approval := "⏳ revisão pendente"
 	if job.ApprovalRecorded {
@@ -378,8 +387,12 @@ func formatCronJobDetail(job cron.CronJob) string {
 		cwd = "—"
 	}
 	prompt := truncateTelegram(sanitizeCronMenuText(strings.TrimSpace(job.Prompt)), 800)
-	return fmt.Sprintf("Job cron %s\n\nStatus: %s\nTipo: %s\nQuando: %s\nPróxima execução: %s\nÚltima execução: %s\nAprovação: %s\nMCP: %s\nMemory admin: %s\nDiretório: %s\nPrompt:\n%s",
+	text := fmt.Sprintf("Job cron %s\n\nStatus: %s\nTipo: %s\nQuando: %s\nPróxima execução: %s\nÚltima execução: %s\nAprovação: %s\nMCP: %s\nMemory admin: %s\nDiretório: %s\nPrompt:\n%s",
 		job.ID, status, job.ScheduleType, cronJobScheduleLabel(job), next, last, approval, mcp, memoryAdmin, cwd, prompt)
+	if concludedOnce {
+		text += "\n\nJob de execução única encerrado; para rodar de novo, crie um novo /cron once."
+	}
+	return text
 }
 
 func cronStatusLabel(status string) string {

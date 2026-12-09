@@ -271,6 +271,18 @@ func (s *SQLiteCronStore) ResumeJobByOwnerAndID(ctx context.Context, ownerUserID
 	if job == nil {
 		return fmt.Errorf("cron job %s not found", jobID)
 	}
+	if job.ScheduleType == "once" && job.NextRunAt == nil {
+		return fmt.Errorf("cron job %s is a completed one-shot job and cannot be resumed", job.ID)
+	}
+	if job.ScheduleType == "cron" && job.NextRunAt == nil {
+		// A paused recurring job may have lost its next run (legacy row or a
+		// scheduler deactivation). Recompute it so "retomar" actually runs.
+		nextRunAt, err := computeNextRunInLocation(job.CronExpr, time.Now().UTC(), job.Timezone)
+		if err != nil {
+			return fmt.Errorf("resume cron job %s: %w", job.ID, err)
+		}
+		job.NextRunAt = &nextRunAt
+	}
 	job.Active = true
 	return s.UpdateJob(ctx, *job)
 }
