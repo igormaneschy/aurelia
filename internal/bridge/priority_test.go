@@ -193,21 +193,24 @@ rl.on('line', (line) => {
 
 	time.Sleep(20 * time.Millisecond)
 
-	start := time.Now()
 	ev, err := b.ExecuteSync(ctx, Request{
 		Command:  "query",
 		Prompt:   "background:10",
 		Priority: PriorityBackground,
 	})
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("background ExecuteSync: %v", err)
 	}
 	if ev.Content != "background" {
 		t.Fatalf("content = %q, want background", ev.Content)
 	}
-	if elapsed >= 100*time.Millisecond {
-		t.Fatalf("background waited for interactive (%v), expected the reserved slot", elapsed)
+	// If the background waited for the 150ms interactive query, its completion
+	// would find interactiveDone closed. Checking the channel is deterministic
+	// and avoids a brittle wall-clock threshold.
+	select {
+	case <-interactiveDone:
+		t.Fatal("background completed after interactive; reserved slot did not apply")
+	default:
 	}
 
 	<-interactiveDone

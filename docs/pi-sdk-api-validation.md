@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-11-27
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.6.1
+**Date:** 2026-12-09
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.8.0
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -66,7 +66,7 @@ const modelRuntime = await ModelRuntime.create({
 });
 ```
 
-The installed v1.6.1 declarations confirm:
+The installed v1.8.0 declarations confirm:
 
 - `ModelRuntime.create()` is asynchronous;
 - `getModel(providerId, modelId)` is the qualified lookup;
@@ -129,6 +129,20 @@ Provider failures remain terminal `error` events, never a successful empty
 
 The HTTP dispatcher path (`dist/core/http-dispatcher.js`,
 `configureHttpDispatcher`) still resolves; `sdk-surface.test.ts` asserts it.
+
+## Static validation: 1.8.0 (2026-12-09)
+
+`scripts/sync-pi-sdk.sh --version 1.8.0` moved both pins from 1.6.1 to 1.8.0
+(the npm registry's latest, not the local PI CLI) and ran the full gate:
+
+| Check | Evidence |
+|---|---|
+| Dependency install | `bridge/node_modules` 1.6.1 → 1.8.0 (`pi-ai`, `pi-coding-agent`, `pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry`, `pi-tui`) |
+| Typecheck | `tsc --noEmit` clean against the 1.8.0 declarations |
+| Bridge suite | `npm test` passed |
+| Bundle | `make bridge` rebuilt the embedded bundle; no source diff because the SDK stays external |
+| Go boundary | `go test ./internal/bridge/... -short` passed (the priority timing assertion was made deterministic) |
+| OpenSpec | `openspec validate pi-sdk-1-8-0 --strict` valid |
 
 ## Static validation: 1.6.1 (2026-11-27)
 
