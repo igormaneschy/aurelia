@@ -4,6 +4,7 @@ import type {
   HistoryMessage,
   ModelEntry,
   ProjectState,
+  RunInfo,
   SessionInfo,
 } from "./types";
 
@@ -38,7 +39,8 @@ export const api = {
     images: ImageInput[],
     attachments: AttachmentInput[],
   ) => invoke<void>("send_message", { chat_id, text, images, attachments }),
-  cancelRun: () => invoke<boolean>("cancel_run"),
+  cancelRun: (chat_id: number) => invoke<boolean>("cancel_run", { chat_id }),
+  listRuns: (chat_id: number) => invoke<RunInfo[]>("list_runs", { chat_id }),
 };
 
 export function errorMessage(error: unknown): string {

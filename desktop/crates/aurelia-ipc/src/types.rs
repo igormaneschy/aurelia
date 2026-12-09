@@ -23,6 +23,9 @@ pub const MSG_SESSION_DELETE: &str = "session_delete";
 pub const MSG_SESSION_RENAME: &str = "session_rename";
 pub const MSG_PROJECT_STATE: &str = "project_state";
 pub const MSG_MODELS: &str = "models";
+pub const MSG_RUN_LIST: &str = "run_list";
+pub const MSG_RUN_ATTACH: &str = "run_attach";
+pub const MSG_RUN_CANCEL: &str = "run_cancel";
 
 // Daemon -> client event types.
 pub const EVENT_ACK: &str = "ack";
@@ -39,6 +42,13 @@ pub const EVENT_SESSION_RENAMED: &str = "session_renamed";
 pub const EVENT_PROJECT_STATE: &str = "project_state";
 pub const EVENT_MODELS: &str = "models";
 pub const EVENT_PROGRESS: &str = "progress";
+pub const EVENT_RUN_STATE: &str = "run_state";
+pub const EVENT_RUN_LIST: &str = "run_list";
+pub const EVENT_RUN_GAP: &str = "run_gap";
+pub const EVENT_COMMAND_RESULT: &str = "command_result";
+
+/// Optional protocol features declared by the desktop client.
+pub const CLIENT_CAPABILITIES: &[&str] = &["background_runs", "run_reattach"];
 
 /// Image attachment sent to the daemon. Local IPC uses `path`; `data` is the
 /// base64 fallback accepted by the daemon but not used by this client.
@@ -79,6 +89,12 @@ pub struct IpcMessage {
     pub attachments: Vec<IpcAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
 }
 
 impl IpcMessage {
@@ -104,6 +120,7 @@ impl IpcMessage {
             text: Some(text.into()),
             images,
             attachments,
+            capabilities: CLIENT_CAPABILITIES.iter().map(|cap| (*cap).to_owned()).collect(),
             ..Self::new(MSG_SEND, request_id.into())
         }
     }
@@ -181,6 +198,45 @@ impl IpcMessage {
             ..Self::new(MSG_MODELS, request_id.into())
         }
     }
+
+    pub fn run_list(chat_id: i64, user_id: i64, request_id: impl Into<String>) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            user_id: Some(user_id),
+            ..Self::new(MSG_RUN_LIST, request_id.into())
+        }
+    }
+
+    pub fn run_attach(
+        chat_id: i64,
+        user_id: i64,
+        run_id: impl Into<String>,
+        after_seq: u64,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            user_id: Some(user_id),
+            run_id: Some(run_id.into()),
+            after_seq: Some(after_seq),
+            capabilities: CLIENT_CAPABILITIES.iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Self::new(MSG_RUN_ATTACH, request_id.into())
+        }
+    }
+
+    pub fn run_cancel(
+        chat_id: i64,
+        user_id: i64,
+        run_id: Option<String>,
+        request_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            user_id: Some(user_id),
+            run_id,
+            ..Self::new(MSG_RUN_CANCEL, request_id.into())
+        }
+    }
 }
 
 /// Event sent from the daemon to the desktop client.
@@ -196,6 +252,42 @@ pub struct IpcEvent {
     pub request_id: String,
     #[serde(default)]
     pub error: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub seq: u64,
+}
+
+/// One local run returned by the `run_list` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RunInfo {
+    pub run_id: String,
+    pub chat_id: i64,
+    pub state: String,
+    pub started_at: String,
+    pub completed_at: Option<String>,
+    pub last_seq: u64,
+    pub error: String,
+}
+
+/// JSON payload of a `run_state` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RunStatePayload {
+    pub run_id: String,
+    pub chat_id: i64,
+    pub state: String,
+    pub started_at: String,
+    pub completed_at: Option<String>,
+    pub error: String,
+}
+
+/// JSON payload of a `run_gap` event.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RunGapPayload {
+    pub dropped: u64,
 }
 
 /// JSON payload of a `project_state` event.
@@ -299,6 +391,29 @@ mod tests {
         assert_eq!(json["user_id"], 501);
         assert_eq!(json["images"][0]["media_type"], "image/png");
         assert!(json.get("attachments").is_none());
+    }
+
+    #[test]
+    fn send_declares_required_capabilities() {
+        let message = IpcMessage::send(RESERVED_TUI_CHAT_ID, 501, "olá", vec![], vec![], "req-1");
+        assert!(message.capabilities.contains(&"background_runs".to_owned()));
+        assert!(message.capabilities.contains(&"run_reattach".to_owned()));
+    }
+
+    #[test]
+    fn run_messages_use_wire_fields() {
+        let list = IpcMessage::run_list(RESERVED_TUI_CHAT_ID, 501, "req-list");
+        assert_eq!(list.msg_type, MSG_RUN_LIST);
+        assert_eq!(list.chat_id, Some(RESERVED_TUI_CHAT_ID));
+
+        let attach = IpcMessage::run_attach(RESERVED_TUI_CHAT_ID, 501, "run-1", 7, "req-attach");
+        assert_eq!(attach.msg_type, MSG_RUN_ATTACH);
+        assert_eq!(attach.run_id.as_deref(), Some("run-1"));
+        assert_eq!(attach.after_seq, Some(7));
+
+        let cancel = IpcMessage::run_cancel(RESERVED_TUI_CHAT_ID, 501, None, "req-cancel");
+        assert_eq!(cancel.msg_type, MSG_RUN_CANCEL);
+        assert!(cancel.run_id.is_none());
     }
 
     #[test]

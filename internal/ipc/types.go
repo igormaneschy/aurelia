@@ -19,6 +19,15 @@ const MaxMessageTextLength = 4000
 // MaxRequestIDLength is the maximum allowed length for IPCMessage.RequestID.
 const MaxRequestIDLength = 64
 
+// MaxCapabilities bounds the optional capability list sent by a client.
+const MaxCapabilities = 8
+
+// MaxCapabilityLength bounds one capability token.
+const MaxCapabilityLength = 32
+
+// MaxRunIDLength bounds a local-run identifier.
+const MaxRunIDLength = 64
+
 // ReservedTUIChatID is the reserved chat ID for the default TUI local DM
 // conversation. This negative ID is in a namespace separate from Telegram's
 // positive chat IDs.
@@ -78,6 +87,12 @@ const (
 	MsgTypeProjectState = "project_state"
 	// MsgTypeModels requests the full PI model catalog for the TUI wizard.
 	MsgTypeModels = "models"
+	// MsgTypeRunList lists active and recent runs for a local session.
+	MsgTypeRunList = "run_list"
+	// MsgTypeRunAttach attaches to a run and streams missing events after AfterSeq.
+	MsgTypeRunAttach = "run_attach"
+	// MsgTypeRunCancel cancels the active run of a local session.
+	MsgTypeRunCancel = "run_cancel"
 )
 
 // IPC event types sent from server to client.
@@ -112,6 +127,14 @@ const (
 	// Carries surface-neutral run progress so the TUI can update its visual
 	// indicator without technical markers polluting the transcript.
 	EventTypeProgress = "progress"
+	// EventTypeRunState reports the lifecycle state of a local run.
+	EventTypeRunState = "run_state"
+	// EventTypeRunList returns a JSON-encoded []localrun.RunInfo in Body.
+	EventTypeRunList = "run_list"
+	// EventTypeRunGap reports that a reattaching client missed buffered events.
+	EventTypeRunGap = "run_gap"
+	// EventTypeCommandResult returns a structured command payload in Body.
+	EventTypeCommandResult = "command_result"
 )
 
 // TUIModelEntry is a provider/model pair for the TUI model wizard catalog.
@@ -164,6 +187,14 @@ type IPCMessage struct {
 	ThreadID int64  `json:"thread_id,omitempty"`
 	UserID   int64  `json:"user_id,omitempty"`
 	Text     string `json:"text,omitempty"`
+	// Capabilities declares optional protocol features supported by the
+	// client. Unknown entries are ignored; an empty list preserves the
+	// pre-capability behavior.
+	Capabilities []string `json:"capabilities,omitempty"`
+	// RunID identifies a local run for run_attach/run_cancel.
+	RunID string `json:"run_id,omitempty"`
+	// AfterSeq asks run_attach to start after the given event sequence.
+	AfterSeq uint64 `json:"after_seq,omitempty"`
 	// Images are optional image attachments for the message.
 	Images []IPCImage `json:"images,omitempty"`
 	// Attachments are optional document attachments for the message.
@@ -180,6 +211,9 @@ type IPCEvent struct {
 	RequestID string `json:"request_id,omitempty"`
 	// Error message, present when Type is EventTypeError.
 	Error string `json:"error,omitempty"`
+	// RunID and Seq identify a buffered local-run event for reattach.
+	RunID string `json:"run_id,omitempty"`
+	Seq   uint64 `json:"seq,omitempty"`
 }
 
 // ProjectStatePayload is the JSON payload for EventTypeProjectState.
@@ -223,6 +257,32 @@ type ProjectStateRun struct {
 	AgentName  string    `json:"agent_name,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	DurationMs int64     `json:"duration_ms,omitempty"`
+}
+
+// RunInfo describes a local run for run_list responses.
+type RunInfo struct {
+	RunID       string     `json:"run_id"`
+	ChatID      int64      `json:"chat_id"`
+	State       string     `json:"state"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	LastSeq     uint64     `json:"last_seq,omitempty"`
+	Error       string     `json:"error,omitempty"`
+}
+
+// RunStatePayload is the JSON payload for EventTypeRunState.
+type RunStatePayload struct {
+	RunID       string     `json:"run_id"`
+	ChatID      int64      `json:"chat_id"`
+	State       string     `json:"state"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
+}
+
+// RunGapPayload is the JSON payload for EventTypeRunGap.
+type RunGapPayload struct {
+	Dropped uint64 `json:"dropped"`
 }
 
 // ProgressPayload is the JSON payload for EventTypeProgress.

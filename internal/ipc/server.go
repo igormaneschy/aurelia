@@ -400,7 +400,7 @@ func validateMessage(msg IPCMessage) error {
 	switch msg.Type {
 	case MsgTypeSend, MsgTypeSubscribe, MsgTypeCommand, MsgTypeHistory,
 		MsgTypeSessions, MsgTypeSessionCreate, MsgTypeSessionOpen, MsgTypeSessionDelete, MsgTypeSessionRename,
-		MsgTypeProjectState, MsgTypeModels:
+		MsgTypeProjectState, MsgTypeModels, MsgTypeRunList, MsgTypeRunAttach, MsgTypeRunCancel:
 		// valid
 	default:
 		return fmt.Errorf("unknown message type %q", msg.Type)
@@ -419,6 +419,17 @@ func validateMessage(msg IPCMessage) error {
 	}
 	if len(msg.RequestID) > MaxRequestIDLength {
 		return fmt.Errorf("request_id too long (%d bytes, max %d)", len(msg.RequestID), MaxRequestIDLength)
+	}
+	if len(msg.RunID) > MaxRunIDLength {
+		return fmt.Errorf("run_id too long (%d bytes, max %d)", len(msg.RunID), MaxRunIDLength)
+	}
+	if len(msg.Capabilities) > MaxCapabilities {
+		return fmt.Errorf("too many capabilities (%d, max %d)", len(msg.Capabilities), MaxCapabilities)
+	}
+	for i, capability := range msg.Capabilities {
+		if len(capability) == 0 || len(capability) > MaxCapabilityLength {
+			return fmt.Errorf("capability[%d] length %d outside 1..%d", i, len(capability), MaxCapabilityLength)
+		}
 	}
 	// Validate images if present.
 	if len(msg.Images) > MaxImageCount {

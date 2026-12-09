@@ -52,6 +52,16 @@ export type ModelEntry = {
   id: string;
 };
 
+export type RunInfo = {
+  run_id: string;
+  chat_id: number;
+  state: "running" | "completed" | "cancelled" | "failed";
+  started_at: string;
+  completed_at?: string;
+  last_seq: number;
+  error?: string;
+};
+
 export type ProgressPayload = {
   state: string;
   detail: string;

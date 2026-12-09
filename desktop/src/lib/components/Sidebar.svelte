@@ -6,6 +6,7 @@
   export let daemon: DaemonStatus | null = null;
   export let project: ProjectState | null = null;
   export let running = false;
+  export let runningChats: Set<number> = new Set();
 
   export let onSelect: (session: SessionInfo) => void = () => {};
   export let onCreate: (name: string) => void | Promise<void> = () => {};
@@ -71,7 +72,7 @@
 
   <div class="section-header">
     <span>Sessões</span>
-    <button class="icon-button" title="Nova sessão" on:click={() => (creating = true)} disabled={running}>
+    <button class="icon-button" title="Nova sessão" on:click={() => (creating = true)}>
       +
     </button>
   </div>
@@ -111,7 +112,6 @@
           <button
             class="session-row"
             class:active={session.chat_id === activeSession?.chat_id}
-            disabled={running && session.chat_id !== activeSession?.chat_id}
             title={label(session)}
             on:click={() => onSelect(session)}
           >
@@ -126,7 +126,7 @@
               <button
                 class="icon-button"
                 title="Renomear sessão"
-                disabled={running}
+                disabled={runningChats.has(session.chat_id)}
                 on:click|stopPropagation={() => startRename(session)}
               >
                 ✎
@@ -134,7 +134,7 @@
               <button
                 class="icon-button"
                 title="Eliminar sessão"
-                disabled={running}
+                disabled={runningChats.has(session.chat_id)}
                 on:click|stopPropagation={() => onDelete(session)}
               >
                 🗑

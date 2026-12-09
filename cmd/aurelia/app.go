@@ -21,6 +21,7 @@ import (
 	"github.com/igormaneschy/aurelia/internal/cron"
 	"github.com/igormaneschy/aurelia/internal/deps"
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/localrun"
 	"github.com/igormaneschy/aurelia/internal/memorycontext"
 	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/persona"
@@ -51,7 +52,7 @@ type app struct {
 	cronCtx          context.Context
 	cronCancel       context.CancelFunc
 	ipcServer        *ipc.Server
-	tuiRunGuard      *tuiRunGuard
+	localRuns        *localrun.Manager
 	tuiSessions      tuisessions.Store
 
 	onboardingStore *users.OnboardingStore
@@ -316,8 +317,7 @@ func bootstrapApp() (*app, error) {
 		slog.Info("ipc: listening", "socket", socketPath)
 	}
 
-	// TUI concurrency guard — one pipeline run at a time.
-	tuiGuard := &tuiRunGuard{}
+	localRuns := localrun.NewManager(localrun.Options{RunLog: runLogStore})
 
 	tuiSessionsOK = true
 	return &app{
@@ -335,7 +335,7 @@ func bootstrapApp() (*app, error) {
 		cronCtx:         cronCtx,
 		cronCancel:      cronCancel,
 		ipcServer:       ipcServer,
-		tuiRunGuard:     tuiGuard,
+		localRuns:       localRuns,
 		tuiSessions:     tuiSessionsStore,
 		onboardingStore: onboardingStore,
 	}, nil
@@ -707,6 +707,9 @@ func (a *app) shutdown(ctx context.Context) {
 		case <-ctx.Done():
 			log.Println("Warning: bot shutdown timed out")
 		}
+	}
+	if a.localRuns != nil {
+		a.localRuns.Close(ctx)
 	}
 	// AUR-007: flush any touch update coalesced inside the throttling window
 	// so a graceful restart does not lose lastSeen/cwdSeen.

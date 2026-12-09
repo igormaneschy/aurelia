@@ -1,9 +1,9 @@
 use aurelia_ipc::{
     HistoryMessage, IpcAttachment, IpcClient, IpcEvent, IpcImage, IpcMessage, ProgressPayload,
-    ProjectStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_ERROR, EVENT_HISTORY,
-    EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_SESSIONS,
-    EVENT_SESSION_CREATED, EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED, EVENT_STREAM_CHUNK,
-    EVENT_STREAM_END,
+    ProjectStatePayload, RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_ERROR,
+    EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST,
+    EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED, EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED,
+    EVENT_STREAM_CHUNK, EVENT_STREAM_END,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -241,21 +241,23 @@ pub async fn send_message(
     attachments: Vec<IpcAttachment>,
 ) -> Result<(), String> {
     let (run_id, token) = {
-        let mut run = state.run.lock().await;
-        if let Some(current) = run.as_ref() {
+        let mut runs = state.runs.lock().await;
+        if runs.contains_key(&chat_id) {
             return Err(format!(
                 "Já existe uma resposta em andamento na sessão {}.",
-                current.chat_id
+                chat_id
             ));
         }
 
         let run_id = state.next_run_id();
         let token = CancellationToken::new();
-        *run = Some(RunState {
-            id: run_id,
+        runs.insert(
             chat_id,
-            token: token.clone(),
-        });
+            RunState {
+                id: run_id,
+                token: token.clone(),
+            },
+        );
         (run_id, token)
     };
 
@@ -288,12 +290,12 @@ pub async fn send_message(
         }
 
         let state = app.state::<AppState>();
-        let mut run = state.run.lock().await;
-        if run
-            .as_ref()
+        let mut runs = state.runs.lock().await;
+        if runs
+            .get(&chat_id)
             .is_some_and(|current| current.id == run_id)
         {
-            *run = None;
+            runs.remove(&chat_id);
         }
     });
 
@@ -301,15 +303,37 @@ pub async fn send_message(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn cancel_run(state: State<'_, AppState>) -> Result<bool, String> {
-    let run = state.run.lock().await;
-    match run.as_ref() {
-        Some(run) => {
-            run.token.cancel();
-            Ok(true)
-        }
-        None => Ok(false),
+pub async fn cancel_run(state: State<'_, AppState>, chat_id: i64) -> Result<bool, String> {
+    let found = {
+        let mut runs = state.runs.lock().await;
+        runs.remove(&chat_id).map(|run| run.token)
+    };
+    let Some(token) = found else {
+        return Ok(false);
+    };
+    token.cancel();
+
+    let request_id = state.next_request_id();
+    let message = IpcMessage::run_cancel(chat_id, state.user_id, None, request_id);
+    if let Err(error) = state.client.request(&message).await {
+        eprintln!("desktop: run_cancel failed for chat {chat_id}: {error}");
     }
+    Ok(true)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_runs(
+    state: State<'_, AppState>,
+    chat_id: i64,
+) -> Result<Vec<RunInfo>, String> {
+    let request_id = state.next_request_id();
+    let events = state
+        .client
+        .request(&IpcMessage::run_list(chat_id, state.user_id, request_id))
+        .await
+        .map_err(|error| error.to_string())?;
+
+    parse_event_body(&events, EVENT_RUN_LIST)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,6 +427,31 @@ async fn stream_turn(
                                 STREAM_EVENT,
                                 StreamPayload::Progress { chat_id, progress },
                             );
+                        }
+                    }
+                    EVENT_RUN_STATE => {
+                        if let Ok(state) = serde_json::from_str::<RunStatePayload>(&event.body) {
+                            if state.state == "cancelled" {
+                                if !pending_chunk.is_empty() {
+                                    let text = std::mem::take(&mut pending_chunk);
+                                    let _ = app.emit(STREAM_EVENT, StreamPayload::Chunk { chat_id, text });
+                                }
+                                let _ = app.emit(STREAM_EVENT, StreamPayload::Cancelled { chat_id });
+                                return Ok(());
+                            }
+                            if state.state == "failed" {
+                                if !pending_chunk.is_empty() {
+                                    let text = std::mem::take(&mut pending_chunk);
+                                    let _ = app.emit(STREAM_EVENT, StreamPayload::Chunk { chat_id, text });
+                                }
+                                let message = if state.error.is_empty() {
+                                    "Erro desconhecido do daemon.".to_owned()
+                                } else {
+                                    state.error
+                                };
+                                let _ = app.emit(STREAM_EVENT, StreamPayload::Error { chat_id, message });
+                                return Ok(());
+                            }
                         }
                     }
                     EVENT_STREAM_END => {

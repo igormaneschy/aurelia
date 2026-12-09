@@ -28,8 +28,10 @@
     pendingAttachments,
     projectState,
     running,
+    runningChats,
     runStatus,
     sessions,
+    setSessionRunning,
   } from "./lib/stores";
   import {
     DM_CHAT_ID,
@@ -125,12 +127,8 @@
   }
 
   async function selectSession(session: SessionInfo) {
-    if (get(running)) {
-      notify("info", "Aguarde a resposta atual antes de trocar de sessão.");
-      return;
-    }
-
     activeSession.set(session);
+    running.set(get(runningChats).has(session.chat_id));
     localStorage.setItem("aurelia.lastChatId", String(session.chat_id));
     messages.set([]);
     runStatus.set("");
@@ -297,8 +295,17 @@
   }
 
   function handleStreamEvent(payload: StreamPayload) {
+    const terminal =
+      payload.kind === "done" || payload.kind === "cancelled" || payload.kind === "error";
+    if (terminal) {
+      setSessionRunning(payload.chat_id, false);
+    }
+
     const session = get(activeSession);
-    if (!session || payload.chat_id !== session.chat_id) return;
+    if (!session || payload.chat_id !== session.chat_id) {
+      if (terminal) void refreshSessions();
+      return;
+    }
 
     switch (payload.kind) {
       case "chunk":
@@ -312,14 +319,12 @@
         break;
       case "done":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         void afterTurn(payload.chat_id);
         break;
       case "cancelled":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         messages.update((current) => [
@@ -334,7 +339,6 @@
         break;
       case "error":
         flushChunk();
-        running.set(false);
         runStatus.set("");
         finishStreamingAssistant();
         messages.update((current) => [
@@ -357,8 +361,8 @@
       notify("error", "Nenhuma sessão ativa.");
       return false;
     }
-    if (get(running)) {
-      notify("info", "Aguarde a resposta atual.");
+    if (get(runningChats).has(session.chat_id)) {
+      notify("info", "Aguarde a resposta atual desta sessão.");
       return false;
     }
     if (get(daemon)?.online !== true) {
@@ -418,7 +422,7 @@
       { id: newId(), role: "user", text },
       { id: newId(), role: "assistant", text: "", streaming: true },
     ]);
-    running.set(true);
+    setSessionRunning(session.chat_id, true);
     runStatus.set("Pensando…");
     clearPending();
 
@@ -426,7 +430,7 @@
       await api.sendMessage(session.chat_id, text, images, attachments);
       return true;
     } catch (error) {
-      running.set(false);
+      setSessionRunning(session.chat_id, false);
       finishStreamingAssistant();
       const message = friendlyError(error);
       messages.update((current) => [
@@ -439,8 +443,10 @@
   }
 
   async function cancel() {
+    const session = get(activeSession);
+    if (!session) return;
     try {
-      await api.cancelRun();
+      await api.cancelRun(session.chat_id);
     } catch (error) {
       notify("error", friendlyError(error));
     }
@@ -674,6 +680,7 @@
     daemon={$daemon}
     project={$projectState}
     running={$running}
+    runningChats={$runningChats}
     onSelect={selectSession}
     onCreate={createSession}
     onDelete={deleteSession}
