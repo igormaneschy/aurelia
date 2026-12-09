@@ -44,6 +44,7 @@ const (
 	PhaseReplySent        = "reply_sent"
 	PhaseSessionLifecycle = "session_lifecycle"
 	PhaseRunCompleted     = "run_completed"
+	PhaseFileGenerated    = "file_generated"
 
 	// Error / edge phases
 	PhaseRunFailed          = "run_failed"

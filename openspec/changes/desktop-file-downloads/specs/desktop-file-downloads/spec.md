@@ -32,8 +32,11 @@ etc.) e SHALL limitar quantidade e tamanho.
 ### Requirement: Desktop presents generated files for download
 
 O Desktop SHALL mostrar os ficheiros gerados na conversa com nome, tamanho e uma
-acção de download. O evento SHALL ser reproduzido em reattach e o cartão SHALL
-não duplicar ficheiros já apresentados.
+acção de download apenas quando o pedido do utilizador implicar criação de um
+ficheiro/documento ou download/envio explícito. O evento SHALL ser reproduzido
+em reattach e o cartão SHALL não duplicar ficheiros já apresentados. Os
+metadados SHALL ser persistidos no runlog e reconstruídos via `file_list` ao
+abrir/trocar de sessão.
 
 #### Scenario: File card appears
 
@@ -44,6 +47,17 @@ não duplicar ficheiros já apresentados.
 
 - **WHEN** o cliente reata a um run que já terminou
 - **THEN** o cartão de ficheiro é reconstruído a partir dos eventos guardados
+
+#### Scenario: No card without file intent
+
+- **WHEN** o run cria ou altera ficheiros mas o pedido do utilizador não pediu
+  criação de documento nem download/envio
+- **THEN** o Desktop não mostra cartão de ficheiro
+
+#### Scenario: Card survives a session switch
+
+- **WHEN** o utilizador troca de chat e volta à sessão onde o ficheiro foi criado
+- **THEN** o cartão de ficheiro continua visível e descarregável
 
 ### Requirement: Downloads are root-validated and streamed
 

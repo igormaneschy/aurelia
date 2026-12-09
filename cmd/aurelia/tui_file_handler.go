@@ -9,11 +9,69 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runtime"
 )
+
+// handleTUIFileList returns persisted generated-file metadata for a session.
+func handleTUIFileList(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
+	files := make([]ipc.GeneratedFile, 0)
+	root, _ := allowedDownloadRoot(ctx, a, msg.ChatID, int(msg.ThreadID))
+	if a != nil && a.runLog != nil {
+		runs, err := a.runLog.ListRuns(ctx, msg.ChatID, 30)
+		if err != nil {
+			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("não foi possível listar ficheiros: %v", err))
+		}
+		seen := make(map[string]bool)
+		for _, run := range runs {
+			if msg.UserID != 0 && run.UserID != 0 && run.UserID != msg.UserID {
+				continue
+			}
+			events, err := a.runLog.ListEvents(ctx, run.RunID)
+			if err != nil {
+				continue
+			}
+			for _, event := range events {
+				if event.Phase != observability.PhaseFileGenerated {
+					continue
+				}
+				var file ipc.GeneratedFile
+				if err := json.Unmarshal([]byte(event.MetadataJSON), &file); err != nil || file.Path == "" {
+					continue
+				}
+				if seen[file.Path] || !pathUnderRoot(root, file.Path) {
+					continue
+				}
+				info, statErr := os.Stat(file.Path)
+				if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+					continue
+				}
+				file.Size = info.Size()
+				file.ModTime = info.ModTime().UTC().Format(time.RFC3339)
+				seen[file.Path] = true
+				files = append(files, file)
+				if len(files) >= 50 {
+					break
+				}
+			}
+			if len(files) >= 50 {
+				break
+			}
+		}
+	}
+	body, err := json.Marshal(files)
+	if err != nil {
+		return emitSessionError(emit, msg.RequestID, "não foi possível codificar a lista de ficheiros")
+	}
+	if err := emit(ipc.IPCEvent{Type: ipc.EventTypeFileList, Body: string(body), RequestID: msg.RequestID}); err != nil {
+		return err
+	}
+	return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
+}
 
 // handleTUIFileDownload streams a generated file after validating that it is
 // inside the session's project or desktop temp workspace.
@@ -86,6 +144,17 @@ func allowedDownloadRoot(ctx context.Context, a *app, chatID int64, threadID int
 		return runtime.DesktopTempDir(chatID)
 	}
 	return "", fmt.Errorf("sem projeto ou workspace temporário para esta sessão")
+}
+
+func pathUnderRoot(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func validateDownloadPath(root, requested string) (string, int64, error) {

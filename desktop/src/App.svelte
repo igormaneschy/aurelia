@@ -196,6 +196,7 @@
       await api.openSession(session.chat_id);
       await loadHistory(session.chat_id);
       await refreshProject(session.chat_id);
+      await restoreFiles(session.chat_id);
       await restoreRuns(session.chat_id);
       clearSessionUnread(session.chat_id);
       localStorage.setItem(runSeenKey(session.chat_id), new Date().toISOString());
@@ -399,15 +400,7 @@
         runStatus.set(formatProgress(payload.progress));
         break;
       case "file":
-        messages.update((current) => [
-          ...current,
-          {
-            id: newId(),
-            role: "assistant",
-            text: "",
-            files: [payload.file],
-          },
-        ]);
+        appendFileCard(payload.file);
         break;
       case "done":
         flushChunk();
@@ -701,6 +694,27 @@
       modalBody = (await api.runCommand(session.chat_id, "/status")).text || "Sem resposta.";
     } catch (error) {
       notify("error", friendlyError(error));
+    }
+  }
+
+  function appendFileCard(file: GeneratedFile) {
+    messages.update((current) => {
+      if (current.some((message) => message.files?.some((item) => item.path === file.path))) {
+        return current;
+      }
+      return [
+        ...current,
+        { id: `file-${file.path}`, role: "assistant", text: "", files: [file] },
+      ];
+    });
+  }
+
+  async function restoreFiles(chatId: number) {
+    try {
+      const files = await api.listFiles(chatId);
+      for (const file of files) appendFileCard(file);
+    } catch {
+      // Older daemons do not expose file_list; the live event still works.
     }
   }
 

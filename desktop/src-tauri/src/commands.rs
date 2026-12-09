@@ -3,7 +3,7 @@ use aurelia_ipc::{
     IpcClient, IpcEvent, IpcImage, IpcMessage, ProgressPayload, ProjectStatePayload, RunInfo,
     RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR, EVENT_FILE,
     EVENT_FILE_CHUNK,
-    EVENT_FILE_END, EVENT_FILE_START, EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS,
+    EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS,
     EVENT_PROJECT_STATE, EVENT_RUN_LIST, EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_SESSION_CREATED,
     EVENT_SESSION_OPENED, EVENT_SESSION_RENAMED, EVENT_STREAM_CHUNK, EVENT_STREAM_END,
 };
@@ -470,6 +470,20 @@ pub fn notify_run(app: AppHandle, title: String, body: String) -> Result<(), Str
 }
 
 const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_files(
+    state: State<'_, AppState>,
+    chat_id: i64,
+) -> Result<Vec<GeneratedFile>, String> {
+    let request_id = state.next_request_id();
+    let events = state
+        .client
+        .request(&IpcMessage::file_list(chat_id, state.user_id, request_id))
+        .await
+        .map_err(|error| error.to_string())?;
+    parse_event_body(&events, EVENT_FILE_LIST)
+}
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn download_file(

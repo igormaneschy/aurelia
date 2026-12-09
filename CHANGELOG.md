@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.64.1] - 2026-12-09
+
+### Fixed
+- **Cartões de ficheiros gerados persistentes.** Os metadados passam a ser
+  gravados no runlog e o Desktop carrega `file_list` ao abrir/trocar de sessão;
+  o cartão sobrevive a trocar de chat, fechar/reabrir e reattach. Ficheiros
+  entretanto apagados deixam de aparecer.
+- **Cartões apenas com intenção explícita.** Runs normais de código que criam
+  ficheiros auxiliares já não mostram cartão; só aparece quando o pedido implica
+  criar documento/ficheiro ou pedir download/envio.
+
 ## [0.64.0] - 2026-12-09
 
 ### Added

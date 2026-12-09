@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
+	"github.com/igormaneschy/aurelia/internal/runlog"
 	"github.com/igormaneschy/aurelia/internal/runtime"
 )
 
@@ -114,6 +117,95 @@ func TestTUIFileDownloadRejectsSymlink(t *testing.T) {
 	}
 	if len(events) == 0 || events[0].Type != ipc.EventTypeError {
 		t.Fatalf("events = %#v, want error", events)
+	}
+}
+
+func TestTUIFileList(t *testing.T) {
+	a, ctx, cleanup := testApp(t)
+	defer cleanup()
+
+	store, err := runlog.NewSQLiteStore(filepath.Join(t.TempDir(), "runlog.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+	a.runLog = store
+	project := t.TempDir()
+	bindProject(t, a, 42, project)
+
+	if err := store.Start(ctx, runlog.RunRecord{
+		RunID: "run-list", ChatID: 42, RequestID: "req-list",
+		CWD: project, Status: runlog.RunRunning, StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	file := ipc.GeneratedFile{Path: filepath.Join(project, "relatorio.md"), RelPath: "relatorio.md", Name: "relatorio.md", Size: 10, RunID: "run-list"}
+	if err := os.WriteFile(file.Path, []byte("1234567890"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	metadata, _ := json.Marshal(file)
+	if err := store.RecordEvent(ctx, runlog.RunEvent{
+		RunID: "run-list", Phase: observability.PhaseFileGenerated, Message: file.Name, MetadataJSON: string(metadata),
+	}); err != nil {
+		t.Fatalf("RecordEvent: %v", err)
+	}
+
+	emitter := &testEmit{}
+	if err := handleTUIFileList(ctx, a, ipc.IPCMessage{
+		Type: ipc.MsgTypeFileList, ChatID: 42,
+	}, emitter.emit); err != nil {
+		t.Fatalf("list files: %v", err)
+	}
+	if len(emitter.events) < 2 || emitter.events[0].Type != ipc.EventTypeFileList {
+		t.Fatalf("events = %#v", emitter.events)
+	}
+	var files []ipc.GeneratedFile
+	if err := json.Unmarshal([]byte(emitter.events[0].Body), &files); err != nil {
+		t.Fatalf("decode files: %v", err)
+	}
+	if len(files) != 1 || files[0].Path != file.Path {
+		t.Fatalf("files = %#v", files)
+	}
+}
+
+func TestTUIFileListSkipsDeletedFiles(t *testing.T) {
+	a, ctx, cleanup := testApp(t)
+	defer cleanup()
+
+	store, err := runlog.NewSQLiteStore(filepath.Join(t.TempDir(), "runlog.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+	a.runLog = store
+	project := t.TempDir()
+	bindProject(t, a, 42, project)
+	if err := store.Start(ctx, runlog.RunRecord{
+		RunID: "run-deleted", ChatID: 42, RequestID: "req-deleted",
+		CWD: project, Status: runlog.RunRunning, StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	file := ipc.GeneratedFile{Path: filepath.Join(project, "sumiu.md"), Name: "sumiu.md", Size: 10, RunID: "run-deleted"}
+	metadata, _ := json.Marshal(file)
+	if err := store.RecordEvent(ctx, runlog.RunEvent{
+		RunID: "run-deleted", Phase: observability.PhaseFileGenerated, Message: file.Name, MetadataJSON: string(metadata),
+	}); err != nil {
+		t.Fatalf("RecordEvent: %v", err)
+	}
+
+	emitter := &testEmit{}
+	if err := handleTUIFileList(ctx, a, ipc.IPCMessage{
+		Type: ipc.MsgTypeFileList, ChatID: 42,
+	}, emitter.emit); err != nil {
+		t.Fatalf("list files: %v", err)
+	}
+	var files []ipc.GeneratedFile
+	if err := json.Unmarshal([]byte(emitter.events[0].Body), &files); err != nil {
+		t.Fatalf("decode files: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("files = %#v, want deleted file skipped", files)
 	}
 }
 

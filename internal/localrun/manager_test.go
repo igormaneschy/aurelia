@@ -281,8 +281,9 @@ func TestManagerEmitsGeneratedFiles(t *testing.T) {
 	m := NewManager(Options{RunLog: store})
 	defer m.Close(context.Background())
 	run, err := m.Start(StartOptions{
-		ChatID: 51,
-		RunID:  "run-file",
+		ChatID:    51,
+		RunID:     "run-file",
+		EmitFiles: true,
 		Execute: func(_ context.Context, out *Output) (func(), error) {
 			if err := os.WriteFile(filepath.Join(project, "gerado.txt"), []byte("hello"), 0o600); err != nil {
 				t.Errorf("WriteFile: %v", err)
@@ -311,6 +312,51 @@ func TestManagerEmitsGeneratedFiles(t *testing.T) {
 	}
 	if len(generated) != 1 || generated[0].Name != "gerado.txt" || generated[0].RelPath != "gerado.txt" {
 		t.Fatalf("generated = %#v", generated)
+	}
+}
+
+func TestManagerSkipsGeneratedFilesWithoutIntent(t *testing.T) {
+	project := t.TempDir()
+	store, err := runlog.NewSQLiteStore(filepath.Join(t.TempDir(), "runlog.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	started := time.Now().Add(-time.Second)
+	if err := store.Start(ctx, runlog.RunRecord{
+		RunID: "run-no-files", ChatID: 52, RequestID: "req-no-files", CWD: project,
+		Status: runlog.RunRunning, StartedAt: started,
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	m := NewManager(Options{RunLog: store})
+	defer m.Close(context.Background())
+	run, err := m.Start(StartOptions{
+		ChatID: 52,
+		RunID:  "run-no-files",
+		Execute: func(_ context.Context, out *Output) (func(), error) {
+			if err := os.WriteFile(filepath.Join(project, "codigo.go"), []byte("package x"), 0o600); err != nil {
+				t.Errorf("WriteFile: %v", err)
+			}
+			_, _ = out.SendReply(52, 0, "done")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start manager: %v", err)
+	}
+	waitRun(t, run)
+
+	if err := m.Attach(context.Background(), 52, run.ID, 0, func(event ipc.IPCEvent) error {
+		if event.Type == ipc.EventTypeFile {
+			t.Fatalf("unexpected file event without intent: %s", event.Body)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Attach: %v", err)
 	}
 }
 

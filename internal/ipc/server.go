@@ -483,7 +483,7 @@ func validateMessage(msg IPCMessage) error {
 	case MsgTypeSend, MsgTypeSubscribe, MsgTypeCommand, MsgTypeHistory,
 		MsgTypeSessions, MsgTypeSessionCreate, MsgTypeSessionOpen, MsgTypeSessionDelete, MsgTypeSessionRename,
 		MsgTypeProjectState, MsgTypeModels, MsgTypeRunList, MsgTypeRunAttach, MsgTypeRunCancel,
-		MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort, MsgTypeFileDownload:
+		MsgTypeUploadBegin, MsgTypeUploadChunk, MsgTypeUploadEnd, MsgTypeUploadAbort, MsgTypeFileDownload, MsgTypeFileList:
 		// valid
 	default:
 		return fmt.Errorf("unknown message type %q", msg.Type)
