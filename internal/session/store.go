@@ -314,6 +314,19 @@ func (s *Store) GetSessionWithState(chatID int64, threadID int, userID int64) (s
 	return file, isActive
 }
 
+// SessionState returns the stored session file and active flag without
+// refreshing lastSeen. Read-only lookups (e.g. listing sessions) must not
+// extend the cold-session window.
+func (s *Store) SessionState(chatID int64, threadID int, userID int64) (sessionFile string, active bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e := s.sessions[SessionKey{ChatID: chatID, ThreadID: threadID, UserID: userID}]
+	if e == nil {
+		return "", false
+	}
+	return e.sessionFile, e.active
+}
+
 // RecentColdSessions returns inactive sessions seen within maxAge.
 func (s *Store) RecentColdSessions(maxAge time.Duration) []Info {
 	s.mu.RLock()

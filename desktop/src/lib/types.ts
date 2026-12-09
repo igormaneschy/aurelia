@@ -4,6 +4,8 @@ export type SessionInfo = {
   chat_id: number;
   name: string;
   message_count: number;
+  active: boolean;
+  cold: boolean;
 };
 
 export type HistoryMessage = {

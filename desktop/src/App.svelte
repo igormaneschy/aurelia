@@ -78,10 +78,21 @@
       const withDm = list.some((session) => session.chat_id === DM_CHAT_ID)
         ? list
         : [
-            { chat_id: DM_CHAT_ID, name: "dm", message_count: 0 },
+            {
+              chat_id: DM_CHAT_ID,
+              name: "dm",
+              message_count: 0,
+              active: false,
+              cold: false,
+            },
             ...list,
           ];
       sessions.set(withDm);
+      const current = get(activeSession);
+      if (current) {
+        const updated = withDm.find((session) => session.chat_id === current.chat_id);
+        if (updated) activeSession.set(updated);
+      }
       return withDm;
     } catch (error) {
       notify("error", friendlyError(error));
@@ -683,6 +694,16 @@
       running={$running}
       runStatus={$runStatus}
     />
+
+    {#if $activeSession?.cold}
+      <div class="cold-session-banner" role="status">
+        <div>
+          <strong>Sessão interrompida.</strong>
+          O histórico está salvo; podes continuar a partir daqui. Nenhuma retoma
+          automática foi feita.
+        </div>
+      </div>
+    {/if}
 
     {#if $daemon && !$daemon.online}
       <div class="offline-banner">
