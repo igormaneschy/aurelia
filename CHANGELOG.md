@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.0] - 2026-12-09
+
+### Changed
+- **PI SDK 1.6.1 → 1.8.0.** O bridge do daemon passa a usar a versão 1.8.0 do
+  `@earendil-works/pi-ai` e `pi-coding-agent`, disponível no npm. O catálogo do
+  `/model` passa a refletir o SDK 1.8.0 e o daemon reinstala `node_modules` no
+  primeiro arranque. Typecheck, testes do bridge e testes Go do bridge passam.
+
 ## [0.58.1] - 2026-12-09
 
 ### Fixed
