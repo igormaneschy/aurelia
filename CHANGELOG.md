@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.1] - 2026-12-09
+
+### Fixed
+- **Estado do TokenGuard limitado e limiar configurável (AUR-006).** O tracking
+  por sessão deixa de crescer indefinidamente: o mapa é limitado a 256 entradas
+  e despeja a sessão usada há mais tempo. O número de leituras consecutivas sem
+  redução que dispara a compactação passa a vir de
+  `session_lifecycle.large_turns_before_compact` (default 3).
+
 ## [0.59.0] - 2026-12-09
 
 ### Changed

@@ -87,6 +87,10 @@ type SessionLifecycleConfig struct {
 	// EmergencyRotateContextPct is the context usage at which Go rotates as a
 	// last resort. Normal compaction is owned by the PI SDK.
 	EmergencyRotateContextPct int `json:"emergency_rotate_context_pct,omitempty"`
+	// LargeTurnsBeforeCompact is how many consecutive context readings
+	// without a meaningful reduction trigger the TokenGuard compact
+	// escalation.
+	LargeTurnsBeforeCompact int `json:"large_turns_before_compact,omitempty"`
 }
 
 // DefaultSessionLifecycleConfig returns safe defaults for session lifecycle.
@@ -103,6 +107,7 @@ func DefaultSessionLifecycleConfig() SessionLifecycleConfig {
 		ReserveTokens:                   32768,
 		WarnContextPct:                  70,
 		EmergencyRotateContextPct:       95,
+		LargeTurnsBeforeCompact:         session.DefaultLargeTurnsBeforeCompact,
 	}
 }
 
@@ -149,6 +154,9 @@ func (c SessionLifecycleConfig) Validate() error {
 				c.EmergencyRotateContextPct, c.WarnContextPct,
 			)
 		}
+		if c.LargeTurnsBeforeCompact <= 0 {
+			return fmt.Errorf("session_lifecycle.large_turns_before_compact must be > 0, got %d", c.LargeTurnsBeforeCompact)
+		}
 	}
 	return nil
 }
@@ -166,6 +174,7 @@ func (c SessionLifecycleConfig) LifecyclePolicy() session.LifecyclePolicy {
 		ReserveTokens:                c.ReserveTokens,
 		WarnContextPct:               c.WarnContextPct,
 		EmergencyRotateContextPct:    c.EmergencyRotateContextPct,
+		LargeTurnsBeforeCompact:      c.LargeTurnsBeforeCompact,
 	}
 }
 
@@ -503,6 +512,9 @@ func normalizeFileConfig(cfg fileConfig, r *runtime.PathResolver, preserveAutoMo
 	}
 	if cfg.SessionLifecycle.EmergencyRotateContextPct <= 0 {
 		cfg.SessionLifecycle.EmergencyRotateContextPct = defaults.SessionLifecycle.EmergencyRotateContextPct
+	}
+	if cfg.SessionLifecycle.LargeTurnsBeforeCompact <= 0 {
+		cfg.SessionLifecycle.LargeTurnsBeforeCompact = defaults.SessionLifecycle.LargeTurnsBeforeCompact
 	}
 	return cfg
 }

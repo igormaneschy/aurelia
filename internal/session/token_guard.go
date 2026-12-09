@@ -13,6 +13,10 @@ const (
 	// reading that counts as successful PI compaction (resets the stall
 	// counter). It is expressed in percent of the previous reading.
 	tokenReductionMinPercent = 5
+	// maxTokenGuardEntries bounds the per-session tracking map. Sessions that
+	// never call Reset (long daemon uptime, many short conversations) are
+	// evicted least-recently-used instead of accumulating forever.
+	maxTokenGuardEntries = 256
 )
 
 // TokenGuard tracks per-session CONTEXT usage (percentage of the model's
@@ -22,11 +26,13 @@ const (
 type TokenGuard struct {
 	mu      sync.Mutex
 	entries map[SessionKey]tokenGuardEntry
+	useSeq  uint64
 }
 
 type tokenGuardEntry struct {
 	LastContextPct float64
 	StallTurns     int
+	lastUseSeq     uint64
 }
 
 // NewTokenGuard creates an empty token guard tracker.
@@ -70,6 +76,10 @@ func (g *TokenGuard) Evaluate(key SessionKey, contextPct float64, policy Lifecyc
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if _, exists := g.entries[key]; !exists && len(g.entries) >= maxTokenGuardEntries {
+		g.evictOldestLocked()
+	}
+
 	entry := g.entries[key]
 	if entry.LastContextPct > 0 && contextReduced(entry.LastContextPct, contextPct) {
 		entry.StallTurns = 0
@@ -77,6 +87,8 @@ func (g *TokenGuard) Evaluate(key SessionKey, contextPct float64, policy Lifecyc
 		entry.StallTurns++
 	}
 	entry.LastContextPct = contextPct
+	g.useSeq++
+	entry.lastUseSeq = g.useSeq
 	g.entries[key] = entry
 
 	stallLimit := largeTurnsBeforeCompact(policy)
@@ -108,8 +120,25 @@ func (g *TokenGuard) Reset(key SessionKey) {
 	g.mu.Unlock()
 }
 
+// evictOldestLocked drops the least recently used entry. Callers must hold mu.
+func (g *TokenGuard) evictOldestLocked() {
+	var oldestKey SessionKey
+	var oldest uint64
+	first := true
+	for key, entry := range g.entries {
+		if first || entry.lastUseSeq < oldest {
+			oldestKey, oldest, first = key, entry.lastUseSeq, false
+		}
+	}
+	if !first {
+		delete(g.entries, oldestKey)
+	}
+}
+
 func largeTurnsBeforeCompact(policy LifecyclePolicy) int {
-	_ = policy
+	if policy.LargeTurnsBeforeCompact > 0 {
+		return policy.LargeTurnsBeforeCompact
+	}
 	return DefaultLargeTurnsBeforeCompact
 }
 

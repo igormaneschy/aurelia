@@ -129,3 +129,84 @@ func TestContextReduced(t *testing.T) {
 		t.Fatal("zero previous should not count as reduced")
 	}
 }
+
+func TestTokenGuard_EntriesStayBoundedWithoutReset(t *testing.T) {
+	g := NewTokenGuard()
+	policy := DefaultLifecyclePolicy()
+
+	// Every distinct session above the warn threshold creates an entry. Without
+	// a Reset for the old ones, the map must still stay bounded.
+	keys := maxTokenGuardEntries + 50
+	for i := 0; i < keys; i++ {
+		key := SessionKey{ChatID: int64(i), ThreadID: 1, UserID: 100}
+		g.Evaluate(key, 75, policy)
+	}
+
+	g.mu.Lock()
+	size := len(g.entries)
+	g.mu.Unlock()
+	if size > maxTokenGuardEntries {
+		t.Fatalf("entries grew to %d, want <= %d", size, maxTokenGuardEntries)
+	}
+
+	// The most recently used session must still be tracked: two stalled
+	// readings follow it, so the third reading escalates to compact.
+	newest := SessionKey{ChatID: int64(keys - 1), ThreadID: 1, UserID: 100}
+	if _, escalated := g.Evaluate(newest, 76, policy); escalated {
+		t.Fatal("unexpected escalation for the newest session")
+	}
+	dec, escalated := g.Evaluate(newest, 77, policy)
+	if !escalated || dec.Action != ActionCompact {
+		t.Fatalf("newest session lost its tracking: escalated=%v dec=%v", escalated, dec)
+	}
+}
+
+func TestTokenGuard_PolicyControlsStallThreshold(t *testing.T) {
+	key := SessionKey{ChatID: 1, ThreadID: 2, UserID: 100}
+
+	t.Run("custom threshold", func(t *testing.T) {
+		g := NewTokenGuard()
+		policy := DefaultLifecyclePolicy()
+		policy.LargeTurnsBeforeCompact = 2
+
+		if _, escalated := g.Evaluate(key, 75, policy); escalated {
+			t.Fatal("unexpected escalation on first stalled reading")
+		}
+		dec, escalated := g.Evaluate(key, 76, policy)
+		if !escalated || dec.Action != ActionCompact {
+			t.Fatalf("expected compact on second stalled reading, escalated=%v dec=%v", escalated, dec)
+		}
+	})
+
+	t.Run("high threshold delays compact", func(t *testing.T) {
+		g := NewTokenGuard()
+		policy := DefaultLifecyclePolicy()
+		policy.LargeTurnsBeforeCompact = 5
+
+		for i := 0; i < 4; i++ {
+			if _, escalated := g.Evaluate(key, 75+float64(i), policy); escalated {
+				t.Fatalf("unexpected escalation on reading %d with threshold 5", i+1)
+			}
+		}
+		dec, escalated := g.Evaluate(key, 79, policy)
+		if !escalated || dec.Action != ActionCompact {
+			t.Fatalf("expected compact on fifth stalled reading, escalated=%v dec=%v", escalated, dec)
+		}
+	})
+
+	t.Run("zero policy falls back to default", func(t *testing.T) {
+		g := NewTokenGuard()
+		policy := DefaultLifecyclePolicy()
+		policy.LargeTurnsBeforeCompact = 0
+
+		for i := 0; i < DefaultLargeTurnsBeforeCompact-1; i++ {
+			if _, escalated := g.Evaluate(key, 75+float64(i), policy); escalated {
+				t.Fatalf("unexpected escalation before default threshold")
+			}
+		}
+		dec, escalated := g.Evaluate(key, 78, policy)
+		if !escalated || dec.Action != ActionCompact {
+			t.Fatalf("expected compact at default threshold, escalated=%v dec=%v", escalated, dec)
+		}
+	})
+}
