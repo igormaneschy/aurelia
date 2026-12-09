@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.58.1] - 2026-12-09
+
+### Fixed
+- **Refresh de modelos no Telegram.** O botão "Atualizar modelos" do `/model`
+  passa a usar o mesmo orçamento de 30s do menu inicial, envia o resultado numa
+  mensagem nova (em vez de editar a mensagem do callback) e regista falhas no
+  journal. Isto evita o botão falhar em silêncio e dá tempo ao refresh do bridge.
+
 ## [0.58.0] - 2026-12-09
 
 ### Changed
