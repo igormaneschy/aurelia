@@ -273,6 +273,7 @@ excluded from agent file access wherever the runtime allows it.
 | Cron approvals | required for every cron job; approve/revoke only in a private Telegram chat (`/cron review <id>`, `/cron revoke <id>`); tables `cron_job_approvals`, `cron_job_review_versions`, `cron_job_dispatch_claims` plus `definition_revision`; see `docs/CRON_APPROVAL.md` |
 | ai-jail | 3.7.1; bubblewrap 0.8.0; `/usr/local/bin/ai-jail` and `/usr/local/lib/aurelia/aurelia-jail` are root-owned; unit `ExecStart` points to the root-owned wrapper |
 | Lingering | `Linger=yes` for `<nas-user>`; user manager running |
+| Boot ordering | system unit `aurelia-storage-ready.service` (enabled) waits for `/home` and starts `ai-memory.service` + `aurelia.service`; without it neither gets a start job on reboot (2026-12-09) |
 | ai-memory | 3.6.3 active on `127.0.0.1:49374`; data under `/home/<nas-user>/.local/share/ai-memory`; token/config 600, data dir 700; db/wiki/raw/config denied to the jail |
 | ai-memory projects | per-topic projects are created on demand; on 2026-11-27 the store held 79 latest pages (390 versions), 52 sessions and 3 095 observations; 23 legacy pages carry tag `legacy-import` |
 | PI runtime | PI SDK 1.6.1, pi-web-access 0.48.0, pi-mcp-adapter 7.0.1; the daemon agent dir keeps a real npm tree with transitive dependencies |
@@ -289,6 +290,27 @@ The provider/model test used the existing NAS `deepseek` credential. The
 `opencode-go` key remains an open decision; the current runtime uses the
 configured NAS model/profile. The desktop model badge is a client selection;
 use `/model` in the desktop to align with the Telegram profile.
+
+### Boot ordering: user units start after /home (2026-12-09)
+
+O volume UGREEN monta `/home` depois de `basic.target`, mas o `systemd --user`
+resolve `default.target` antes disso. Num reboot, `aurelia.service` e
+`ai-memory.service` (ambas `WantedBy=default.target`) não recebem start job —
+e `Restart=on-failure` não recupera uma unit que nunca arrancou. O sintoma no
+daemon é `ai-memory: MCP tool discovery failed`; o bot só volta com um
+`make deploy`/start manual.
+
+A unit de **sistema** `aurelia-storage-ready.service` (enabled,
+`Type=oneshot`, `After=basic.target user@1000.service`) corre
+`/usr/local/bin/aurelia-storage-ready.sh`: espera até 120s por
+`mountpoint -q /home`, faz `systemctl --user daemon-reload` e arranca
+`ai-memory.service` e `aurelia.service` como `<nas-user>`
+(`XDG_RUNTIME_DIR=/run/user/1000`). É idempotente: com as units já activas, o
+`start` é no-op.
+
+Não substituir por `RequiresMountsFor=/home` nem `After=home.mount` no user
+manager: a mount unit é transitória e ainda não existe quando o user manager
+arranca. Validar após um reboot (pendente de janela de manutenção).
 
 ## 10. Resolved tool-registration issue and residual risks
 
