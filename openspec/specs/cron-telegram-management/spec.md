@@ -25,10 +25,19 @@ The system SHALL render a job detail with status, schedule, approval state, MCP 
 
 #### Scenario: Active job
 - **WHEN** the owner opens an active job
-- **THEN** the detail SHALL offer edit-safe pause, refresh, back and close actions
+- **THEN** the detail SHALL offer pause, refresh, back and close actions
 
 #### Scenario: Paused job with a next run
 - **WHEN** the owner opens a paused job that still has a next run
+- **THEN** the detail SHALL offer resume
+
+#### Scenario: Concluded one-shot job
+- **WHEN** the owner opens an inactive one-shot job with no next run
+- **THEN** the detail SHALL mark it concluded and SHALL NOT offer resume
+- **AND** it SHALL explain that a new \`/cron once\` is required to run again
+
+#### Scenario: Paused recurring job without a next run
+- **WHEN** the owner opens an inactive recurring job with no next run
 - **THEN** the detail SHALL offer resume
 
 #### Scenario: Pending review
