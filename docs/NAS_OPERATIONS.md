@@ -1,15 +1,16 @@
 # NAS Personal Assistant — Operations Runbook
 
-Status: **live (2026-11-28), release v0.56.0**. The NAS is the sole Telegram
+Status: **live (2026-12-09), release v0.59.3**. The NAS is the sole Telegram
 consumer; the Mac runs only the desktop client connected over Tailscale; the
-TUI client is disabled. v0.56.0 (tag `v0.56.0`) keeps the ai-memory-only
-runtime, bridge request size guard/image downsampling and PI SDK 1.6.1, and
-adds human approval before cron execution: private-Telegram review, persisted
-grants/revocation, definition and request binding, and a transactional dispatch
-claim. Jobs without a matching approval, including legacy jobs, stay
-`review-pending` and never dispatch. The session-recovery consistency from
-v0.55.7 is retained. Deploys are NAS-only via `make deploy` over SSH; there is
-no local daemon fallback.
+TUI client is disabled. v0.59.3 (tag `v0.59.3`) keeps the ai-memory-only
+runtime, human approval before cron execution (private-Telegram review,
+persisted grants/revocation, definition and request binding, transactional
+dispatch claim) and PI SDK 1.8.0, and closes `context-observability-hardening`:
+lifecycle decisions and sanitized notices in the runlog (AUR-045), bounded
+TokenGuard state with a configurable compaction threshold (AUR-006) and
+per-turn `session_lifecycle` stats telemetry (AUR-005). The session-recovery
+consistency from v0.55.7 is retained. Deploys are NAS-only via `make deploy`
+over SSH; there is no local daemon fallback.
 
 Sections 1–8 are the pre-cutover plan and validation history. Sections 9–18 are
 the current operating state, desktop access, memory-sharing rules and daily
@@ -48,8 +49,14 @@ attachments feature entered the base and the v0.53.0 release was rebased on it.
 
 | Component | Pinned version | Source / verification |
 |---|---|---|
-| Aurelia release | v0.56.0 | cron execution approval + session-recovery consistency + NAS-only deploy; annotated tag `v0.56.0` |
-| Deployed release | v0.56.0 | validated live on the NAS 2026-11-28; see section 9 |
+| Aurelia release | v0.59.3 | context-observability-hardening (AUR-005/006/045) + PI SDK 1.8.0; annotated tag `v0.59.3` |
+| Deployed release | v0.59.3 | validated live on the NAS 2026-12-09, including a reboot with `aurelia-storage-ready.service`; see section 9 |
+| Previous release | v0.59.2 | lifecycle decisions and sanitized notices in the runlog (AUR-045) |
+| Previous release | v0.59.1 | bounded TokenGuard state + configurable compaction threshold (AUR-006) |
+| Previous release | v0.59.0 | PI SDK 1.6.1 → 1.8.0 |
+| Previous release | v0.58.1 / v0.58.0 | Telegram `/model` refresh budget; cron priority/liveness hardening (AUR-026/027) |
+| Previous release | v0.57.0–v0.57.7 | runtime-cron-hardening: scheduler concurrency, restart recovery, atomic config/logging, probe slot, periodic prune, error sanitization |
+| Previous release | v0.56.0 | cron execution approval + session-recovery consistency + NAS-only deploy |
 | Previous release | v0.55.7 | session-recovery consistency + NAS-only deploy |
 | Previous release | v0.55.6 | session continuity integrity (per-user last-run state, typed follow-up/`session_resume_missing`) |
 | Previous release | v0.55.5 | application review planning docs; docs-only |
@@ -64,16 +71,17 @@ attachments feature entered the base and the v0.53.0 release was rebased on it.
 | Initial candidate | `bbf6464` / v0.51.0 | historical baseline |
 | Go toolchain (build only) | 1.27 | `go.mod` `go 1.27`; build elsewhere is acceptable |
 | Node.js Linux x64 | v22.23.4 (LTS Jod), npm 10.9.9 | nodejs.org `SHASUMS256.txt`; linux-x64 `.tar.xz` SHA-256 `1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce` |
-| PI SDK | 1.6.1 | `bridge/package.json`; `internal/bridge/pi_sdk.go` |
+| PI SDK | 1.8.0 | `bridge/package.json`; `internal/bridge/pi_sdk.go` |
 | esbuild | 0.28.1 | `bridge/package.json` |
 | pi-web-access | 0.48.0 | installed package metadata; engine Node >=22.19.0 |
 | pi-mcp-adapter | 7.0.1 | installed package metadata; engine Node >=20 |
-| ai-memory Linux x64 | v3.6.3 | GitHub release asset `ai-memory-linux-x86_64.tar.gz`, SHA-256 `11673d4e7138f259bd414f9686928807549a86de68db6fdad1da10f02f679dfa` |
+| ai-memory Linux x64 | v3.7.3 | observed on the NAS 2026-12-09: `ai-memory status` reports server/client 3.7.3 |
 | ai-jail Linux x64 | v3.7.1 | GitHub release asset `ai-jail-linux-x86_64.tar.gz`, SHA-256 `acb38f314bb067d18844ce2d3d2f172e67bfe014b7b8a457e38c9a26e020d0ef` |
 | bubblewrap | Debian 12 package, version recorded at install | Verify with `bwrap --version` before activation |
 
-The installed Mac ai-memory is 3.6.2; the NAS personal instance runs 3.6.3.
-This is not an automatic upgrade of the Mac instance.
+The Mac coding instance and the NAS personal instance both run ai-memory 3.7.3
+(checked 2026-12-09); they remain independent installations, and upgrading one
+does not upgrade the other.
 
 Environment observed on 2026-11-07:
 
@@ -262,21 +270,21 @@ against hostile code. ai-jail remains accident prevention. This residual risk
 is accepted for the personal assistant; secrets and service state must still be
 excluded from agent file access wherever the runtime allows it.
 
-## 9. Current installed state (2026-11-28)
+## 9. Current installed state (2026-12-09)
 
 | Component | State |
 |---|---|
 | Node/npm | v22.23.4 / npm 10.9.9 under `/home/<nas-user>/.local/node/bin` |
-| Aurelia binary | v0.56.0 Linux amd64 under `/home/<nas-user>/.aurelia/bin/aurelia`; SHA-256 `dbffd8264d5bf8f0ad120da02fa65b54861061a2abeea59d65c2774b52e9d2dd`; built from `main` at tag `v0.56.0`; the previous binary is kept as a timestamped `aurelia.pre-deploy-*` backup; older releases remain under `aurelia.pre-v0.55.*`/`aurelia.pre-v0.56.*` names |
+| Aurelia binary | v0.59.3 Linux amd64 under `/home/<nas-user>/.aurelia/bin/aurelia`; SHA-256 `5434a682fa75d4f1fcbaaeca748cdbf843bcbf21812ce6f2b5933bf8a4536036`; built from `main` v0.59.3 (tag `v0.59.3`); installed 2026-12-09 12:28 GMT; each deploy keeps the previous binary as a timestamped `aurelia.pre-deploy-*` backup |
 | Deploy path | `make deploy` only — Linux build, SSH stdin-pipe upload, atomic `.new` → `mv`, `systemctl --user restart aurelia.service`; no local launchd daemon |
 | Aurelia service | **active**; Telegram and cron enabled; `ExitType=cgroup`; IPC socket listening; cron approval schema applied; live acceptance left 1 executed `once` and 2 pending review jobs; stop logs graceful shutdown with no orphans |
 | Cron approvals | required for every cron job; approve/revoke only in a private Telegram chat (`/cron review <id>`, `/cron revoke <id>`); tables `cron_job_approvals`, `cron_job_review_versions`, `cron_job_dispatch_claims` plus `definition_revision`; see `docs/CRON_APPROVAL.md` |
 | ai-jail | 3.7.1; bubblewrap 0.8.0; `/usr/local/bin/ai-jail` and `/usr/local/lib/aurelia/aurelia-jail` are root-owned; unit `ExecStart` points to the root-owned wrapper |
 | Lingering | `Linger=yes` for `<nas-user>`; user manager running |
-| Boot ordering | system unit `aurelia-storage-ready.service` (enabled) waits for `/home` and starts `ai-memory.service` + `aurelia.service`; without it neither gets a start job on reboot (2026-12-09) |
-| ai-memory | 3.6.3 active on `127.0.0.1:49374`; data under `/home/<nas-user>/.local/share/ai-memory`; token/config 600, data dir 700; db/wiki/raw/config denied to the jail |
+| Boot ordering | system unit `aurelia-storage-ready.service` (enabled) waits for `/home` and starts `ai-memory.service` + `aurelia.service`; without it neither gets a start job on reboot. Validated by reboot on 2026-12-09: `status=ready` at 12:36:15 GMT and both user units started at 12:36:16, with no manual step |
+| ai-memory | 3.7.3 active on `127.0.0.1:49374`; data under `/home/<nas-user>/.local/share/ai-memory`; token/config 600, data dir 700; db/wiki/raw/config denied to the jail |
 | ai-memory projects | per-topic projects are created on demand; on 2026-11-27 the store held 79 latest pages (390 versions), 52 sessions and 3 095 observations; 23 legacy pages carry tag `legacy-import` |
-| PI runtime | PI SDK 1.6.1, pi-web-access 0.48.0, pi-mcp-adapter 7.0.1; the daemon agent dir keeps a real npm tree with transitive dependencies |
+| PI runtime | PI SDK 1.8.0, pi-web-access 0.48.0, pi-mcp-adapter 7.0.1; the daemon agent dir keeps a real npm tree with transitive dependencies |
 | Tool surface | `web_search`, `fetch_content`, `get_search_content`, `memory_query`, `memory_write_page` and the rest of the allowlist registered and exercised through the daemon |
 | Model test | `deepseek/deepseek-v4-pro` returned `OK`; web research and memory tools exercised through the IPC surface |
 | Telegram | Cutover executed on 2026-11-07 19:05 WET; Mac daemon stopped/disabled; NAS is the sole consumer; live reply validated (run 17, no 409) |
@@ -310,7 +318,10 @@ A unit de **sistema** `aurelia-storage-ready.service` (enabled,
 
 Não substituir por `RequiresMountsFor=/home` nem `After=home.mount` no user
 manager: a mount unit é transitória e ainda não existe quando o user manager
-arranca. Validar após um reboot (pendente de janela de manutenção).
+arranca. Validado por reboot em 2026-12-09: o binário v0.59.3 foi instalado às
+12:28 GMT, o sistema arrancou às 12:36 GMT e o script registou
+`{"status":"ready"}` às 12:36:15 e `{"status":"started"}` às 12:36:16; ambas
+as user units ficaram activas sem `make deploy` nem start manual.
 
 ## 10. Resolved tool-registration issue and residual risks
 
@@ -358,7 +369,7 @@ Residual risks accepted for this personal deployment:
 - Whether the broad personal-root grant needs a narrower review after the first
   real tasks reveal which folders are actually used.
 - Next release: accumulate the next set of changes on a new feature branch from
-  `main` v0.56.0; do not reuse the merged feature branch.
+  `main` v0.59.3; do not reuse the merged feature branch.
 
 **No return to Mac:** cutover is one-way. If the NAS fails, the service is
 stopped, data is preserved, and recovery is through backup/restore only.
@@ -372,14 +383,15 @@ stopped and disabled; the NAS is the sole Telegram consumer as of 2026-11-07
 19:05 WET. The desktop connects to the same NAS daemon through the Tailscale
 tunnel; the TUI client is disabled. No return to Mac.
 
-The v0.56.0 release keeps the ai-memory-only runtime, the bridge request size
-guard/image downsampling and the PI SDK 1.6.1, and adds human approval before
-cron execution on top of the session-recovery consistency from v0.55.7. The
-NAS runs v0.56.0; the desktop and Telegram remain the supported surfaces.
-v0.55.7 (session-recovery consistency), v0.55.6 (session continuity integrity),
-v0.55.5 and v0.55.4 (docs-only), v0.55.3, v0.55.2, v0.55.1, v0.55.0, v0.54.1
-and v0.54.0 are previous releases; v0.53.0 (`d44b319`) remains the historical
-baseline.
+The v0.59.3 release keeps the ai-memory-only runtime, the cron approval and
+dispatch hardening, PI SDK 1.8.0 and the session-recovery consistency from
+v0.55.7, and closes `context-observability-hardening` (AUR-005/006/045). The
+NAS runs v0.59.3; the desktop and Telegram remain the supported surfaces.
+v0.59.2/v0.59.1 (lifecycle audit and TokenGuard), v0.59.0 (PI SDK 1.8.0),
+v0.58.1/v0.58.0 (cron and model refresh), v0.57.0–v0.57.7
+(runtime-cron-hardening), v0.56.0 (cron execution approval), v0.55.0–v0.55.7
+and v0.54.0/v0.54.1 are previous releases; v0.53.0 (`d44b319`) remains the
+historical baseline.
 
 ## 13. Cutover window C
 
@@ -783,11 +795,11 @@ Mac. No source data is deleted during backup/restore tests.
 
 ### 16.5 Release/update
 
-**v0.56.0 is the live functional release** (tag `v0.56.0`; ai-memory-only
-runtime, bridge request size guard/image downsampling, PI SDK 1.6.1,
-session-recovery consistency and human approval before cron execution). For the
-next functional release, use a new feature branch from `main`; after approval
-and merge:
+**v0.59.3 is the live functional release** (tag `v0.59.3`; ai-memory-only
+runtime, human approval before cron execution, PI SDK 1.8.0, session-recovery
+consistency and the `context-observability-hardening` fixes). For the next
+functional release, use a new feature branch from `main`; after approval and
+merge:
 
 1. From the Mac, run `make deploy` (the only deploy command — there is no local
    daemon and no local fallback). It cross-compiles the Linux
@@ -858,18 +870,19 @@ ai-memory release and the GitHub release tarball for ai-jail (section 20).
 
 ## 18. Release and PR state
 
-- Released: **v0.56.0** (cron execution approval + session-recovery
-  consistency + NAS-only deploy) on 2026-11-28; annotated tag `v0.56.0`.
-  Earlier releases: v0.55.7 (session-recovery consistency), v0.55.6 (session
-  continuity integrity), v0.55.5 and v0.55.4 (docs-only), v0.55.3 (PI SDK
-  1.6.1), on 2026-11-27; annotated tags `v0.55.7`, `v0.55.6`, `v0.55.5`,
-  `v0.55.4`, `v0.55.3`.
-- The NAS runs the v0.56.0 functional binary; previous binaries are backed up
+- Released: **v0.59.3** (`context-observability-hardening`: lifecycle runlog
+  audit, bounded TokenGuard state and `session_lifecycle` stats telemetry) on
+  2026-12-09; annotated tag `v0.59.3`. Earlier releases: v0.59.2/v0.59.1,
+  v0.59.0 (PI SDK 1.8.0), v0.58.1/v0.58.0 (cron priority/liveness),
+  v0.57.0–v0.57.7 (runtime-cron-hardening), v0.56.0 (cron execution approval),
+  v0.55.7 (session-recovery consistency) and v0.55.6 (session continuity
+  integrity).
+- The NAS runs the v0.59.3 functional binary; previous binaries are backed up
   on the NAS.
 - Previous releases: v0.55.2 (bridge size guard), v0.55.1 (repo hygiene),
   v0.55.0 (ai-memory-only runtime + NotebookLM MCP), v0.54.1 (session
   isolation), v0.54.0 (ai-memory-only), v0.53.0 (`d44b319`, PR #88).
-- Next release: TBD; start a new feature branch from `main` v0.56.0.
+- Next release: TBD; start a new feature branch from `main` v0.59.3.
 - The TUI client remains disabled; desktop + Telegram are the supported
   personal surfaces.
 
