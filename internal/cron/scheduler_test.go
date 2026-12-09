@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type fakeCronStore struct {
+	mu              sync.Mutex
 	dueJobs         []CronJob
 	jobs            map[string]CronJob
 	executions      []CronExecution
@@ -29,6 +31,8 @@ func (f *fakeCronStore) CreateJob(ctx context.Context, job CronJob) error {
 }
 
 func (f *fakeCronStore) UpdateJob(ctx context.Context, job CronJob) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.updateJobErr != nil {
 		return f.updateJobErr
 	}
@@ -72,6 +76,8 @@ func (f *fakeCronStore) ListDueJobs(ctx context.Context, now time.Time, limit in
 }
 
 func (f *fakeCronStore) RecordExecution(ctx context.Context, exec CronExecution) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.recordExecErr != nil {
 		return f.recordExecErr
 	}
@@ -84,6 +90,8 @@ func (f *fakeCronStore) RecordExecutionTx(ctx context.Context, _ *sql.Tx, exec C
 }
 
 func (f *fakeCronStore) UpdateExecutionTx(ctx context.Context, _ *sql.Tx, exec CronExecution) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for i := range f.executions {
 		if f.executions[i].ID == exec.ID {
 			f.executions[i] = exec
@@ -94,6 +102,8 @@ func (f *fakeCronStore) UpdateExecutionTx(ctx context.Context, _ *sql.Tx, exec C
 }
 
 func (f *fakeCronStore) DeleteExecution(ctx context.Context, executionID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	filtered := make([]CronExecution, 0, len(f.executions))
 	for _, exec := range f.executions {
 		if exec.ID != executionID {
@@ -163,6 +173,8 @@ func (f *fakeCronStore) ResolveJobIDForOwner(ctx context.Context, ownerUserID, p
 }
 
 func (f *fakeCronStore) ListExecutionsByJob(ctx context.Context, jobID string) ([]CronExecution, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var result []CronExecution
 	for _, exec := range f.executions {
 		if exec.JobID == jobID {

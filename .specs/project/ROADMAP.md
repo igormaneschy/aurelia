@@ -26,7 +26,7 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 > (AUR-028, v0.56.0) e a primeira slice de `runtime-cron-hardening`
 > (AUR-025/029/030/031/032, v0.57.0), AUR-034 (shutdown/restart do cron,
 > v0.57.1) e AUR-033/037/038 (hardening de runtime, v0.57.2) estão concluídas.
-> A próxima prioridade é medição/decisão para AUR-024/026/027. O track Multi-SDK permanece deferido até a
+> A próxima prioridade é medição/decisão para AUR-026/027. O track Multi-SDK permanece deferido até a
 > remediação. Phase A **não** é trabalho pendente: `ProjectWorkState` foi
 > implementado em Julho de 2026 e removido na consolidação de memória de
 > 2026-11-08. Ver §13.

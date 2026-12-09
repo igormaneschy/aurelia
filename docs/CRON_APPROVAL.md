@@ -74,6 +74,9 @@ Quando uma execução é cancelada, o bridge recebe um `CancelRequest`
 best-effort para o pedido em voo e a execução é registada como interrompida,
 sem ficar órfã.
 
+Até dois jobs devidos podem correr em paralelo; um terceiro espera por um slot.
+O mesmo job nunca corre em duplicado: o lock por `jobID` mantém a exclusão.
+
 Uma execução é registada como `running` antes do despacho. Se o daemon for
 reiniciado ou morto durante o run, o arranque seguinte marca a execução como
 `interrupted` antes de o scheduler começar. Um job `once` é desativado e não

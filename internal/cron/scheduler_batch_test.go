@@ -63,7 +63,7 @@ func TestRunDueJobsContinuesAfterPersistenceFailure(t *testing.T) {
 		"job-after-failure": "second done",
 	}}
 
-	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{PollInterval: time.Minute})
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{PollInterval: time.Minute, Concurrency: 1})
 	if err != nil {
 		t.Fatalf("NewScheduler() error = %v", err)
 	}

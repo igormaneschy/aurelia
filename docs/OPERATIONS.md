@@ -84,6 +84,12 @@ interruption instead of silently re-running the job. `KillMode=mixed` was tested
 on 2026-12-08 and did not let ai-jail drain before the cgroup was terminated;
 keep the default unit and rely on the running-row reconciliation.
 
+## Cron concurrency
+
+Up to two due cron jobs run concurrently. A third due job waits for a slot, and
+the same job is never run twice concurrently. The bound is fixed at two; the
+30-minute job timeout is unchanged.
+
 ## Runtime operations notes
 
 - Bridge event proxies and the terminal-error drain stop with the query context;

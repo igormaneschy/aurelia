@@ -14,6 +14,8 @@ import (
 	robfigcron "github.com/robfig/cron/v3"
 )
 
+const defaultCronConcurrency = 2
+
 // Scheduler polls for due cron jobs and executes them.
 type Scheduler struct {
 	store   Store
@@ -38,6 +40,9 @@ func NewScheduler(store Store, runtime Runtime, clock Clock, config SchedulerCon
 	if config.PollInterval <= 0 {
 		config.PollInterval = time.Minute
 	}
+	if config.Concurrency <= 0 {
+		config.Concurrency = defaultCronConcurrency
+	}
 	return &Scheduler{
 		store:   store,
 		runtime: runtime,
@@ -47,7 +52,8 @@ func NewScheduler(store Store, runtime Runtime, clock Clock, config SchedulerCon
 	}, nil
 }
 
-// RunDueJobs executes all jobs that are due.
+// RunDueJobs executes all jobs that are due, with at most
+// SchedulerConfig.Concurrency jobs running at once.
 func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	now := s.clock.Now().UTC()
 	jobs, err := s.store.ListDueJobs(ctx, now, 50)
@@ -57,18 +63,47 @@ func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 
 	processed := 0
 	var persistErrs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, s.config.Concurrency)
+
+loop:
 	for _, job := range jobs {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.runSingleJob(ctx, now, job); err != nil {
-			slog.Error("cron.scheduler: job result not persisted, continuing batch",
-				"job_id", job.ID, "error", err)
-			persistErrs = append(persistErrs, fmt.Errorf("cron job %s: %w", job.ID, err))
-			continue
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break loop
 		}
-		processed++
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
+
+		wg.Add(1)
+		go func(job CronJob) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.runSingleJob(ctx, now, job); err != nil {
+				slog.Error("cron.scheduler: job result not persisted, continuing batch",
+					"job_id", job.ID, "error", err)
+				mu.Lock()
+				persistErrs = append(persistErrs, fmt.Errorf("cron job %s: %w", job.ID, err))
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			processed++
+			mu.Unlock()
+		}(job)
 	}
+	wg.Wait()
+
 	if err := ctx.Err(); err != nil {
 		persistErrs = append(persistErrs, err)
 	}

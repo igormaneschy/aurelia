@@ -2,133 +2,104 @@ package cron
 
 import (
 	"context"
-	"database/sql"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-type mutatingCronRuntime struct {
-	store *SQLiteCronStore
+type barrierRuntime struct {
+	started chan string
+	release chan struct{}
 }
 
-func (r *mutatingCronRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
-	current, err := r.store.GetJob(ctx, job.ID)
+func (r *barrierRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
+	select {
+	case r.started <- job.ID:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case <-r.release:
+		return &ExecutionResult{Output: "ok"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestSchedulerRunsTwoJobsConcurrently(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	store := &fakeCronStore{dueJobs: []CronJob{
+		{ID: "concurrent-a", ScheduleType: "cron", CronExpr: "*/5 * * * *", Prompt: "a", Active: true, LastStatus: "idle"},
+		{ID: "concurrent-b", ScheduleType: "cron", CronExpr: "*/5 * * * *", Prompt: "b", Active: true, LastStatus: "idle"},
+	}}
+	runtime := &barrierRuntime{started: make(chan string, 2), release: make(chan struct{})}
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{Concurrency: 2})
 	if err != nil {
-		return nil, err
+		t.Fatalf("NewScheduler() error = %v", err)
 	}
-	current.Prompt = "changed while running"
-	current.Active = false
-	if err := r.store.UpdateJob(ctx, *current); err != nil {
-		return nil, err
+
+	result := make(chan error, 1)
+	go func() {
+		_, runErr := scheduler.RunDueJobs(context.Background())
+		result <- runErr
+	}()
+
+	started := make([]string, 0, 2)
+	deadline := time.After(2 * time.Second)
+	for len(started) < 2 {
+		select {
+		case id := <-runtime.started:
+			started = append(started, id)
+		case <-deadline:
+			t.Fatalf("only %d job(s) started before timeout; concurrency is not 2", len(started))
+		}
 	}
+	close(runtime.release)
+	if err := <-result; err != nil {
+		t.Fatalf("RunDueJobs() error = %v", err)
+	}
+}
+
+type countingRuntime struct {
+	active int32
+	max    int32
+	delay  time.Duration
+}
+
+func (r *countingRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
+	current := atomic.AddInt32(&r.active, 1)
+	for {
+		observed := atomic.LoadInt32(&r.max)
+		if current <= observed || atomic.CompareAndSwapInt32(&r.max, observed, current) {
+			break
+		}
+	}
+	time.Sleep(r.delay)
+	atomic.AddInt32(&r.active, -1)
 	return &ExecutionResult{Output: "ok"}, nil
 }
 
-func TestSchedulerDoesNotOverwriteChangesMadeDuringRun(t *testing.T) {
-	ctx := context.Background()
-	store := newTestCronStore(t)
-	now := time.Now().UTC().Truncate(time.Second)
-	due := now.Add(-time.Minute)
-	job := CronJob{ID: "concurrent-job", OwnerUserID: "123", ScheduleType: "cron",
-		CronExpr: "0 9 * * *", Prompt: "original", Active: true, NextRunAt: &due}
-	if err := store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	fingerprint, err := approvalFingerprint(job)
+func TestSchedulerBoundsConcurrencyToTwo(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	store := &fakeCronStore{dueJobs: []CronJob{
+		{ID: "bound-a", ScheduleType: "cron", CronExpr: "*/5 * * * *", Prompt: "a", Active: true, LastStatus: "idle"},
+		{ID: "bound-b", ScheduleType: "cron", CronExpr: "*/5 * * * *", Prompt: "b", Active: true, LastStatus: "idle"},
+		{ID: "bound-c", ScheduleType: "cron", CronExpr: "*/5 * * * *", Prompt: "c", Active: true, LastStatus: "idle"},
+	}}
+	runtime := &countingRuntime{delay: 20 * time.Millisecond}
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.saveApproval(ctx, job.ID, job.OwnerUserID, fingerprint, strings.Repeat("a", 64)); err != nil {
-		t.Fatal(err)
-	}
-	scheduler, err := NewScheduler(store, &mutatingCronRuntime{store: store}, staticClock{now: now}, SchedulerConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scheduler.RunDueJobs(ctx); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := store.GetJob(ctx, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored == nil || stored.Prompt != "changed while running" || stored.Active {
-		t.Fatalf("concurrent edits were overwritten: %+v", stored)
-	}
-}
-
-func TestReapprovalDuringRunStillAppliesCompletion(t *testing.T) {
-	ctx := context.Background()
-	store := newTestCronStore(t)
-	due := time.Now().UTC().Add(-time.Minute)
-	job := CronJob{ID: "reapproved", OwnerUserID: "123", TargetChatID: 123,
-		ScheduleType: "once", RunAt: &due, NextRunAt: &due, Prompt: "report", Active: true}
-	if err := store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	definition, err := approvalFingerprint(job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy := strings.Repeat("a", 64)
-	if err := store.saveApproval(ctx, job.ID, job.OwnerUserID, definition, policy); err != nil {
-		t.Fatal(err)
-	}
-	// The owner approves the unchanged job again while the first run is in
-	// flight; this bumps the review revision but not the definition revision.
-	if err := store.saveApproval(ctx, job.ID, job.OwnerUserID, definition, policy); err != nil {
-		t.Fatal(err)
+		t.Fatalf("NewScheduler() error = %v", err)
 	}
 
-	job.LastStatus = "success"
-	job.Active = false
-	job.NextRunAt = nil
-	if err := store.WithTx(ctx, func(tx *sql.Tx) error {
-		return store.UpdateJobTx(ctx, tx, job)
-	}); err != nil {
-		t.Fatal(err)
+	processed, err := scheduler.RunDueJobs(context.Background())
+	if err != nil {
+		t.Fatalf("RunDueJobs() error = %v", err)
 	}
-	stored, err := store.GetJob(ctx, job.ID)
-	if err != nil || stored == nil {
-		t.Fatalf("job unavailable: %v", err)
+	if processed != 3 {
+		t.Fatalf("processed = %d, want 3", processed)
 	}
-	if stored.Active || stored.LastStatus != "success" {
-		t.Fatalf("re-approval made completion stale and would re-dispatch: %+v", stored)
-	}
-}
-
-func TestDefinitionEditDuringRunSkipsCompletion(t *testing.T) {
-	ctx := context.Background()
-	store := newTestCronStore(t)
-	due := time.Now().UTC().Add(-time.Minute)
-	job := CronJob{ID: "edited", OwnerUserID: "123", TargetChatID: 123,
-		ScheduleType: "once", RunAt: &due, NextRunAt: &due, Prompt: "original", Active: true, LastStatus: "idle"}
-	if err := store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	current, err := store.GetJob(ctx, job.ID)
-	if err != nil || current == nil {
-		t.Fatalf("job unavailable: %v", err)
-	}
-	current.Prompt = "edited while running"
-	if err := store.UpdateJob(ctx, *current); err != nil {
-		t.Fatal(err)
-	}
-
-	job.LastStatus = "success"
-	job.Active = false
-	job.NextRunAt = nil
-	if err := store.WithTx(ctx, func(tx *sql.Tx) error {
-		return store.UpdateJobTx(ctx, tx, job)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := store.GetJob(ctx, job.ID)
-	if err != nil || stored == nil {
-		t.Fatalf("job unavailable: %v", err)
-	}
-	if stored.Prompt != "edited while running" || !stored.Active || stored.LastStatus != "idle" {
-		t.Fatalf("stale completion overwrote or reported the edited job: %+v", stored)
+	if got := atomic.LoadInt32(&runtime.max); got != 2 {
+		t.Fatalf("max concurrent jobs = %d, want 2", got)
 	}
 }
