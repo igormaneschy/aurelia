@@ -81,6 +81,10 @@ type LifecyclePolicy struct {
 	// last resort. Normal compaction is owned by the PI SDK
 	// (contextWindow - reserveTokens).
 	EmergencyRotateContextPct int
+	// LargeTurnsBeforeCompact is how many consecutive context readings
+	// without a meaningful reduction trigger the TokenGuard compact
+	// escalation. Zero falls back to DefaultLargeTurnsBeforeCompact.
+	LargeTurnsBeforeCompact int
 }
 
 // DefaultLifecyclePolicy returns safe defaults for session lifecycle policy.
@@ -99,6 +103,7 @@ func DefaultLifecyclePolicy() LifecyclePolicy {
 		ReserveTokens:                32768,
 		WarnContextPct:               70,
 		EmergencyRotateContextPct:    95,
+		LargeTurnsBeforeCompact:      DefaultLargeTurnsBeforeCompact,
 	}
 }
 

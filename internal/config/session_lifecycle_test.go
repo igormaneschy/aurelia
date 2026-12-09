@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/igormaneschy/aurelia/internal/runtime"
+	"github.com/igormaneschy/aurelia/internal/session"
 )
 
 func TestSessionLifecycleConfig_Defaults(t *testing.T) {
@@ -314,4 +315,55 @@ func testRuntime(t *testing.T) (*runtime.PathResolver, func()) {
 	}
 
 	return r, cleanup
+}
+
+func TestSessionLifecycleConfig_LargeTurnsBeforeCompact(t *testing.T) {
+	if got := DefaultSessionLifecycleConfig().LargeTurnsBeforeCompact; got != session.DefaultLargeTurnsBeforeCompact {
+		t.Fatalf("default large_turns_before_compact = %d, want %d", got, session.DefaultLargeTurnsBeforeCompact)
+	}
+
+	cfg := DefaultSessionLifecycleConfig()
+	cfg.LargeTurnsBeforeCompact = 5
+	if got := cfg.LifecyclePolicy().LargeTurnsBeforeCompact; got != 5 {
+		t.Fatalf("LifecyclePolicy.LargeTurnsBeforeCompact = %d, want 5", got)
+	}
+
+	invalid := DefaultSessionLifecycleConfig()
+	invalid.LargeTurnsBeforeCompact = 0
+	if err := invalid.Validate(); err == nil || err.Error() != "session_lifecycle.large_turns_before_compact must be > 0, got 0" {
+		t.Fatalf("expected large_turns_before_compact validation error, got %v", err)
+	}
+}
+
+func TestSessionLifecycleConfig_LargeTurnsBeforeCompactPartialConfig(t *testing.T) {
+	r, cleanup := testRuntime(t)
+	defer cleanup()
+
+	cfgJSON := `{
+		"session_lifecycle": {
+			"compact_after_input_tokens": 50000,
+			"rotate_after_input_tokens": 100000,
+			"max_empty_results_before_rotate": 2,
+			"max_process_deaths_before_rotate": 2,
+			"idle_timeout_minutes": 20,
+			"keep_recent_tokens": 8000,
+			"reserve_tokens": 32768,
+			"large_turns_before_compact": 5
+		}
+	}`
+
+	if err := os.MkdirAll(filepath.Dir(r.AppConfig()), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(r.AppConfig(), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cfg, err := Load(r)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.SessionLifecycle.LargeTurnsBeforeCompact != 5 {
+		t.Fatalf("expected large_turns_before_compact=5, got %d", cfg.SessionLifecycle.LargeTurnsBeforeCompact)
+	}
 }
