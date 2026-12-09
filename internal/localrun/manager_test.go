@@ -178,7 +178,7 @@ func TestManagerAttachCompleted(t *testing.T) {
 }
 
 func TestRunBufferBounded(t *testing.T) {
-	run := newRun(1, 0, 0, "", 2, time.Now)
+	run := newRun("", 1, 0, 0, "", 2, time.Now)
 	run.append(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: "one"})
 	run.append(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: "two"})
 	run.append(ipc.IPCEvent{Type: ipc.EventTypeMessage, Body: "three"})
@@ -261,7 +261,7 @@ func TestManagerRetention(t *testing.T) {
 }
 
 func TestRunOutputSequence(t *testing.T) {
-	run := newRun(1, 0, 0, "", 16, time.Now)
+	run := newRun("", 1, 0, 0, "", 16, time.Now)
 	out := newOutput(run)
 	_, _ = out.SendText(1, 0, "chunk")
 	progress := out.NewProgress(1, 0)

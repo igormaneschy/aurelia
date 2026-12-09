@@ -37,6 +37,8 @@ type StartOptions struct {
 	ThreadID  int
 	UserID    int64
 	RequestID string
+	// RunID optionally links the local run to the pipeline runlog id.
+	RunID string
 	// Execute starts the pipeline and returns a function that cancels it.
 	// It is called synchronously; the returned cancel function may be nil.
 	Execute func(ctx context.Context, out *Output) (cancel func(), err error)
@@ -93,7 +95,7 @@ func (m *Manager) Start(opts StartOptions) (*Run, error) {
 		m.mu.Unlock()
 		return nil, ErrBusy
 	}
-	run := newRun(opts.ChatID, opts.ThreadID, opts.UserID, opts.RequestID, m.opts.BufferLimit, m.now)
+	run := newRun(opts.RunID, opts.ChatID, opts.ThreadID, opts.UserID, opts.RequestID, m.opts.BufferLimit, m.now)
 	m.active[opts.ChatID] = run
 	m.mu.Unlock()
 

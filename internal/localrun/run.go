@@ -49,12 +49,15 @@ type Run struct {
 	doneOnce       sync.Once
 }
 
-func newRun(chatID int64, threadID int, userID int64, requestID string, limit int, now func() time.Time) *Run {
+func newRun(id string, chatID int64, threadID int, userID int64, requestID string, limit int, now func() time.Time) *Run {
 	if limit <= 0 {
 		limit = 256
 	}
+	if id == "" {
+		id = idgen.New()
+	}
 	return &Run{
-		ID:        idgen.New(),
+		ID:        id,
 		ChatID:    chatID,
 		ThreadID:  threadID,
 		UserID:    userID,

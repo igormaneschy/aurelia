@@ -21,6 +21,7 @@ import (
 	"github.com/igormaneschy/aurelia/internal/projectbinding"
 	"github.com/igormaneschy/aurelia/internal/runlog"
 	"github.com/igormaneschy/aurelia/internal/runtime"
+	"github.com/igormaneschy/aurelia/pkg/idgen"
 	"github.com/igormaneschy/aurelia/pkg/images"
 )
 
@@ -280,11 +281,13 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		return emitSessionError(emit, msg.RequestID, "local run manager unavailable")
 	}
 
+	runID := idgen.New()
 	run, err := a.localRuns.Start(localrun.StartOptions{
 		ChatID:    chatID,
 		ThreadID:  threadID,
 		UserID:    userID,
 		RequestID: msg.RequestID,
+		RunID:     runID,
 		Execute: func(_ context.Context, out *localrun.Output) (func(), error) {
 			pipeCfg := pipeline.Config{
 				AppConfig:      a.config,
@@ -299,6 +302,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 				RunLog:         a.runLog,
 				MemoryProvider: a.memoryProvider,
 				EntryPoint:     observability.EntryPointTUI,
+				RunID:          runID,
 			}
 			if a.bot != nil {
 				pipeCfg.Profiles = a.bot.ProfileResolver()
