@@ -43,6 +43,7 @@ type Run struct {
 	seq            uint64
 	notify         chan struct{}
 	cancel         context.CancelFunc
+	cancelRequested bool
 	pipelineCancel func()
 	done           chan struct{}
 	doneOnce       sync.Once
@@ -74,7 +75,11 @@ func (r *Run) Done() <-chan struct{} {
 func (r *Run) setCancel(cancel context.CancelFunc) {
 	r.mu.Lock()
 	r.cancel = cancel
+	requested := r.cancelRequested
 	r.mu.Unlock()
+	if requested {
+		cancel()
+	}
 }
 
 func (r *Run) setPipelineCancel(cancel func()) {
@@ -88,9 +93,14 @@ func (r *Run) requestCancel() {
 	cancel := r.cancel
 	terminal := r.terminal
 	r.mu.Unlock()
-	if cancel != nil && !terminal {
-		cancel()
+	if terminal {
+		return
 	}
+	if cancel != nil {
+		cancel()
+		return
+	}
+	r.cancelRequested = true
 }
 
 func (r *Run) isTerminal() bool {
