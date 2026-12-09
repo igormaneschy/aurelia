@@ -396,6 +396,23 @@ func (bc *BotController) existingTopicBinding(chatID int64, threadID int, slug s
 	return binding, nil
 }
 
+// topicDirOccupied reports whether dir exists with content. An empty
+// directory is safe to adopt; a non-empty one belongs to another topic.
+func topicDirOccupied(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	if !info.IsDir() {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	return len(entries) > 0
+}
+
 func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 	defer bc.confirmMessage(c.Message())
 	chatID := c.Chat().ID
@@ -427,8 +444,13 @@ func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 		return SendErrorWithThread(bc.bot, c.Chat(), "Não foi possível consultar o binding deste tópico.", threadID)
 	}
 	if existing != nil {
-		workspace, _ := readWorkspaceFromMarker(filepath.Join(existing.CWD, topicProjectMarkerName))
-		project, _ := readProjectFromMarker(filepath.Join(existing.CWD, topicProjectMarkerName))
+		markerPath := filepath.Join(existing.CWD, topicProjectMarkerName)
+		workspace, wsErr := readWorkspaceFromMarker(markerPath)
+		project, projectErr := readProjectFromMarker(markerPath)
+		if wsErr != nil || projectErr != nil || workspace == "" || project == "" {
+			reply := fmt.Sprintf("✅ Tópico já configurado em `%s`.\n\nNada foi alterado.", existing.CWD)
+			return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
+		}
 		reply := fmt.Sprintf("✅ Tópico já configurado.\n\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nNada foi alterado.", workspace, workspace, project, existing.CWD)
 		return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
 	}
@@ -438,14 +460,19 @@ func (bc *BotController) handleTopicCommand(c telebot.Context) error {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
 	}
 	project := topicProjectNameFor(layout.GroupSlug, slug)
+	if topicDirOccupied(filepath.Join(layout.TopicRoot, slug)) {
+		return SendTextWithThread(bc.bot, c.Chat(), fmt.Sprintf("❌ Já existe um projeto de tópico com o slug `%s` neste grupo. Escolha outro slug.", slug), threadID)
+	}
 	cwd, project, err := provisionTopicProject(layout.TopicRoot, slug, project, layout.Workspace)
 	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
 	}
 	oldCwd := bc.currentCwdForContext(chatID, threadID, userID, c.Chat().Type == telebot.ChatPrivate)
-	if _, err := bc.setCurrentCwd(chatID, threadID, userID, cwd); err != nil {
+	boundCwd, err := bc.setCurrentCwd(chatID, threadID, userID, cwd)
+	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ Diretório criado, mas o binding falhou: "+err.Error(), threadID)
 	}
+	cwd = boundCwd
 	bc.resetSessionOnProjectChange(chatID, threadID, userID, oldCwd, cwd)
 	reply := fmt.Sprintf("✅ Tópico isolado.\n\nGrupo: `%s`\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nA memória deste tópico agora é separada do DM e dos outros tópicos.", layout.GroupSlug, layout.Workspace, layout.Workspace, project, cwd)
 	return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
@@ -497,6 +524,11 @@ func (bc *BotController) handleTopicCreated(c telebot.Context) error {
 	if err != nil {
 		slug = "topico-" + strconv.Itoa(threadID)
 	}
+	// A same-named live topic would otherwise reuse this directory and share
+	// its project. Suffix with the thread ID before provisioning.
+	if topicDirOccupied(filepath.Join(layout.TopicRoot, slug)) {
+		slug = topicSlugWithSuffix(slug, threadID)
+	}
 	cwd, project, err := provisionTopicProject(layout.TopicRoot, slug, topicProjectNameFor(layout.GroupSlug, slug), layout.Workspace)
 	if err != nil {
 		retrySlug := topicSlugWithSuffix(slug, threadID)
@@ -509,11 +541,13 @@ func (bc *BotController) handleTopicCreated(c telebot.Context) error {
 		cwd, project = retryCwd, retryProject
 	}
 
-	if _, err := bc.setCurrentCwd(chatID, threadID, userID, cwd); err != nil {
+	boundCwd, err := bc.setCurrentCwdWithSource(chatID, threadID, userID, cwd, projectbinding.BindingAuto)
+	if err != nil {
 		log.Printf("topic created: bind cwd chat=%d thread=%d: %v", chatID, threadID, err)
 		bc.notifyTopicCreated(chatID, threadID, "⚠️ Projeto criado em `"+cwd+"`, mas o binding falhou. Use `/cwd` para ajustar.")
 		return nil
 	}
+	cwd = boundCwd
 	bc.resetSessionOnProjectChange(chatID, threadID, userID, "", cwd)
 	bc.notifyTopicCreated(chatID, threadID, fmt.Sprintf(
 		"✅ Projeto do tópico criado automaticamente.\n\nGrupo: `%s`\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nUse `/cwd` para apontar para outro projeto.",
@@ -610,14 +644,19 @@ func (bc *BotController) handleGroupCommand(c telebot.Context) error {
 	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ Marker do grupo inválido: "+err.Error(), threadID)
 	}
+	if topicDirOccupied(filepath.Join(base, groupsDirName, slug, generalDirName)) {
+		return SendTextWithThread(bc.bot, c.Chat(), fmt.Sprintf("❌ Já existe um projeto de grupo com o slug `%s`. Escolha outro slug.", slug), threadID)
+	}
 	cwd, project, err := provisionGroupProject(base, slug, workspace)
 	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ "+err.Error(), threadID)
 	}
 	oldCwd := bc.currentCwdForContext(chatID, 0, userID, false)
-	if _, err := bc.setCurrentCwd(chatID, 0, userID, cwd); err != nil {
+	boundCwd, err := bc.setCurrentCwd(chatID, 0, userID, cwd)
+	if err != nil {
 		return SendTextWithThread(bc.bot, c.Chat(), "❌ Diretório criado, mas o binding falhou: "+err.Error(), threadID)
 	}
+	cwd = boundCwd
 	bc.resetSessionOnProjectChange(chatID, 0, userID, oldCwd, cwd)
 	reply := fmt.Sprintf("✅ Grupo inicializado.\n\nWorkspace: `%s`\nProjeto: `%s/%s`\nCaminho: `%s`\n\nNovos tópicos serão criados em `%s`.", workspace, workspace, project, cwd, filepath.Join(base, groupsDirName, slug, topicsDirName))
 	return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)

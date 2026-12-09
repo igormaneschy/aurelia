@@ -57,6 +57,10 @@ type BotController struct {
 	allowedGroups      map[int64]struct{}
 	projectIndex       *runtime.ProjectIndex
 	bindings           projectbinding.Store
+	topicProber        topicProber
+	topicProbeRetry    time.Duration
+	reconcilerStop     chan struct{}
+	reconcilerStopOnce sync.Once
 	memoryProvider     memorycontext.Provider
 	runLog             runlog.Store
 	pipeline           *pipelinepkg.Service
@@ -161,6 +165,7 @@ func NewBotController(
 		allowedUsers:     allowedUsers,
 		allowedGroups:    allowedGroups,
 		bindings:         bindings,
+		reconcilerStop:   make(chan struct{}),
 	}
 	if bc.resolver != nil {
 		bc.userResolver = users.NewResolver(bc.resolver.Root())
@@ -303,6 +308,7 @@ func (bc *BotController) activeModelLister() modelLister {
 // Start begins Telegram polling.
 func (bc *BotController) Start() {
 	log.Printf("Starting %s Telegram Bot...", version.BuildInfo())
+	bc.startTopicReconciler()
 	bc.bot.Start()
 }
 
@@ -313,6 +319,11 @@ func (bc *BotController) Stop() {
 	if bc.offline {
 		return
 	}
+	bc.reconcilerStopOnce.Do(func() {
+		if bc.reconcilerStop != nil {
+			close(bc.reconcilerStop)
+		}
+	})
 	bc.bot.Stop()
 }
 

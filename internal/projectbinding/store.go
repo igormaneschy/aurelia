@@ -23,6 +23,11 @@ type BindingSource string
 const (
 	BindingManual        BindingSource = "manual"
 	BindingConfirmedAuto BindingSource = "confirmed_auto"
+	// BindingAuto marks a topic project created by the bot from
+	// forum_topic_created. The reconciler only probes these bindings, so a
+	// legacy topic whose creation message the bot cannot see is never
+	// mistaken for a deleted one.
+	BindingAuto BindingSource = "auto"
 )
 
 // ProjectBinding is the persisted project choice for one conversation key.
@@ -52,5 +57,9 @@ type Store interface {
 	Delete(ctx context.Context, key ConversationKey) error
 	Touch(ctx context.Context, key ConversationKey) error
 	ListByUser(ctx context.Context, userID int64, limit int) ([]ProjectBinding, error)
+	// ListAutoTopics returns every auto-provisioned forum-topic binding.
+	// Unlike ListByUser it does not dedupe by cwd: the topic reconciler must
+	// see each binding independently.
+	ListAutoTopics(ctx context.Context) ([]ProjectBinding, error)
 	Close() error
 }

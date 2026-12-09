@@ -308,6 +308,48 @@ func TestHandleTopicCreatedProvisionsGroupScopedProject(t *testing.T) {
 	if binding.CWD != dir {
 		t.Fatalf("binding cwd = %q, want %q", binding.CWD, dir)
 	}
+	if binding.Source != projectbinding.BindingAuto {
+		t.Fatalf("binding source = %q, want %q", binding.Source, projectbinding.BindingAuto)
+	}
+}
+
+func TestHandleTopicCreatedDoesNotShareSameNameProjects(t *testing.T) {
+	t.Parallel()
+	base := realTempDir(t)
+	store := newBindingStore(t)
+	seedGroupGeneral(t, store, -100, base, "igoreaurelia")
+	bc := &BotController{bindings: store, offline: true}
+
+	if err := bc.handleTopicCreated(newTopicCreatedContext(-100, 2875, 50929027, "Finance")); err != nil {
+		t.Fatalf("first handleTopicCreated: %v", err)
+	}
+	if err := bc.handleTopicCreated(newTopicCreatedContext(-100, 2876, 50929027, "Finance")); err != nil {
+		t.Fatalf("second handleTopicCreated: %v", err)
+	}
+
+	topicRoot := filepath.Join(base, groupsDirName, "igoreaurelia", topicsDirName)
+	firstDir := filepath.Join(topicRoot, "finance")
+	secondDir := filepath.Join(topicRoot, "finance-2876")
+	for _, dir := range []string{firstDir, secondDir} {
+		if _, err := os.Stat(filepath.Join(dir, topicProjectMarkerName)); err != nil {
+			t.Fatalf("marker missing in %q: %v", dir, err)
+		}
+	}
+	first, err := store.Get(context.Background(), projectbinding.ConversationKey{ChatID: -100, ThreadID: 2875})
+	if err != nil || first == nil || first.CWD != firstDir {
+		t.Fatalf("first binding = %+v err=%v", first, err)
+	}
+	second, err := store.Get(context.Background(), projectbinding.ConversationKey{ChatID: -100, ThreadID: 2876})
+	if err != nil || second == nil || second.CWD != secondDir {
+		t.Fatalf("second binding = %+v err=%v", second, err)
+	}
+	marker, err := os.ReadFile(filepath.Join(secondDir, topicProjectMarkerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(marker), `project = "aurelia-igoreaurelia-finance-2876"`) {
+		t.Fatalf("second topic should get its own project, marker=%s", marker)
+	}
 }
 
 func TestHandleTopicCreatedIsNoOpWhenBindingExists(t *testing.T) {
@@ -470,6 +512,28 @@ func TestHandleTopicCommandCreatesGroupScopedProject(t *testing.T) {
 	}
 	if !strings.Contains(string(marker), `project = "aurelia-igoreaurelia-finance"`) {
 		t.Fatalf("unexpected marker: %s", marker)
+	}
+}
+
+func TestHandleTopicCommandRejectsOccupiedSlug(t *testing.T) {
+	t.Parallel()
+	base := realTempDir(t)
+	store := newBindingStore(t)
+	seedGroupGeneral(t, store, -100, base, "igoreaurelia")
+	topicRoot := filepath.Join(base, groupsDirName, "igoreaurelia", topicsDirName)
+	if _, _, err := provisionTopicProject(topicRoot, "finance", "aurelia-igoreaurelia-finance", "personal"); err != nil {
+		t.Fatalf("seed topic: %v", err)
+	}
+	bc := &BotController{bindings: store, bot: newOfflineTestBot(t), offline: true}
+
+	ctx := newTestTelegramContext(-100, 2875, 1, "")
+	ctx.chat.Type = telebot.ChatSuperGroup
+	ctx.message.Text = "/topic init finance"
+	ctx.message.Payload = "init finance"
+	_ = bc.handleTopicCommand(ctx)
+
+	if binding, err := store.Get(context.Background(), projectbinding.ConversationKey{ChatID: -100, ThreadID: 2875}); err != nil || binding != nil {
+		t.Fatalf("occupied slug must not bind another topic, got %+v err=%v", binding, err)
 	}
 }
 

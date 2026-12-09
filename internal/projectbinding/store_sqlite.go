@@ -91,6 +91,33 @@ func (s *SQLiteStore) Resolve(ctx context.Context, key ConversationKey) (*Resolv
 	return &ResolvedBinding{Binding: binding, Inherited: true, SourceKey: groupKey}, nil
 }
 
+// ListAutoTopics returns every auto-provisioned forum-topic binding without
+// the cwd deduplication ListByUser applies.
+func (s *SQLiteStore) ListAutoTopics(ctx context.Context) ([]ProjectBinding, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT chat_id, thread_id, cwd, project_slug, source, created_by, created_at, updated_at, last_used_at
+		FROM conversation_project_binding
+		WHERE thread_id > 0 AND source = ?
+		ORDER BY last_used_at DESC`, string(BindingAuto))
+	if err != nil {
+		return nil, fmt.Errorf("list auto topic bindings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []ProjectBinding
+	for rows.Next() {
+		binding, err := scanBinding(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list auto topic bindings: scan: %w", err)
+		}
+		result = append(result, *binding)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list auto topic bindings: rows: %w", err)
+	}
+	return result, nil
+}
+
 func (s *SQLiteStore) Set(ctx context.Context, binding ProjectBinding) error {
 	now := time.Now()
 	if binding.CreatedAt.IsZero() {
