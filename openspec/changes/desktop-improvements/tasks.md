@@ -91,4 +91,6 @@
 - [ ] 6.2 Deploy no NAS e testar o fluxo completo — Done: duas sessões concorrentes, cancelamento isolado, fechar/reabrir com reattach, anexo imagem+PDF, `/usage`/`/cron` e notificação — Verify: `make deploy` + teste manual no Desktop contra o NAS — Reqs: n/a
 - [ ] 6.3 Promover com PR, bump e changelog aprovados — Done: merge em `main` e tag criada — Verify: `gh pr view` + `git tag` — Reqs: n/a
 
+
+**Validação visual (agent-desktop, 2026-12-09):** app arranca e lista sessões; botões Uso e Cron abrem painéis com os payloads estruturados; troca de sessão durante um run noutra sessão é permitida; o badge de não lidos aparece quando o run termina fora da sessão ativa e desaparece ao abrir a sessão. A notificação nativa e o anexo via GUI não foram confirmados visualmente (upload validado por IPC e testes).
 **Estado 2026-12-09:** Slices A–E implementadas e deployadas no NAS (binário v0.60.0, sem bump). Validação live no daemon: run_list, duas sessões concorrentes, cancelamento isolado, background/reattach após disconnect, upload de documento (bytes), /usage, /cron list e /stop. Pendentes: 5.5 (notarização, sem Developer ID), 6.2 (notificação GUI e fluxo visual completo) e 6.3 (PR/bump/changelog com aprovação).
