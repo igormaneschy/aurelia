@@ -24,4 +24,6 @@
 - [x] 4.1 Correr gates locais — Done: build, vet, testes short/race, cargo, svelte e OpenSpec passam — Verify: `go build ./...; go vet ./...; go test ./... -short; go test -race ./internal/localrun ./cmd/aurelia -short; cargo test -p aurelia-ipc -p aurelia-desktop --lib; npm --prefix desktop run check; openspec validate desktop-file-downloads --strict` — Reqs: n/a
 - [x] 4.2 Deploy no NAS e testar ficheiro com projeto e sem projeto — Done: cartão aparece, download grava no Mac, conteúdo confere; sem projeto usa temporário — Verify: `make deploy` + teste no Desktop — Reqs: n/a
 
+
+**Release (2026-12-09):** v0.64.0, branch `stable/desktop-file-downloads`, deploy no NAS e PR #108. Merge para `main` pendente de aprovação.
 **Estado 2026-12-09:** implementado e validado no NAS: ficheiro criado em projeto (evento `file` + download 30 bytes), ficheiro criado sem projeto em `~/.aurelia/tmp/desktop/-9000002`, rejeição de `/etc/passwd`, cartão no Desktop e download via Guardar como para o Mac. Ficheiros de teste removidos.
