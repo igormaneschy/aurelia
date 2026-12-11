@@ -10,7 +10,7 @@ TUI_BINARY    := $(HOME)/.aurelia/bin/aurelia-tui
 TUI_PKG       := ./cmd/aurelia-tui
 TUI_TMP       := $(TUI_BINARY).new
 
-.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui desktop-dev desktop-build desktop-sign desktop-notarize desktop-build-debug desktop-check desktop-clean install-desktop install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
+.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
 
 help:
 	@echo "Common targets:"
@@ -27,10 +27,8 @@ help:
 	@echo "  make check-pi-sdk     Report PI SDK pin vs PI CLI drift (exit 1 if stale)"
 	@echo "  make tui              Compile the TUI binary to $(TUI_BINARY)"
 	@echo "  make tui-all          Cross-compile TUI for linux/darwin amd64+arm64"
-	@echo "  make desktop-dev      Run the Tauri desktop client in dev mode"
-	@echo "  make desktop-build    Build the macOS desktop app bundle"
-	@echo "  make desktop-check    Type-check the desktop client (svelte-check)"
-	@echo "  make desktop-clean    Remove the desktop build artifacts (~9GB)"
+	@echo "  make install-desktop-rune  Build+install the Rune desktop app (~/Applications)"
+	@echo "  make desktop-clean         Remove the Rune desktop build artifacts"
 	@echo ""
 	@echo "Deploy target (NAS only):"
 	@echo "  make deploy              Build Linux binary, deploy to NAS over SSH, restart aurelia.service"
@@ -77,67 +75,16 @@ install-tui: install-path
 	go build -o $(TUI_TMP) $(TUI_PKG)
 	mv $(TUI_TMP) $(TUI_BINARY)
 
-# --- Desktop (Tauri) ---
+# --- Desktop (Rune) ---
 
-desktop-dev:
-	cd desktop && npm run tauri dev
+# Build release + install ~/Applications/Aurelia.app (ad-hoc signed, live by default).
+install-desktop-rune:
+	@chmod +x desktop-rune/scripts/install-app.sh
+	@./desktop-rune/scripts/install-app.sh
 
-desktop-build:
-	cd desktop && npm run tauri build
-
-desktop-sign:
-	@chmod +x scripts/desktop-sign.sh
-	@./scripts/desktop-sign.sh
-
-# Notarization requires an Apple Developer ID certificate plus
-# APPLE_TEAM_ID, APPLE_ID and APPLE_APP_PASSWORD (app-specific password).
-desktop-notarize:
-	@if [ -z "$${APPLE_TEAM_ID:-}" ] || [ -z "$${APPLE_ID:-}" ] || [ -z "$${APPLE_APP_PASSWORD:-}" ]; then \
-		echo "notarização indisponível: defina APPLE_TEAM_ID, APPLE_ID e APPLE_APP_PASSWORD"; \
-		exit 1; \
-	fi
-	@chmod +x scripts/desktop-sign.sh
-	@./scripts/desktop-sign.sh
-	@tmp=$$(mktemp -d); \
-		ditto -c -k --keepParent desktop/target/release/bundle/macos/Aurelia.app "$$tmp/Aurelia.zip"; \
-		xcrun notarytool submit "$$tmp/Aurelia.zip" --apple-id "$$APPLE_ID" --team-id "$$APPLE_TEAM_ID" --password "$$APPLE_APP_PASSWORD" --wait; \
-		status=$$?; \
-		rm -rf "$$tmp"; \
-		if [ $$status -ne 0 ]; then echo "notarização falhou"; exit $$status; fi
-	@xcrun stapler staple desktop/target/release/bundle/macos/Aurelia.app
-	@xcrun stapler validate desktop/target/release/bundle/macos/Aurelia.app
-
-# Standalone debug build (assets embedded, no .app bundle): fast enough for
-# the daily loop and usable as a standalone app.
-desktop-build-debug:
-	cd desktop && npm run tauri build -- --debug --no-bundle
-
-desktop-check:
-	cd desktop && npm run check
-
-# Remove the desktop build artifacts (the dev profile alone reaches ~9GB with
-# debug symbols). The next build is a full rebuild.
+# Remove the Rune desktop build artifacts. The next build is a full rebuild.
 desktop-clean:
-	cd desktop && cargo clean --profile dev --manifest-path Cargo.toml
-
-# Install the desktop client: the terminal shortcut
-# (~/.aurelia/bin/aurelia-desktop) and, when a release bundle exists, the
-# macOS app in ~/Applications (Dock, Launchpad, Cmd+Tab).
-install-desktop:
-	@mkdir -p "$(HOME)/.aurelia/bin"
-	@if [ ! -x desktop/target/debug/aurelia-desktop ]; then \
-		echo "Aurelia Desktop: a construir (primeira vez pode demorar ~1 min)..."; \
-		$(MAKE) desktop-build-debug; \
-	fi
-	install -m 755 desktop/target/debug/aurelia-desktop "$(HOME)/.aurelia/bin/aurelia-desktop"
-	@if [ -d desktop/target/release/bundle/macos/Aurelia.app ]; then \
-		rm -rf "$(HOME)/Applications/Aurelia.app"; \
-		cp -R desktop/target/release/bundle/macos/Aurelia.app "$(HOME)/Applications/"; \
-		echo "Aurelia.app instalado em ~/Applications"; \
-	else \
-		echo "(bundle release ausente: corra 'make desktop-build' para ter o .app em ~/Applications)"; \
-	fi
-	@echo "Atalho pronto: aurelia-desktop"
+	cd desktop-rune && cargo clean --profile dev --manifest-path Cargo.toml
 
 # macOS: keep an SSH streamlocal tunnel to the NAS daemon alive via launchd.
 install-macos-nas-tunnel:
