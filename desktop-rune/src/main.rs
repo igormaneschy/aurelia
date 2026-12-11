@@ -839,6 +839,12 @@ fn scene_inspector(s: &mut State) {
     s.inspector.set_open(true);
 }
 
+fn scene_renamed(s: &mut State) {
+    if let Some(first) = s.sessions.first_mut() {
+        first.title = "DM principal (renomeada)".into();
+    }
+}
+
 fn scene_palette(s: &mut State) {
     open_palette(s);
 }
@@ -1317,7 +1323,16 @@ fn tab_strip(s: &State, k: &Kit, width: Option<f32>) -> El {
                 .status(tab_status(x.status))
         })
         .collect();
-    let strip = TabStrip::new("sessions", TabOrientation::Horizontal)
+    let mut fingerprint: u64 = 0xcbf2_9ce4_8422_2325;
+    for session in &s.sessions {
+        for byte in session.id.bytes().chain(session.title.bytes()) {
+            fingerprint ^= u64::from(byte);
+            fingerprint = fingerprint.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    // O titulo vive no estado retido do strip por id: trocar a key quando um titulo
+    // muda forca a remontagem das abas (o rename da sidebar reflete na hora).
+    let strip = TabStrip::new(format!("sessions-{fingerprint:x}"), TabOrientation::Horizontal)
         .tabs(items)
         .active(Some(s.selected.as_str()))
         .viewport_width(width)
@@ -2221,6 +2236,7 @@ fn main() {
             ("streaming", scene_streaming),
             ("inspector", scene_inspector),
             ("palette", scene_palette),
+            ("renamed", scene_renamed),
         ],
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
@@ -2320,6 +2336,30 @@ mod tests {
         let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
         rt.frame(0.0);
         assert!(!rt.elements().is_empty());
+    }
+
+    #[test]
+    fn renamed_session_title_reaches_the_tab_strip() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        rt.update(|s: &mut State, _: &mut Tx| {
+            s.sessions[0].title = "DM principal (renomeada)".into();
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(2.0 / 60.0);
+        // Painted text elements (not the a11y tree, which reads fresh items):
+        // sidebar row + toolbar title + tab strip label. If the strip kept its
+        // retained label from mount time, the count stays at 2.
+        let painted = rt
+            .elements()
+            .iter()
+            .filter(|e| e.text.as_deref().is_some_and(|t| t.contains("renomeada")))
+            .count();
+        assert!(
+            painted >= 3,
+            "new title should be painted in sidebar, toolbar and tab (got {painted})"
+        );
     }
 
     #[test]
