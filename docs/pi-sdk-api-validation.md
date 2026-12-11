@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-12-09
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.8.0
+**Date:** 2026-12-11
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.9.1
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -66,7 +66,7 @@ const modelRuntime = await ModelRuntime.create({
 });
 ```
 
-The installed v1.8.0 declarations confirm:
+The installed v1.9.1 declarations confirm:
 
 - `ModelRuntime.create()` is asynchronous;
 - `getModel(providerId, modelId)` is the qualified lookup;
@@ -82,7 +82,7 @@ Catalog refresh is network-enabled only for an explicit `list-models` request wi
 `session_id`, `session_file`, message timestamps, selected model and thinking
 level across sessions written by earlier SDK versions (the 0.79.2 fixture still
 opens). NDJSON event names and fields remain a Go ↔ bridge protocol contract;
-session files are forward-compatible, and the 1.5.0 → 1.6.1 changelogs list no
+session files are forward-compatible, and the 1.5.0 → 1.9.1 changelogs list no
 session format break.
 
 Provider failures remain terminal `error` events, never a successful empty
@@ -92,6 +92,36 @@ Provider failures remain terminal `error` events, never a successful empty
 ## Tool security boundary
 
 `beforeToolCall` is still not a `createAgentSession` option. After session creation, the bridge wraps `session.agent.beforeToolCall`, evaluates Aurelia policy first, forwards allowed or rewritten calls to PI's original extension hook, and restores that original hook on cleanup. `session.on("tool_call")` is not a PI SDK API and must not be used.
+
+## Upgrade notes: 1.8.0 → 1.9.1
+
+1.9.0 and 1.9.1 carried no breaking changes that cross the bridge boundary:
+
+- Radius memberships, Google AI Ultra sign-in, model labels/ranks, the codemode
+  `api()` lookup and the system-prompt `model` section are PI CLI/TUI/codemode
+  features — the bridge imports none of them;
+- `pi.getAllTools()` now reports each tool's `outputSchema` (additive) — the
+  bridge does not consume it;
+- the 1.8.0 `getShellConfig()` / Windows changes do not apply to the Linux
+  daemon, and this bump changes no package template fields (deps, engines or
+  build script).
+
+The bridge entry-point, model-runtime, session-resume and tool-hook surfaces
+are unchanged, and `sdk-surface.test.ts` passed against the 1.9.1 declarations.
+
+## Static validation: 1.9.1 (2026-12-11)
+
+`scripts/sync-pi-sdk.sh --version 1.9.1` moved both pins from 1.8.0 to 1.9.1
+(the npm registry's latest, not the local PI CLI) and ran the full gate:
+
+| Check | Evidence |
+|---|---|
+| Dependency install | `bridge/node_modules` 1.8.0 → 1.9.1 (`pi-ai`, `pi-coding-agent`, `pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry`, `pi-tui`) |
+| Typecheck | `tsc --noEmit` clean against the 1.9.1 declarations |
+| Bridge suite | 211/211 passed (`sdk-surface`, policy, session, telemetry) |
+| Bundle | rebuilt from source (102.9kb); no source diff because the SDK stays external |
+| Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short -count=1` clean |
+| Daemon install probe | `AURELIA_BRIDGE_INSTALL_PROBE=1` → PASS (fresh install, drift repair, stale-hash rebuild) |
 
 ## Upgrade notes: 1.5.0 → 1.6.1
 
