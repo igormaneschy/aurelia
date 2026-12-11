@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.65.1] - 2026-12-11
+
+### Added
+- **Desktop client in Rune (`desktop-rune/`).** New native Rust client (rune + rune-kit,
+  OpenCode-style shell: sidebar, tabs, transcript, composer card, inspector) speaking the
+  existing IPC protocol via `aurelia-ipc`. Live by default in windowed launches;
+  `--demo` keeps the fake dataset and headless `--snap`/`--tree` stay deterministic.
+  Includes per-session transcripts, attachments upload, downloads, model picker, real
+  cron list/pause/resume/review/delete, ⌘K palette, slash autocomplete and prompt history.
+- **`approval_recorded` in cron IPC payloads.** `/cron list` and `/cron review` now
+  report whether a job is approved; approval itself remains Telegram-only by design.
+
+### Fixed
+- **Cron review in the desktop** renders a job card with the approval state and a
+  copyable `/cron review <id>` command for the private Telegram chat.
+
 ## [0.65.0] - 2026-12-09
 
 ### Added
