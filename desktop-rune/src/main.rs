@@ -141,6 +141,22 @@ struct CronRow {
     schedule: String,
     active: bool,
     next: String,
+    approved: bool,
+}
+
+/// The /cron review payload (commandresult.CronReview) as the transcript card shows it.
+/// Approval itself only happens in the private Telegram chat; the card reports the state and
+/// tells the user where to approve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewCard {
+    id: String,
+    schedule: String,
+    prompt: String,
+    cwd: String,
+    active: bool,
+    last_status: String,
+    next_run_at: String,
+    approved: bool,
 }
 
 /// Where the sidebar footer stands with the daemon.
@@ -169,6 +185,9 @@ struct LiveRun {
 struct Msg {
     user: bool,
     text: String,
+    /// Set for the /cron review reply: the transcript draws the review card instead of the
+    /// raw markdown text, which stays as the fallback when the payload cannot be parsed.
+    review: Option<ReviewCard>,
 }
 
 struct StreamState {
@@ -276,8 +295,8 @@ fn init() -> State {
         renaming: None,
         rename: TextEdit::new(""),
         messages: vec![
-            Msg { user: true, text: "Revisa o hotfix do IPC e me diz o que falta para fechar.".into() },
-            Msg { user: false, text: FAKE_ANSWER.to_owned() },
+            Msg { user: true, text: "Revisa o hotfix do IPC e me diz o que falta para fechar.".into(), review: None },
+            Msg { user: false, text: FAKE_ANSWER.to_owned(), review: None },
         ],
         by_chat: HashMap::new(),
         draft: TextEdit::new(""),
@@ -525,7 +544,7 @@ impl State {
                 }
                 let messages: Vec<Msg> = rows
                     .into_iter()
-                    .map(|row| Msg { user: row.user, text: row.text })
+                    .map(|row| Msg { user: row.user, text: row.text, review: None })
                     .collect();
                 if self.selected_chat() == Some(chat_id) {
                     self.messages = messages;
@@ -540,8 +559,8 @@ impl State {
             UiEvent::StreamStarted { chat_id, text } => {
                 {
                     let transcript = self.transcript_mut(chat_id);
-                    transcript.push(Msg { user: true, text });
-                    transcript.push(Msg { user: false, text: String::new() });
+                    transcript.push(Msg { user: true, text, review: None });
+                    transcript.push(Msg { user: false, text: String::new(), review: None });
                 }
                 let msg = self.transcript_mut(chat_id).len().saturating_sub(1);
                 self.live_run = Some(LiveRun { chat_id, msg });
@@ -727,9 +746,19 @@ impl State {
             UiEvent::CommandDone { chat_id, text, kind, data } => {
                 match kind.as_str() {
                     "cron_list" => self.cron_jobs = parse_cron_list(&data),
+                    "cron_review" => {
+                        let review = parse_cron_review(&data);
+                        if review.is_some() || !text.trim().is_empty() {
+                            self.transcript_mut(chat_id).push(Msg {
+                                user: false,
+                                text: text.clone(),
+                                review,
+                            });
+                        }
+                    }
                     _ => {
                         if !text.trim().is_empty() {
-                            self.transcript_mut(chat_id).push(Msg { user: false, text: text.clone() });
+                            self.transcript_mut(chat_id).push(Msg { user: false, text: text.clone(), review: None });
                         }
                         if kind == "error" {
                             self.notice = Some(text);
@@ -832,17 +861,38 @@ fn parse_cron_list(data: &serde_json::Value) -> Vec<CronRow> {
                 schedule: job["schedule"].as_str().unwrap_or_default().to_owned(),
                 active: job["active"].as_bool().unwrap_or(false),
                 next: job["next_run_at"].as_str().unwrap_or_default().to_owned(),
+                approved: job["approval_recorded"].as_bool().unwrap_or(false),
             }
         })
         .collect()
+}
+
+/// Parses the daemon's /cron review payload (commandresult.CronReview). The review card keeps
+/// the full job id: it is what the Telegram approval command needs.
+fn parse_cron_review(data: &serde_json::Value) -> Option<ReviewCard> {
+    let job = data.get("job")?;
+    let id = job["id"].as_str().unwrap_or_default().to_owned();
+    if id.is_empty() {
+        return None;
+    }
+    Some(ReviewCard {
+        id,
+        schedule: job["schedule"].as_str().unwrap_or_default().to_owned(),
+        prompt: job["prompt"].as_str().unwrap_or_default().to_owned(),
+        cwd: job["cwd"].as_str().unwrap_or_default().to_owned(),
+        active: job["active"].as_bool().unwrap_or(false),
+        last_status: job["last_status"].as_str().unwrap_or_default().to_owned(),
+        next_run_at: job["next_run_at"].as_str().unwrap_or_default().to_owned(),
+        approved: job["approval_recorded"].as_bool().unwrap_or(false),
+    })
 }
 
 fn scene_session(_: &mut State) {}
 
 fn scene_streaming(s: &mut State) {
     s.messages = vec![
-        Msg { user: true, text: "Revisa o hotfix do IPC e resume o que falta para fechar.".into() },
-        Msg { user: false, text: String::new() },
+        Msg { user: true, text: "Revisa o hotfix do IPC e resume o que falta para fechar.".into(), review: None },
+        Msg { user: false, text: String::new(), review: None },
     ];
     let full = FAKE_ANSWER.to_owned();
     let shown = 150.min(full.chars().count());
@@ -867,9 +917,18 @@ fn scene_palette(s: &mut State) {
     open_palette(s);
 }
 
+/// The cron review card with a pending approval, the state a fresh job shows on the desktop.
+fn scene_cron_review(s: &mut State) {
+    let card = demo_review_card(&demo_cron_rows()[0]);
+    s.messages = vec![
+        Msg { user: true, text: format!("/cron review {}", card.id), review: None },
+        Msg { user: false, text: String::new(), review: Some(card) },
+    ];
+}
+
 fn start_streaming(s: &mut State, user_text: String) {
-    s.messages.push(Msg { user: true, text: user_text });
-    s.messages.push(Msg { user: false, text: String::new() });
+    s.messages.push(Msg { user: true, text: user_text, review: None });
+    s.messages.push(Msg { user: false, text: String::new(), review: None });
     let msg = s.messages.len() - 1;
     s.streaming = Some(StreamState { full: FAKE_ANSWER.to_owned(), shown: 0, msg });
 }
@@ -1389,6 +1448,111 @@ fn assistant_block(m: &Msg, i: usize, k: &Kit) -> El {
     Markdown::new(m.text.clone()).on_link(open_link).build(k).key(format!("md-{i}"))
 }
 
+fn review_field(label: &str, value: String, k: &Kit) -> El {
+    row()
+        .w_full()
+        .gap(6.0)
+        .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
+        .child(text(value).font(k.ty.small).color(k.c.text_base).wrap())
+}
+
+/// The approval state card of one cron job. Approval is Telegram-only by design
+/// (cmd/aurelia/cron_cli.go): the card reports the state and points at the private chat.
+fn review_card(card: &ReviewCard, k: &Kit) -> El {
+    let status = format!(
+        "{} · último estado: {}",
+        if card.active { "ativo" } else { "pausado" },
+        if card.last_status.is_empty() { "—" } else { card.last_status.as_str() }
+    );
+    let mut body = col()
+        .w_full()
+        .gap(8.0)
+        .padding(12.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(
+            text(format!("Cron job {}", card.id))
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(review_field("Schedule", card.schedule.clone(), k));
+    if !card.cwd.is_empty() {
+        body = body.child(review_field("CWD", card.cwd.clone(), k));
+    }
+    body = body.child(review_field("Ativo", status, k));
+    if !card.next_run_at.is_empty() {
+        body = body.child(review_field("Próximo run", card.next_run_at.clone(), k));
+    }
+    if !card.prompt.is_empty() {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .child(text("Prompt".to_owned()).font(k.ty.small_medium).color(k.c.text_muted))
+                .child(text(card.prompt.clone()).font(k.ty.small).color(k.c.text_base).wrap()),
+        );
+    }
+    if card.approved {
+        body = body.child(
+            text("✓ Aprovado — pode executar no horário agendado.".to_owned())
+                .font(k.ty.small)
+                .color(k.c.success.fg)
+                .wrap(),
+        );
+        return body.key("review-card");
+    }
+    let command = format!("/cron review {}", card.id);
+    let copy = command.clone();
+    body = body
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .padding(10.0)
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.warning.fg)
+                .child(
+                    text("Aprovação pendente".to_owned())
+                        .font(k.ty.small_medium)
+                        .color(k.c.warning.fg),
+                )
+                .child(
+                    text("Aprove no Telegram, na conversa privada com o bot:".to_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(command).font(k.ty.mono).color(k.c.text_base).wrap())
+                        .child(
+                            Button::new("Copiar comando")
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    tx.copy(copy.clone());
+                                    s.notice = Some("Copiado".into());
+                                })
+                                .build(k)
+                                .key("review-copy"),
+                        ),
+                )
+                .child(
+                    text("É lá que aparece o botão Aprovar (a revisão expira em 5 min).".to_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .wrap(),
+                ),
+        );
+    body.key("review-card")
+}
+
 fn copy_button(text: String, key: String, k: &Kit) -> El {
     IconButton::new(k.glyph.copy)
         .variant(IconButtonVariant::GhostMuted)
@@ -1425,6 +1589,8 @@ fn message_block(m: &Msg, i: usize, retry: bool, k: &Kit) -> El {
         .child(message_label(if m.user { "Você" } else { "Aurelia" }, k));
     if m.user {
         block = block.child(user_block(m, k));
+    } else if let Some(card) = &m.review {
+        block = block.child(review_card(card, k));
     } else {
         block = block.child(assistant_block(m, i, k));
     }
@@ -1874,46 +2040,80 @@ fn generated_row(s: &State, i: usize, k: &Kit) -> El {
 
 /// Sends one `/cron <action> <id>` through the generic command job.
 fn cron_command(s: &mut State, id: &str, action: &str) {
+    if s.live.is_none() {
+        if action == "review" {
+            let rows = demo_cron_rows();
+            let job = rows.iter().find(|job| job.id == id).cloned().unwrap_or(CronRow {
+                id: id.to_owned(),
+                title: String::new(),
+                schedule: String::new(),
+                active: true,
+                next: String::new(),
+                approved: false,
+            });
+            s.messages.push(Msg {
+                user: false,
+                text: String::new(),
+                review: Some(demo_review_card(&job)),
+            });
+        } else {
+            s.notice = Some(format!("cron {action} indisponível no demo"));
+        }
+        return;
+    }
     if let Some(chat_id) = s.selected_chat() {
         s.dispatch(Job::Command { chat_id, text: format!("/cron {action} {id}") });
         s.notice = Some(format!("cron {action} {id}…"));
     }
 }
 
-fn cron_section(s: &State, k: &Kit) -> El {
-    if s.live.is_none() {
-        return col()
-            .w_full()
-            .gap(4.0)
-            .child(
-                text("diário · 09:00 · resumo do backlog".to_owned())
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            )
-            .child(
-                Button::new("Novo cron")
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut State| {
-                        s.notice = Some("Criar cron no demo: indisponível".into())
-                    })
-                    .build(k)
-                    .key("cron-new"),
-            );
+/// The one fake cron row the demo inspector shows; its review exercises the card offline.
+fn demo_cron_rows() -> Vec<CronRow> {
+    vec![CronRow {
+        id: "demo-job-1234".into(),
+        title: "diário · resumo do backlog".into(),
+        schedule: "diário · 09:00".into(),
+        active: true,
+        next: "2026-12-12T09:00:00Z".into(),
+        approved: false,
+    }]
+}
+
+fn demo_review_card(job: &CronRow) -> ReviewCard {
+    ReviewCard {
+        id: job.id.clone(),
+        schedule: job.schedule.clone(),
+        prompt: "Resumo do backlog: issues abertas, PRs pendentes e o que travou ontem.".into(),
+        cwd: "/Users/igormaneschy/aurelia".into(),
+        active: job.active,
+        last_status: "ok".into(),
+        next_run_at: job.next.clone(),
+        approved: job.approved,
     }
+}
+
+fn cron_section(s: &State, k: &Kit) -> El {
+    let demo_rows = if s.live.is_none() { demo_cron_rows() } else { Vec::new() };
+    let jobs: &[CronRow] = if s.live.is_none() { &demo_rows } else { &s.cron_jobs };
     let mut list = col().w_full().gap(6.0);
-    if s.cron_jobs.is_empty() {
+    if jobs.is_empty() {
         list = list.child(
             text("Nenhum cron agendado".to_owned())
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         );
     }
-    for (i, job) in s.cron_jobs.iter().enumerate() {
+    for (i, job) in jobs.iter().enumerate() {
         let id = job.id.clone();
         let toggle_action = if job.active { "pause" } else { "resume" };
         let toggle_label = if job.active { "Pausar" } else { "Retomar" };
-        let detail = format!("{} · {}", job.schedule, if job.active { "ativo" } else { "pausado" });
+        let approval = if job.approved { "Aprovado" } else { "Pendente" };
+        let detail = format!(
+            "{} · {} · {}",
+            job.schedule,
+            if job.active { "ativo" } else { "pausado" },
+            approval
+        );
         let mut actions = row().gap(4.0);
         actions = actions.child(
             Button::new(toggle_label)
@@ -2263,6 +2463,7 @@ fn main() {
             ("inspector", scene_inspector),
             ("palette", scene_palette),
             ("renamed", scene_renamed),
+            ("cron-review", scene_cron_review),
         ],
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
@@ -2615,6 +2816,48 @@ mod tests {
         assert_eq!(rows[1].schedule, "*/5 * * * *");
         assert!(!rows[1].active);
         assert_eq!(rows[1].title, "cron sem prompt");
+    }
+
+    #[test]
+    fn cron_list_approval_recorded_maps_per_job() {
+        let data = serde_json::json!({"jobs": [
+            {"id": "approved", "schedule": "@daily", "prompt": "revisado", "active": true, "approval_recorded": true},
+            {"id": "pending", "schedule": "@daily", "prompt": "novo", "active": true}
+        ]});
+        let rows = parse_cron_list(&data);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].approved, "approval_recorded true maps to an approved row");
+        assert!(!rows[1].approved, "a payload without approval_recorded is pending");
+    }
+
+    #[test]
+    fn cron_review_payload_maps_to_the_card_and_keeps_the_full_id() {
+        let data = serde_json::json!({"job": {
+            "id": "demo-job-1234",
+            "schedule": "diário · 09:00",
+            "prompt": "Resumo do backlog",
+            "cwd": "/Users/igormaneschy/aurelia",
+            "active": true,
+            "last_status": "ok",
+            "next_run_at": "2026-12-12T09:00:00Z"
+        }});
+        let card = parse_cron_review(&data).expect("payload with a job parses");
+        assert_eq!(card.id, "demo-job-1234");
+        assert_eq!(card.schedule, "diário · 09:00");
+        assert_eq!(card.prompt, "Resumo do backlog");
+        assert_eq!(card.cwd, "/Users/igormaneschy/aurelia");
+        assert!(card.active);
+        assert_eq!(card.last_status, "ok");
+        assert_eq!(card.next_run_at, "2026-12-12T09:00:00Z");
+        assert!(!card.approved);
+
+        let approved = serde_json::json!({"job": {"id": "abc", "approval_recorded": true}});
+        let card = parse_cron_review(&approved).expect("approved payload parses");
+        assert!(card.approved);
+        assert_eq!(card.id, "abc");
+
+        assert!(parse_cron_review(&serde_json::json!({"job": {}})).is_none());
+        assert!(parse_cron_review(&serde_json::Value::Null).is_none());
     }
 
     #[test]

@@ -116,4 +116,23 @@ func TestTUICronListOwnerScoped(t *testing.T) {
 	if !ok || len(payload.Jobs) != 1 || payload.Jobs[0].ID != "job-a" {
 		t.Fatalf("payload = %#v", data)
 	}
+	// The seeded job was never reviewed on Telegram, so the payload must carry
+	// approval_recorded=false alongside the job (the desktop renders it as pending).
+	job, err := store.GetJobByOwnerAndID(ctx, owner, "job-a")
+	if err != nil || job == nil {
+		t.Fatalf("GetJobByOwnerAndID: %v", err)
+	}
+	if payload.Jobs[0].ApprovalRecorded != job.ApprovalRecorded {
+		t.Fatalf("approval_recorded = %v, want %v", payload.Jobs[0].ApprovalRecorded, job.ApprovalRecorded)
+	}
+	if payload.Jobs[0].ApprovalRecorded {
+		t.Fatalf("freshly seeded job must not be recorded as approved")
+	}
+	encoded, err := json.Marshal(payload.Jobs[0])
+	if err != nil {
+		t.Fatalf("marshal job: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"id":"job-a"`) {
+		t.Fatalf("json payload lost the job id: %s", encoded)
+	}
 }

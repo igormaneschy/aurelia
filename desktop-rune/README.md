@@ -184,7 +184,12 @@ O que é real desde o P1.2a:
 - Modelo real: o evento `models` alimenta o Select do composer; escolher dispara
   `/model <id>` e o `project_state` seguinte atualiza o chip.
 - Cron real no inspector: `/cron list` parseado (`commandresult.CronList`), Pausar/Retomar,
-  Revisar e Apagar via `/cron`, com refresh da lista após cada ação.
+  Revisar e Apagar via `/cron`, com refresh da lista após cada ação. A linha mostra o
+  estado de aprovação e o Revisar vira um card no transcript.
+- **Aprovação de cron é Telegram-only por design** (`cmd/aurelia/cron_cli.go:253`): só a
+  conversa privada com o bot emite o token de 5 min e o botão Aprovar. O desktop mostra
+  `Aprovado`/`Pendente` e, quando pendente, orienta e copia `/cron review <id>` — não há
+  botão Aprovar no desktop e o IPC/daemon não expõe approve.
 - Comandos slash digitados no composer são roteados como `command` (comandos não levam anexos).
 - Anexos: seletor nativo multi-arquivo, chips com nome/tamanho e remover (limite 10 × 25 MB). No
   NAS o worker faz upload chunked (`upload_file`) e envia só `upload_id`; no socket local envia

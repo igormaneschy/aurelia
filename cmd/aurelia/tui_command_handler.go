@@ -179,12 +179,13 @@ func resolveOwnedCronJob(ctx context.Context, a *app, owner, prefix string) (*cr
 
 func cronJobInfo(job cron.CronJob) commandresult.CronJob {
 	info := commandresult.CronJob{
-		ID:         job.ID,
-		Schedule:   cronSchedule(job),
-		Prompt:     job.Prompt,
-		CWD:        job.Cwd,
-		Active:     job.Active,
-		LastStatus: job.LastStatus,
+		ID:               job.ID,
+		Schedule:         cronSchedule(job),
+		Prompt:           job.Prompt,
+		CWD:              job.Cwd,
+		Active:           job.Active,
+		LastStatus:       job.LastStatus,
+		ApprovalRecorded: job.ApprovalRecorded,
 	}
 	if job.NextRunAt != nil {
 		info.NextRunAt = job.NextRunAt.Format(time.RFC3339)
