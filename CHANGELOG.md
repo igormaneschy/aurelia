@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.65.2] - 2026-12-11
+
+### Changed
+- **PI SDK 1.9.1.** Bridge e daemon passam de `@earendil-works/pi-*` 1.8.0 para 1.9.1;
+  validação estática (tsc, 211 testes do bridge, Go build/vet/test) e probe de
+  instalação passaram. NAS já em 1.9.1.
+
 ## [0.65.1] - 2026-12-11
 
 ### Added
