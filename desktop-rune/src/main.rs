@@ -27,8 +27,8 @@ use rune_kit::shell::{
     SplitView, TabDragState, TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, Toolbar,
 };
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Markdown, Select,
-    SelectState, TextArea, root,
+    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Loader, Markdown,
+    Select, SelectState, TextArea, TextInput, root,
 };
 
 static PLUS: Icon = Icon {
@@ -54,6 +54,20 @@ const COLUMN: f32 = 780.0;
 /// Attachment limits mirrored from the daemon's IPC contract.
 const MAX_ATTACHMENTS: usize = 10;
 const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+/// Slash commands offered by the composer menu and the ⌘K palette, with their PT hints.
+const SLASH: &[(&str, &str)] = &[
+    ("/help", "Ajuda do daemon"),
+    ("/status", "Status do agente"),
+    ("/usage", "Uso de tokens"),
+    ("/model", "Trocar modelo"),
+    ("/cwd", "Diretório de trabalho"),
+    ("/mode", "Modo do agente"),
+    ("/agents", "Perfis de agente"),
+    ("/reset", "Reiniciar o contexto"),
+    ("/new", "Nova sessão"),
+    ("/cron list", "Listar crons"),
+    ("/stop", "Parar o turno"),
+];
 
 const FAKE_ANSWER: &str = r#"## Diagnóstico do hotfix do IPC
 
@@ -164,6 +178,23 @@ struct StreamState {
     msg: usize,
 }
 
+/// One row of the ⌘K palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PaletteItem {
+    Session(i64),
+    Command(&'static str),
+    Action(&'static str),
+}
+
+/// Keyboard navigation with clamp at both ends, shared by the palette and the slash menu.
+fn step_index(current: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cur = current.min(len - 1) as isize;
+    (cur + delta).clamp(0, len as isize - 1) as usize
+}
+
 struct State {
     sidebar: PaneState,
     inspector: PaneState,
@@ -205,6 +236,20 @@ struct State {
     failed_at: Option<usize>,
     /// Text to resend from the "Tentar de novo" button.
     last_failed: Option<String>,
+    /// ⌘K palette: open flag, its query field, and the highlighted row.
+    palette_open: bool,
+    palette_edit: TextEdit,
+    palette_index: usize,
+    /// Highlighted row of the slash autocomplete above the composer.
+    slash_index: usize,
+    /// Draft length when Esc dismissed the slash menu: it stays hidden for that exact text.
+    slash_dismissed_for: usize,
+    /// A file drag is hovering the transcript/composer column.
+    drop_over: bool,
+    /// Live chat whose history is in flight; the transcript shows a muted placeholder.
+    loading_chat: Option<i64>,
+    /// Chat awaiting the "Apagar sessão?" confirmation dialog.
+    confirm_delete: Option<i64>,
 }
 
 fn init() -> State {
@@ -262,6 +307,14 @@ fn init() -> State {
         progress: None,
         failed_at: None,
         last_failed: None,
+        palette_open: false,
+        palette_edit: TextEdit::new(""),
+        palette_index: 0,
+        slash_index: 0,
+        slash_dismissed_for: 0,
+        drop_over: false,
+        loading_chat: None,
+        confirm_delete: None,
     }
 }
 
@@ -307,6 +360,7 @@ impl State {
     fn select(&mut self, id: &str) {
         let changed = self.selected != id;
         self.switch_to(id);
+        self.draft.focused = true;
         if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
             session.unread = 0;
             if session.status == Status::Unread {
@@ -317,6 +371,7 @@ impl State {
             && self.live.is_some()
             && let Some(chat_id) = self.selected_chat()
         {
+            self.loading_chat = Some(chat_id);
             self.dispatch(Job::Open { chat_id });
             self.dispatch(Job::ProjectState { chat_id });
             self.dispatch(Job::FileList { chat_id });
@@ -458,6 +513,8 @@ impl State {
                     self.messages = messages;
                     self.failed_at = None;
                     self.last_failed = None;
+                    self.loading_chat = None;
+                    self.draft.focused = true;
                 } else {
                     self.by_chat.insert(chat_id, messages);
                 }
@@ -543,6 +600,9 @@ impl State {
                 });
             }
             UiEvent::StreamFailed { chat_id, message, retry } => {
+                if self.loading_chat == Some(chat_id) {
+                    self.loading_chat = None;
+                }
                 if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id) {
                     let run = self.live_run.take();
                     let selected = self.selected_chat() == Some(chat_id);
@@ -682,6 +742,9 @@ impl State {
                 self.notice = Some(format!("Download falhou: {message}"));
             }
             UiEvent::Failed { message } => {
+                if self.loading_chat.is_some() {
+                    self.loading_chat = None;
+                }
                 self.notice = Some(message);
             }
         }
@@ -776,6 +839,10 @@ fn scene_inspector(s: &mut State) {
     s.inspector.set_open(true);
 }
 
+fn scene_palette(s: &mut State) {
+    open_palette(s);
+}
+
 fn start_streaming(s: &mut State, user_text: String) {
     s.messages.push(Msg { user: true, text: user_text });
     s.messages.push(Msg { user: false, text: String::new() });
@@ -791,6 +858,10 @@ fn send_draft(s: &mut State) {
         return;
     }
     if s.live.is_some() {
+        if s.loading_chat.is_some() && s.loading_chat == s.selected_chat() {
+            s.notice = Some("Carregando histórico…".into());
+            return;
+        }
         if s.live_run.is_some() {
             if !s.attachments.is_empty() {
                 // Queued prompts carry text only: refuse instead of silently dropping files.
@@ -915,7 +986,163 @@ fn new_session(s: &mut State) {
         unread: 0,
     });
     s.selected = id;
+    s.messages.clear();
     s.notice = Some("Nova sessão criada".into());
+}
+
+// ---------------------------------------------------------------- palette / slash
+
+fn palette_items(s: &State) -> Vec<PaletteItem> {
+    let sessions = s.sessions.iter().map(|session| PaletteItem::Session(session.chat_id));
+    let commands = SLASH.iter().map(|(command, _)| PaletteItem::Command(command));
+    let actions = ["Nova sessão", "Reconectar", "Alternar painel lateral"]
+        .into_iter()
+        .map(PaletteItem::Action);
+    sessions.chain(commands).chain(actions).collect()
+}
+
+fn palette_item_label(s: &State, item: &PaletteItem) -> String {
+    match item {
+        PaletteItem::Session(chat_id) => s
+            .sessions
+            .iter()
+            .find(|session| session.chat_id == *chat_id)
+            .map(|session| session.title.clone())
+            .unwrap_or_default(),
+        PaletteItem::Command(command) => (*command).to_owned(),
+        PaletteItem::Action(action) => (*action).to_owned(),
+    }
+}
+
+fn palette_item_hint(item: &PaletteItem) -> &'static str {
+    match item {
+        PaletteItem::Session(_) => "sessão",
+        PaletteItem::Command(command) => SLASH
+            .iter()
+            .find(|(known, _)| known == command)
+            .map(|(_, hint)| *hint)
+            .unwrap_or("comando"),
+        PaletteItem::Action(_) => "ação",
+    }
+}
+
+/// Case-insensitive substring filter; an empty query keeps every item.
+fn filter_palette(s: &State, items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|item| palette_item_label(s, item).to_lowercase().contains(&query))
+        .collect()
+}
+
+/// The term typed after `/`, while the draft is still a bare command word.
+fn slash_term(draft: &str) -> Option<&str> {
+    let rest = draft.trim_start().strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Slash commands matching the draft's `/term` prefix (empty when the draft is no bare command).
+fn slash_matches(draft: &str) -> Vec<(&'static str, &'static str)> {
+    let Some(term) = slash_term(draft) else { return Vec::new() };
+    let term = term.to_lowercase();
+    SLASH
+        .iter()
+        .copied()
+        .filter(|(command, _)| command.trim_start_matches('/').to_lowercase().starts_with(&term))
+        .collect()
+}
+
+fn slash_open(s: &State) -> bool {
+    !slash_matches(&s.draft.text).is_empty() && s.draft.text.len() != s.slash_dismissed_for
+}
+
+fn accept_slash(s: &mut State, command: &str) {
+    s.draft = TextEdit::new(format!("{command} "));
+    s.draft.focused = true;
+    s.slash_index = 0;
+}
+
+fn open_palette(s: &mut State) {
+    s.palette_open = true;
+    s.palette_edit = TextEdit::new("");
+    s.palette_edit.focused = true;
+    s.palette_index = 0;
+}
+
+fn close_palette(s: &mut State) {
+    s.palette_open = false;
+    s.palette_edit.focused = false;
+    s.draft.focused = true;
+}
+
+fn palette_activate(s: &mut State, item: PaletteItem) {
+    s.palette_open = false;
+    s.palette_edit.focused = false;
+    match item {
+        PaletteItem::Session(chat_id) => {
+            let target = s
+                .sessions
+                .iter()
+                .find(|session| session.chat_id == chat_id)
+                .map(|session| session.id.clone());
+            if let Some(id) = target {
+                s.select(&id);
+            }
+            s.draft.focused = true;
+        }
+        PaletteItem::Command(command) => {
+            if s.live.is_some() {
+                // The composer draft stays intact: a command from the palette is not a send.
+                if let Some(chat_id) = s.selected_chat() {
+                    s.dispatch(Job::Command { chat_id, text: command.to_owned() });
+                }
+                s.draft.focused = true;
+            } else {
+                s.notice = Some(format!("demo: {command}"));
+            }
+        }
+        PaletteItem::Action(action) => {
+            match action {
+                "Nova sessão" => new_session(s),
+                "Reconectar" => s.reconnect(),
+                "Alternar painel lateral" => s.sidebar.toggle(),
+                _ => {}
+            }
+            s.draft.focused = true;
+        }
+    }
+}
+
+/// Removes a session after confirmation, reusing the live/demo close flows.
+fn delete_session(s: &mut State, chat_id: i64) {
+    s.confirm_delete = None;
+    if s.live.is_some() {
+        s.dispatch(Job::DeleteSession { chat_id });
+        s.notice = Some("Apagando sessão…".into());
+        return;
+    }
+    if s.sessions.len() <= 1 {
+        return;
+    }
+    let Some(index) = s.sessions.iter().position(|session| session.chat_id == chat_id) else { return };
+    let removed = s.sessions.remove(index);
+    s.by_chat.remove(&chat_id);
+    if s.selected == removed.id {
+        if let Some(next) = s.sessions.get(index.min(s.sessions.len() - 1)) {
+            let id = next.id.clone();
+            s.switch_to(&id);
+        } else {
+            s.selected.clear();
+            s.messages.clear();
+        }
+    }
+    s.notice = Some("Sessão apagada".into());
 }
 
 fn session_row(s: &State, i: usize, k: &Kit) -> El {
@@ -933,14 +1160,9 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
         .on_close({
             let id = id.clone();
             move |s: &mut State, _| {
-                if s.live.is_some() {
-                    if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
-                        s.dispatch(Job::DeleteSession { chat_id });
-                        s.notice = Some("Fechando sessão…".into());
-                    }
-                    return;
+                if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
+                    s.confirm_delete = Some(chat_id);
                 }
-                s.sessions.retain(|x| x.id != id)
             }
         })
         .on_double_click({
@@ -1069,20 +1291,8 @@ fn tab_select(s: &mut State, id: &str, _: &mut Tx) {
 }
 
 fn tab_close(s: &mut State, id: &str, _: &mut Tx) {
-    if s.live.is_some() {
-        if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
-            s.dispatch(Job::DeleteSession { chat_id });
-            s.notice = Some("Fechando sessão…".into());
-        }
-        return;
-    }
-    if s.sessions.len() <= 1 {
-        return;
-    }
-    let Some(i) = s.sessions.iter().position(|x| x.id == id) else { return };
-    s.sessions.remove(i);
-    if s.selected == id {
-        s.selected = s.sessions[i.min(s.sessions.len() - 1)].id.clone();
+    if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
+        s.confirm_delete = Some(chat_id);
     }
 }
 
@@ -1137,16 +1347,16 @@ fn assistant_block(m: &Msg, i: usize, k: &Kit) -> El {
     Markdown::new(m.text.clone()).on_link(open_link).build(k).key(format!("md-{i}"))
 }
 
-fn copy_button(text: String, k: &Kit) -> El {
+fn copy_button(text: String, key: String, k: &Kit) -> El {
     IconButton::new(k.glyph.copy)
         .variant(IconButtonVariant::GhostMuted)
-        .label("Copiar resposta")
+        .label("Copiar mensagem")
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.copy(text.clone());
             s.notice = Some("Copiado".into());
         })
         .build(k)
-        .key("copy-answer")
+        .key(key)
 }
 
 fn retry_row(k: &Kit) -> El {
@@ -1165,7 +1375,7 @@ fn retry_row(k: &Kit) -> El {
         )
 }
 
-fn message_block(m: &Msg, i: usize, last_assistant: Option<usize>, retry: bool, k: &Kit) -> El {
+fn message_block(m: &Msg, i: usize, retry: bool, k: &Kit) -> El {
     let mut block = col()
         .w_full()
         .gap(6.0)
@@ -1174,22 +1384,45 @@ fn message_block(m: &Msg, i: usize, last_assistant: Option<usize>, retry: bool, 
         block = block.child(user_block(m, k));
     } else {
         block = block.child(assistant_block(m, i, k));
-        if Some(i) == last_assistant && !m.text.is_empty() {
-            block = block.child(row().w_full().child(copy_button(m.text.clone(), k)));
-        }
-        if retry {
-            block = block.child(retry_row(k));
-        }
+    }
+    if !m.text.is_empty() {
+        block = block.child(row().w_full().child(copy_button(m.text.clone(), format!("copy-{i}"), k)));
+    }
+    if retry {
+        block = block.child(retry_row(k));
     }
     block
 }
 
 fn transcript(s: &State, k: &Kit) -> El {
-    let last_assistant = s.messages.iter().rposition(|m| !m.user);
-    let column = s.messages.iter().enumerate().fold(
-        col().w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
-        |c, (i, m)| c.child(message_block(m, i, last_assistant, s.failed_at == Some(i), k)),
-    );
+    let loading = s.loading_chat.is_some() && s.loading_chat == s.selected_chat();
+    let empty = |label: &str, k: &Kit| {
+        col()
+            .w_full()
+            .max_w(COLUMN)
+            .min_w(0.0)
+            .padding(48.0)
+            .items_center()
+            .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_faint))
+    };
+    let column = if s.live.is_some() && s.sessions.is_empty() && !matches!(s.conn, Conn::Connecting) {
+        empty("Nenhuma sessão ainda", k).gap(12.0).child(
+            Button::new("Nova sessão")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut State| new_session(s))
+                .build(k)
+                .key("empty-new"),
+        )
+    } else if loading {
+        empty("Carregando histórico…", k)
+    } else if s.messages.is_empty() {
+        empty("Conversa nova — mande a primeira mensagem.", k)
+    } else {
+        s.messages.iter().enumerate().fold(
+            col().w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
+            |c, (i, m)| c.child(message_block(m, i, s.failed_at == Some(i), k)),
+        )
+    };
     col()
         .key("transcript")
         .w_full()
@@ -1303,29 +1536,122 @@ fn attachment_chips(s: &State, k: &Kit) -> Option<El> {
     Some(list)
 }
 
+/// Stages dropped or picked files under the attachment limits, reporting the outcome.
+fn stage_attachments(s: &mut State, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let candidates: Vec<(PathBuf, u64)> = paths
+        .into_iter()
+        .map(|path| {
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            (path, size)
+        })
+        .collect();
+    let (accepted, error) = fit_attachments(&s.attachments, candidates);
+    let added = accepted.len();
+    s.attachments.extend(accepted);
+    s.notice = Some(match error {
+        Some(error) => error,
+        None => format!("{added} anexo(s) · {}/{MAX_ATTACHMENTS}", s.attachments.len()),
+    });
+}
+
 /// Opens the native multi-file picker and stages the accepted files.
 fn attach_files(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions { title: "Anexar arquivos".into(), ..Default::default() };
     tx.open_files(options, |s: &mut State, result, _: &mut Tx| match result {
-        Ok(Some(paths)) => {
-            let candidates: Vec<(PathBuf, u64)> = paths
-                .into_iter()
-                .map(|path| {
-                    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                    (path, size)
-                })
-                .collect();
-            let (accepted, error) = fit_attachments(&s.attachments, candidates);
-            let added = accepted.len();
-            s.attachments.extend(accepted);
-            s.notice = Some(match error {
-                Some(error) => error,
-                None => format!("{added} anexo(s) · {}/{MAX_ATTACHMENTS}", s.attachments.len()),
-            });
-        }
+        Ok(Some(paths)) => stage_attachments(s, paths),
         Ok(None) => {}
         Err(error) => s.notice = Some(format!("Não foi possível abrir o seletor: {error}")),
     });
+}
+
+fn slash_menu(s: &State, k: &Kit) -> Option<El> {
+    if !slash_open(s) {
+        return None;
+    }
+    let matches = slash_matches(&s.draft.text);
+    let selected = s.slash_index.min(matches.len().saturating_sub(1));
+    let rows = matches.iter().enumerate().fold(col().w_full().gap(1.0), |c, (i, (command, hint))| {
+        let command = *command;
+        let hint = *hint;
+        let mut item = row()
+            .w_full()
+            .px(10.0)
+            .py(5.0)
+            .gap(10.0)
+            .center_y()
+            .radius(k.radius.sm)
+            .on_press(move |s: &mut State, _: &mut Tx| accept_slash(s, command))
+            .child(text(command.to_owned()).font(k.ty.small_medium).color(k.c.text_base))
+            .child(el().grow(1.0))
+            .child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_faint));
+        if i == selected {
+            item = item.fill(k.c.layer_03);
+        }
+        c.child(item)
+    });
+    Some(
+        col()
+            .w_full()
+            .padding(6.0)
+            .gap(2.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(rows),
+    )
+}
+
+fn offline_banner(s: &State, k: &Kit) -> Option<El> {
+    let Conn::Offline { error } = &s.conn else { return None };
+    if s.live.is_none() {
+        return None;
+    }
+    Some(
+        col()
+            .w_full()
+            .gap(6.0)
+            .padding(10.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.danger.fg)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(error.clone()).font(k.ty.small).color(k.c.danger.fg).wrap())
+                    .child(el().grow(1.0))
+                    .child(
+                        Button::new("Reconectar")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.reconnect())
+                            .build(k)
+                            .key("offline-reconnect"),
+                    ),
+            )
+            .child(
+                text("Confira o túnel SSH com o NAS (nas.sock).".to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .wrap(),
+            ),
+    )
+}
+
+fn drop_card(k: &Kit) -> El {
+    row()
+        .w_full()
+        .justify_center()
+        .padding(14.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(text("Solte para anexar".to_owned()).font(k.ty.ui).color(k.c.text_muted))
+        .key("drop-card")
 }
 
 fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
@@ -1336,6 +1662,32 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
         .placeholder("Mensagem para a Aurelia… (Enter envia · Shift+Enter quebra linha)")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if slash_open(s) {
+                let len = slash_matches(&s.draft.text).len();
+                match ev.key {
+                    Key::Down => {
+                        s.slash_index = step_index(s.slash_index, len, 1);
+                        return true;
+                    }
+                    Key::Up => {
+                        s.slash_index = step_index(s.slash_index, len, -1);
+                        return true;
+                    }
+                    Key::Tab | Key::Enter if ev.key == Key::Tab || !ev.mods.shift => {
+                        let index = s.slash_index.min(len.saturating_sub(1));
+                        if let Some((command, _)) = slash_matches(&s.draft.text).get(index) {
+                            let command = *command;
+                            accept_slash(s, command);
+                        }
+                        return true;
+                    }
+                    Key::Escape => {
+                        s.slash_dismissed_for = s.draft.text.len();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             if ev.key == Key::Enter && !ev.mods.shift {
                 send_draft(s);
                 return true;
@@ -1385,6 +1737,15 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
     let mut inner = col().w_full().max_w(COLUMN).min_w(0.0).gap(8.0);
     if !s.queue.is_empty() {
         inner = inner.child(queue_strip(s, k));
+    }
+    if let Some(banner) = offline_banner(s, k) {
+        inner = inner.child(banner);
+    }
+    if let Some(menu) = slash_menu(s, k) {
+        inner = inner.child(menu);
+    }
+    if s.drop_over {
+        inner = inner.child(drop_card(k));
     }
     inner = inner.child(card);
     if let Some(n) = &s.notice {
@@ -1631,6 +1992,119 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
     Toolbar::new().title(title).trailing(trailing)
 }
 
+fn palette_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    if !s.palette_open {
+        return;
+    }
+    let items = filter_palette(s, palette_items(s), &s.palette_edit.text);
+    let selected = s.palette_index.min(items.len().saturating_sub(1));
+    let rows = items.iter().enumerate().fold(col().w_full().gap(1.0), |c, (i, item)| {
+        let item = item.clone();
+        let hint = palette_item_hint(&item);
+        let label = palette_item_label(s, &item);
+        let mut r = row()
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(k.radius.sm)
+            .on_press(move |s: &mut State, _: &mut Tx| palette_activate(s, item.clone()))
+            .child(text(label).font(k.ty.ui).color(k.c.text_base))
+            .child(el().grow(1.0))
+            .child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_faint));
+        if !items.is_empty() && i == selected {
+            r = r.fill(k.c.layer_03);
+        }
+        c.child(r)
+    });
+    let field = TextInput::new(&s.palette_edit)
+        .placeholder("Buscar sessões e comandos…")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.palette_edit)
+        .build(k)
+        .on_key_preview(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if !s.palette_open {
+                return false;
+            }
+            let items = filter_palette(s, palette_items(s), &s.palette_edit.text);
+            match ev.key {
+                Key::Escape => {
+                    close_palette(s);
+                    true
+                }
+                Key::Down => {
+                    s.palette_index = step_index(s.palette_index, items.len(), 1);
+                    true
+                }
+                Key::Up => {
+                    s.palette_index = step_index(s.palette_index, items.len(), -1);
+                    true
+                }
+                Key::Enter if !ev.mods.shift => {
+                    if !items.is_empty() {
+                        let item = items[s.palette_index.min(items.len() - 1)].clone();
+                        palette_activate(s, item);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        })
+        .key("palette-input");
+    let body = col().w_full().gap(10.0).child(field).child(rows);
+    Dialog::new("palette", "Buscar")
+        .open(true)
+        .width(560.0)
+        .height(460.0)
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(body)
+        .on_close(|s: &mut State| close_palette(s))
+        .build(k, layer);
+}
+
+fn confirm_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(chat_id) = s.confirm_delete else { return };
+    let title = s
+        .sessions
+        .iter()
+        .find(|session| session.chat_id == chat_id)
+        .map(|session| session.title.clone())
+        .unwrap_or_default();
+    let body = text(format!("A sessão “{title}” será apagada. Não dá para desfazer."))
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .wrap();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancelar")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(|s: &mut State| s.confirm_delete = None)
+                .build(k)
+                .key("confirm-cancel"),
+        )
+        .child(
+            Button::new("Apagar")
+                .variant(ButtonVariant::Danger)
+                .on_press(move |s: &mut State| delete_session(s, chat_id))
+                .build(k)
+                .key("confirm-delete"),
+        );
+    Dialog::new("confirm-delete", "Apagar sessão?")
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut State| s.confirm_delete = None)
+        .build(k, layer);
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let mut layer = Vec::new();
@@ -1638,9 +2112,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let main = col()
         .w_full()
         .h_full()
+        .on_drop_files(|s: &mut State, files, _: &mut Tx| stage_attachments(s, files.to_vec()))
+        .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.drop_over = over)
         .child(tab_strip(s, k, cx.layout_size("sessions").map(|z| z[0]).or(Some(640.0))))
         .child(transcript(s, k))
         .child(composer(s, k, model_trigger));
+    palette_dialog(s, k, &mut layer);
+    confirm_dialog(s, k, &mut layer);
     let unread = s.sessions.iter().any(|x| x.status == Status::Unread);
     let body = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, k))
@@ -1677,7 +2155,11 @@ fn ms(n: u64) -> std::time::Duration {
     std::time::Duration::from_millis(n)
 }
 
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.confirm_delete.is_some() {
+        s.confirm_delete = None;
+        return true;
+    }
     if shell::is_sidebar_toggle(ev) {
         s.sidebar.toggle();
         return true;
@@ -1691,8 +2173,22 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('k') {
-        s.notice = Some("⌘K: palette no P2".into());
+        if s.palette_open {
+            close_palette(s);
+        } else {
+            open_palette(s);
+        }
         return true;
+    }
+    // Sidebar navigation only while no text field owns the keyboard.
+    if !s.palette_open && !tx.text_focused() && matches!(ev.key, Key::Down | Key::Up) {
+        if let Some(index) = s.sessions.iter().position(|session| session.id == s.selected) {
+            let delta = if ev.key == Key::Down { 1 } else { -1 };
+            let next = step_index(index, s.sessions.len(), delta);
+            let id = s.sessions[next].id.clone();
+            s.select(&id);
+            return true;
+        }
     }
     false
 }
@@ -1706,7 +2202,12 @@ fn main() {
 
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let spec = AppSpec {
-        scenes: &[("session", scene_session), ("streaming", scene_streaming), ("inspector", scene_inspector)],
+        scenes: &[
+            ("session", scene_session),
+            ("streaming", scene_streaming),
+            ("inspector", scene_inspector),
+            ("palette", scene_palette),
+        ],
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll),
@@ -2013,5 +2514,68 @@ mod tests {
         assert!(s.downloading.is_empty());
         assert!(s.download_bytes.get("out.md").is_none());
         assert!(s.notice.unwrap_or_default().contains("/tmp/out.md"));
+    }
+
+    #[test]
+    fn palette_filter_matches_sessions_and_commands_case_insensitively() {
+        let s = init();
+        let items = palette_items(&s);
+        assert_eq!(filter_palette(&s, items.clone(), "").len(), items.len());
+        assert_eq!(filter_palette(&s, items.clone(), "   ").len(), items.len());
+
+        let hits = filter_palette(&s, items.clone(), "HOTFIX");
+        assert!(
+            hits.iter()
+                .any(|item| matches!(item, PaletteItem::Session(chat) if *chat == -9_001_001)),
+            "the session title matches by substring, ignoring case"
+        );
+
+        let commands = filter_palette(&s, items, "/usage");
+        assert_eq!(commands, vec![PaletteItem::Command("/usage")]);
+    }
+
+    #[test]
+    fn slash_menu_filters_by_prefix_and_accept_sets_the_draft() {
+        assert!(slash_matches("/he").iter().any(|(command, _)| *command == "/help"));
+        assert!(slash_matches("/help ").is_empty(), "a space closes the command word");
+        assert!(slash_matches("texto").is_empty());
+        assert!(slash_matches("/zzz").is_empty());
+
+        let mut s = init();
+        s.draft = TextEdit::new("/mo");
+        assert!(slash_open(&s));
+        s.slash_index = 1;
+        accept_slash(&mut s, "/model");
+        assert_eq!(s.draft.text, "/model ");
+        assert!(s.draft.focused);
+        assert!(!slash_open(&s), "accepting inserts the space that closes the menu");
+
+        s.draft = TextEdit::new("/he");
+        s.slash_dismissed_for = s.draft.text.len();
+        assert!(!slash_open(&s), "Esc keeps the menu hidden for that exact draft");
+    }
+
+    #[test]
+    fn step_index_clamps_at_both_ends() {
+        assert_eq!(step_index(0, 3, -1), 0);
+        assert_eq!(step_index(0, 3, 1), 1);
+        assert_eq!(step_index(2, 3, 1), 2);
+        assert_eq!(step_index(9, 3, 1), 2);
+        assert_eq!(step_index(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn loading_history_blocks_send_and_keeps_the_draft() {
+        let (mut s, mut jobs) = live_state();
+        s.loading_chat = Some(DM);
+        s.draft = TextEdit::new("oi");
+        send_draft(&mut s);
+        assert_eq!(s.draft.text, "oi");
+        assert_eq!(s.notice.as_deref(), Some("Carregando histórico…"));
+        assert!(jobs.try_recv().ok().is_none(), "nothing reaches the worker");
+
+        s.apply_bridge(UiEvent::HistoryLoaded { chat_id: DM, rows: Vec::new() });
+        assert!(s.loading_chat.is_none());
+        assert!(s.draft.focused);
     }
 }

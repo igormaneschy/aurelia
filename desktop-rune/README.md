@@ -263,6 +263,32 @@ Backlog priorizado vindo da auditoria do client atual (nada disto está implemen
 - Stick-to-bottom por intenção (não forçado).
 - Status de run em pt-BR.
 
+## P1.2b — usabilidade
+
+Feito nesta lane (19 testes no total):
+
+- **⌘K palette**: Dialog modal com busca (sessões, comandos `/…` com descrição em pt-BR e
+  ações), ↑↓/Enter/Esc no campo, foco devolvido ao composer. Cena `palette` para snapshot.
+- **Autocomplete de `/`** no composer: menu filtrado por prefixo acima do card,
+  ↑↓/Tab/Enter aceitam (Enter não envia nesse estado), Esc dispensa.
+- **Setas ↑↓** trocam de sessão fora do editor (`tx.text_focused()`), com clamp;
+  selecionar/histórico carregado devolve o foco ao composer.
+- **Drop de arquivos** sobre a coluna principal com card "Solte para anexar"
+  (mesma validação de anexos do seletor).
+- **Copiar** em toda mensagem (usuário e assistente), não só na última.
+- **Estados**: "Carregando histórico…" bloqueando o envio sem perder o rascunho;
+  conversa vazia acionável; sem sessões com CTA; banner offline com Reconectar e
+  dica do túnel (sem `launchctl`).
+- **Excluir sessão** pede confirmação em Dialog (Esc cancela).
+
+Não feito: pill "↓ Novas mensagens" no transcript. `on_scroll_offset` do Rune só
+escreve em `Live<T>` (captura), sem visibilidade declarativa dirigida por `Live` no
+`El`; existe `Tx::scroll_to_bottom`, mas sem gatilho de sessão confiável a pill
+ficaria sempre visível ou nunca. Fica para quando a API permitir.
+
+Pendente de validação interativa (o usuário): passe clicando no `--live` —
+⌘K de verdade, anexar/baixar arquivos reais, dropdown de modelo contra o daemon.
+
 ## Estrutura
 
 - `Cargo.toml` — pin do Rune + patches.
