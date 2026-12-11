@@ -321,6 +321,23 @@ fn init() -> State {
 impl State {
     fn dispatch(&self, job: Job) {
         if let Some(bridge) = &self.live {
+            let chat_id = match &job {
+                Job::Open { chat_id }
+                | Job::Send { chat_id, .. }
+                | Job::Cancel { chat_id }
+                | Job::DeleteSession { chat_id }
+                | Job::RenameSession { chat_id, .. }
+                | Job::Command { chat_id, .. }
+                | Job::ProjectState { chat_id }
+                | Job::FileList { chat_id }
+                | Job::Download { chat_id, .. } => Some(*chat_id),
+                Job::Boot | Job::CreateSession { .. } | Job::Models => None,
+            };
+            // Demo sentinel ids (-9001000-n) must never reach the daemon.
+            if chat_id.is_some_and(|id| id < -9_000_009) {
+                eprintln!("[aurelia-rune] job com chat_id demo descartado: {chat_id:?}");
+                return;
+            }
             bridge.send(job);
         }
     }
@@ -1432,7 +1449,9 @@ fn transcript(s: &State, k: &Kit) -> El {
             .items_center()
             .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_faint))
     };
-    let column = if s.live.is_some() && s.sessions.is_empty() && !matches!(s.conn, Conn::Connecting) {
+    let column = if s.live.is_some() && s.sessions.is_empty() && matches!(s.conn, Conn::Connecting) {
+        empty("Conectando ao daemon…", k)
+    } else if s.live.is_some() && s.sessions.is_empty() {
         empty("Nenhuma sessão ainda", k).gap(12.0).child(
             Button::new("Nova sessão")
                 .variant(ButtonVariant::Contrast)
@@ -2282,6 +2301,12 @@ fn main() {
         if let Some(bridge) = init_bridge {
             eprintln!("[aurelia-rune] modo live · socket={}", bridge.socket());
             state.conn = Conn::Connecting;
+            // Live starts empty: the demo session list must never be clickable
+            // (its sentinel chat_ids are rejected by the daemon) before load.
+            state.sessions.clear();
+            state.selected.clear();
+            state.messages.clear();
+            state.by_chat.clear();
             state.live = Some(bridge);
         }
         state
@@ -2386,6 +2411,15 @@ mod tests {
         s.select(&second);
         assert!(s.renaming.is_none());
         assert_eq!(s.sessions[0].title, "Nome digitado");
+    }
+
+    #[test]
+    fn dispatch_drops_demo_sentinel_chat_ids() {
+        let (s, mut jobs) = live_state();
+        s.dispatch(Job::Open { chat_id: -9001001 });
+        assert!(jobs.try_recv().is_err(), "sentinel id must not reach the worker");
+        s.dispatch(Job::Open { chat_id: DM });
+        assert!(jobs.try_recv().is_ok(), "real DM id passes");
     }
 
     #[test]
