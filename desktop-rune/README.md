@@ -12,7 +12,8 @@ Spike isolado do client desktop do Aurelia construído sobre [Rune](https://gith
   quebra linha, fila durante o run);
 - tema **opencode** do próprio repo do Rune (`rune-theme-opencode`), claro e escuro.
 
-Nada aqui toca o daemon: o state é 100% fake. `desktop/` (Tauri atual) e o Go/bridge ficam intactos.
+Sem argumentos nada aqui toca o daemon: o state é 100% fake. `--live` liga o IPC real
+(veja a seção P1 abaixo). `desktop/` (Tauri atual) e o Go/bridge ficam intactos.
 
 ## Rodar
 
@@ -40,10 +41,12 @@ o pill "Aurelia trabalhando…" e a faixa "Na fila: …"; `--scene inspector` ab
 (`inspector.set_open(true)`); `--theme light` renderiza com a metade clara do tema. O tooling headless (`--snap`, `--tree`,
 `--script`) existe sempre em builds `debug`; em `release` exige a feature `tooling` do `rune`.
 
-Testes:
+Testes (11, sem rede):
 
 ```bash
-cargo test    # render headless sem panic + streaming até o fim, drenando a fila
+cargo test    # render headless, streaming até o fim drenando a fila, eventos live
+              # (histórico/falha/cancelamento), dial-failure devolve o draft,
+              # envio sem sessão preserva o texto e a fila guarda o chat de origem
 ```
 
 ## Tema
@@ -113,14 +116,80 @@ Para bumpar:
 - Rename por duplo-clique na sidebar funciona (padrão do `shell.rs`), inclusive persistindo em
   memória.
 
+## P1 — IPC real (`--live` / `--probe`)
+
+Arquitetura:
+
+```
+UI (thread do Rune)                          thread "aurelia-ipc"
+State::dispatch(Job) ──── mpsc ──────▶  tokio current_thread + IpcClient
+State::apply_bridge(UiEvent) ◀────── AppHandle::update
+                                             │ Unix socket (JSON por linha)
+                                             ▼
+                                     aurelia-ipc ─▶ daemon Aurelia (NAS)
+```
+
+- A UI nunca faz I/O: `State` guarda um `Bridge` (fila `mpsc` de `Job`). O worker resolve o
+  socket uma vez, roda `Boot` (`ping` + `sessions` + `run_list` da primeira sessão) e devolve
+  `UiEvent`s via `AppHandle::update`, aplicados por `State::apply_bridge` — método puro, testável
+  sem rede.
+- Streaming: chunks são coalescidos no worker (50 ms, ou no fim do turno) antes de tocar a UI.
+  Respostas curtas chegam como `message` inteira (`StreamMessage`) e substituem o texto streamado.
+- Uma bolha assistant vazia + pill de progresso abrem no `StreamStarted`; `progress` é traduzido
+  para PT (`working` → "Aurelia trabalhando…", `waiting` → "Aguardando o modelo…",
+  `stall_*` → "Sem resposta há Xs…").
+- Cancelar: o botão "Parar" (o Enviar vira Parar durante o run live) manda `run_cancel` e encerra
+  o stream local; a bolha recebe o sufixo `(cancelada)`.
+- Falha de turno: a bolha fica com o texto parcial (ou `_(sem resposta)_`), aparece "Tentar de
+  novo" sob ela (`State.last_failed` reenvia pelo mesmo `send_draft`) e o erro vira notice.
+- Erros nunca derrubam a UI: falha de conexão pinta o footer "NAS · offline — <erro curto>",
+  acende o botão "Reconectar" na toolbar e vira notice. Nenhum texto de launchctl.
+
+Flags:
+
+```bash
+cargo run                      # demo, 100% fake
+cargo run -- --live            # IPC real
+cargo run -- --probe           # round-trip sem UI; exit 0 só com stream_end
+AURELIA_PROBE_TEXT="diz oi" cargo run -- --probe
+```
+
+`--probe` usa o DM `-9000001`: ping, lista de sessões, histórico, um `send` e coleta até
+`stream_end` (timeout 180 s), imprimindo duração, número de chunks e 200 chars da resposta.
+Roda antes de montar a UI.
+
+Resolução do socket (`IpcClient::default_path`):
+
+1. `AURELIA_IPC_SOCKET` (caminho explícito);
+2. `~/.aurelia/nas.sock` quando existe o marcador `~/.aurelia/nas-tunnel.enabled`;
+3. `~/.aurelia/aurelia.sock` (daemon local).
+
+`user_id` = `AURELIA_IPC_USER_ID` ou 0 (o daemon resolve a persona canônica). Cada request usa
+`request_id` `rune-<pid>-<n>`.
+
+Dependência: `aurelia-ipc = { path = "../desktop/crates/aurelia-ipc" }`. O crate é membro do
+workspace de `desktop/`, mas o Cargo aceita path de um pacote de outro workspace (os campos do
+manifesto dela não usam inheritance), então **não há cópia**: é o mesmo client que o Tauri usa e
+drift de protocolo aparece no `cargo check`, não em runtime. `tokio` (rt/time/sync) e `serde`
+entram só para o worker e o parse dos bodies.
+
+O que continua fake mesmo em `--live`:
+
+- Anexos por bytes (`upload_file`, drag & drop) e o diálogo de salvar download — "Baixar" só
+  escreve notice ("Download chega no P1.2").
+- Cron do inspector (fake nos dois modos).
+- ⌘K, criar/renomear/fechar sessão e trocar de modelo (notices "P1.2").
+- Reconexão é manual (botão "Reconectar"); não há retry automático com backoff.
+- Transcript por sessão: trocar de aba limpa e recarrega o histórico; chunks de um turno em
+  outra sessão são ignorados.
+
 ## Roadmap
 
-### P1 — IPC real
+### P1 — IPC real (feito; ver a seção acima)
 
-- Reusar `desktop/crates/aurelia-ipc` (SSH stream local → daemon no NAS) num cliente Rune novo:
-  sessões reais, envio, streaming de verdade via poll/waker.
-- Downloads reais dos arquivos gerados (hoje só notice).
-- Status de conexão real (NAS) no rodapé da sidebar.
+- Sessões, histórico, envio, streaming, cancelamento, projeto e arquivos reais via
+  `desktop/crates/aurelia-ipc`, com status de conexão e latência no rodapé.
+- Falta do P1: downloads com diálogo de salvar, anexos por bytes (upload chunked).
 
 ### P2 — usabilidade
 
@@ -158,6 +227,10 @@ Backlog priorizado vindo da auditoria do client atual (nada disto está implemen
 ## Estrutura
 
 - `Cargo.toml` — pin do Rune + patches.
-- `src/main.rs` — arquivo único (~730 linhas): state, sidebar em seções, abas, transcript
-  centrado com labels e copy, composer em card, inspector, streaming fake, `on_key`, scenes
-  (`session`, `streaming`, `inspector`) e testes.
+- `src/main.rs` (1317 linhas) — state, sidebar em seções, abas, transcript centrado com labels
+  e copy, composer em card, inspector, streaming fake, `on_key`, scenes (`session`,
+  `streaming`, `inspector`) e os testes de UI/estado.
+- `src/bridge.rs` (661 linhas) — worker do IPC: thread `aurelia-ipc`, runtime tokio, fila de
+  `Job`, coalescing de chunks, mapeamento de eventos para `UiEvent` e `Bridge::channel_for_test`.
+- `src/probe.rs` (159 linhas) — `--probe`: round-trip sem UI (ping, sessões, histórico, um
+  `send`), com timeouts de 20 s por request e 180 s para o stream.
