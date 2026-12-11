@@ -2543,7 +2543,22 @@ fn main() {
     if extra.iter().any(|arg| arg == "--probe") {
         probe::run();
     }
-    let live = extra.iter().any(|arg| arg == "--live");
+    // extra_args() filters out the tooling flags it understands, so scan the raw argv.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let live = if argv.iter().any(|arg| arg == "--demo") {
+        false
+    } else if argv.iter().any(|arg| arg == "--live") {
+        true
+    } else {
+        // Daily-driver default: windowed launches are live; headless tooling stays demo.
+        const HEADLESS_FLAGS: [&str; 13] = [
+            "--snap", "--tree", "--script", "--video", "--html", "--strip", "--trace",
+            "--list-scenes", "--list-windows", "--scene", "--theme", "--size", "--frames",
+        ];
+        !argv
+            .iter()
+            .any(|arg| HEADLESS_FLAGS.iter().any(|f| arg == f || arg.starts_with(&format!("{f}="))))
+    };
 
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let spec = AppSpec {

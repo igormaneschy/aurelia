@@ -150,8 +150,9 @@ State::apply_bridge(UiEvent) ◀────── AppHandle::update
 Flags:
 
 ```bash
-cargo run                      # demo, 100% fake
-cargo run -- --live            # IPC real
+cargo run                      # live (janela); demo em headless (--snap/--tree)
+cargo run -- --demo            # demo, 100% fake
+cargo run -- --live            # IPC real (explícito)
 cargo run -- --probe           # round-trip sem UI; exit 0 só com stream_end
 AURELIA_PROBE_TEXT="diz oi" cargo run -- --probe
 ```
