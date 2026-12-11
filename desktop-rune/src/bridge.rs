@@ -8,15 +8,22 @@
 //! the end of the turn), so a fast model does not rebuild the transcript per token.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use base64::Engine;
 use aurelia_ipc::{
-    GeneratedFile, HistoryMessage, IpcClient, IpcError, IpcEvent, IpcMessage, ProgressPayload,
-    ProjectStatePayload, RunInfo, SessionInfo, EVENT_ACK, EVENT_ERROR, EVENT_FILE_LIST,
-    EVENT_HISTORY, EVENT_MESSAGE, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST,
-    EVENT_RUN_STATE, EVENT_SESSIONS, EVENT_STREAM_CHUNK, EVENT_STREAM_END,
+    FileChunkPayload, FileStartPayload, GeneratedFile, HistoryMessage, IpcAttachment,
+    IpcClient, IpcError, IpcEvent, IpcMessage, ProgressPayload, ProjectStatePayload, RunInfo,
+    SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR, EVENT_FILE_CHUNK,
+    EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS,
+    EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST, EVENT_RUN_STATE, EVENT_SESSION_CREATED,
+    EVENT_SESSION_RENAMED, EVENT_SESSIONS, EVENT_STREAM_CHUNK, EVENT_STREAM_END,
+    MAX_ATTACHMENT_BYTES,
 };
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// Coalescing window for `stream_chunk` events (the Tauri client uses 40 ms).
@@ -24,6 +31,20 @@ pub const CHUNK_FLUSH_MS: u64 = 50;
 
 /// Upper bound for a single request/response exchange with the daemon.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Upper bound for one downloaded file, mirroring the Tauri client.
+const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Coalescing window for download progress events.
+const DOWNLOAD_FLUSH_MS: u128 = 100;
+
+/// Best-effort display name for an attachment path.
+fn attachment_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_owned())
+        .unwrap_or_else(|| "anexo".to_owned())
+}
 
 /// Shortest useful form of an error, for the footer and notices.
 pub fn short_error(message: &str) -> String {
@@ -52,15 +73,35 @@ pub struct HistoryRow {
     pub text: String,
 }
 
+/// One provider/model pair from the daemon's `models` event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelEntry {
+    pub provider: String,
+    pub id: String,
+}
+
+/// One generated file, keeping the daemon path needed by downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+}
+
 /// Work the UI hands to the worker thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     Boot,
     Open { chat_id: i64 },
-    Send { chat_id: i64, text: String },
+    Send { chat_id: i64, text: String, attachments: Vec<PathBuf> },
     Cancel { chat_id: i64 },
     ProjectState { chat_id: i64 },
     FileList { chat_id: i64 },
+    CreateSession { name: String },
+    DeleteSession { chat_id: i64 },
+    RenameSession { chat_id: i64, name: String },
+    Models,
+    Command { chat_id: i64, text: String },
+    Download { chat_id: i64, path: String, dest: PathBuf },
 }
 
 /// State changes the worker hands back to the UI thread.
@@ -76,15 +117,24 @@ pub enum UiEvent {
     SessionsLoaded(Vec<SessionRow>),
     HistoryLoaded { chat_id: i64, rows: Vec<HistoryRow> },
     StreamStarted { chat_id: i64, text: String },
-    StreamChunk { text: String },
+    StreamChunk { chat_id: i64, text: String },
     /// Full (non-streamed) reply; replaces whatever was streamed so far.
-    StreamMessage { text: String },
-    StreamProgress { label: String },
+    StreamMessage { chat_id: i64, text: String },
+    StreamProgress { chat_id: i64, label: String },
     StreamDone { chat_id: i64 },
     StreamCancelled { chat_id: i64 },
     StreamFailed { chat_id: i64, message: String, retry: String },
     ProjectLoaded { cwd: String, model: String },
-    FilesLoaded { names: Vec<String> },
+    FilesLoaded(Vec<FileEntry>),
+    ModelsLoaded(Vec<ModelEntry>),
+    SessionCreated { chat_id: i64, name: String },
+    SessionDeleted { chat_id: i64 },
+    SessionRenamed { chat_id: i64, name: String },
+    /// One slash command finished: `kind` mirrors the daemon's structured result.
+    CommandDone { chat_id: i64, text: String, kind: String, data: serde_json::Value },
+    DownloadProgress { path: String, bytes: u64 },
+    DownloadDone { path: String, dest: String },
+    DownloadFailed { path: String, message: String },
     Failed { message: String },
 }
 
@@ -189,6 +239,17 @@ impl Bridge {
         let (jobs, queue) = mpsc::unbounded_channel();
         (Bridge { jobs, socket: "(teste)".to_owned() }, queue)
     }
+}
+
+/// Payload of the daemon's `command_result` event.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CommandEnvelope {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
 }
 
 /// User id sent to the daemon: 0 asks it to resolve the canonical persona.
@@ -330,8 +391,16 @@ impl<P: Fn(UiEvent)> Worker<P> {
                 Job::Open { chat_id } => self.open(chat_id).await,
                 Job::ProjectState { chat_id } => self.project_state(chat_id).await,
                 Job::FileList { chat_id } => self.file_list(chat_id).await,
-                Job::Send { chat_id, text } => self.stream_turn(&mut jobs, chat_id, text).await,
+                Job::Send { chat_id, text, attachments } => {
+                    self.stream_turn(&mut jobs, chat_id, text, attachments).await
+                }
                 Job::Cancel { chat_id } => self.cancel(chat_id).await,
+                Job::CreateSession { name } => self.create_session(name).await,
+                Job::DeleteSession { chat_id } => self.delete_session(chat_id).await,
+                Job::RenameSession { chat_id, name } => self.rename_session(chat_id, name).await,
+                Job::Models => self.models().await,
+                Job::Command { chat_id, text } => self.command(chat_id, text).await,
+                Job::Download { chat_id, path, dest } => self.download(chat_id, path, dest).await,
             }
         }
     }
@@ -445,19 +514,16 @@ impl<P: Fn(UiEvent)> Worker<P> {
             Err(error) => return self.report("file_list", &error),
         };
         match parse_event::<Vec<GeneratedFile>>(&events, EVENT_FILE_LIST) {
-            Ok(files) => self.emit(UiEvent::FilesLoaded {
-                names: files
+            Ok(files) => self.emit(UiEvent::FilesLoaded(
+                files
                     .into_iter()
-                    .map(|file| {
-                        if file.name.is_empty() {
-                            file.rel_path
-                        } else {
-                            file.name
-                        }
+                    .filter(|file| !file.rel_path.is_empty() || !file.name.is_empty())
+                    .map(|file| FileEntry {
+                        name: if file.name.is_empty() { file.rel_path.clone() } else { file.name },
+                        path: if file.path.is_empty() { file.rel_path } else { file.path },
                     })
-                    .filter(|name| !name.is_empty())
                     .collect(),
-            }),
+            )),
             Err(message) => self.emit(UiEvent::Failed { message }),
         }
     }
@@ -473,10 +539,23 @@ impl<P: Fn(UiEvent)> Worker<P> {
         }
     }
 
-    async fn stream_turn(&mut self, jobs: &mut UnboundedReceiver<Job>, chat_id: i64, text: String) {
+    async fn stream_turn(
+        &mut self,
+        jobs: &mut UnboundedReceiver<Job>,
+        chat_id: i64,
+        text: String,
+        attachment_paths: Vec<PathBuf>,
+    ) {
         let retry = text.clone();
+        let attachments = match self.prepare_attachments(&attachment_paths).await {
+            Ok(attachments) => attachments,
+            Err(message) => {
+                self.emit(UiEvent::StreamFailed { chat_id, message, retry });
+                return;
+            }
+        };
         let request_id = self.next_request_id();
-        let message = IpcMessage::send(chat_id, user_id(), text.clone(), vec![], vec![], request_id);
+        let message = IpcMessage::send(chat_id, user_id(), text.clone(), vec![], attachments, request_id);
         let mut stream = match self.client.send(&message).await {
             Ok(stream) => stream,
             Err(error) => {
@@ -504,14 +583,14 @@ impl<P: Fn(UiEvent)> Worker<P> {
                 incoming = jobs.recv() => {
                     match incoming {
                         Some(Job::Cancel { chat_id: target }) if target == chat_id => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             self.cancel(chat_id).await;
                             self.emit(UiEvent::StreamCancelled { chat_id });
                             return;
                         }
                         Some(job) => self.deferred.push_back(job),
                         None => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             self.cancel(chat_id).await;
                             return;
                         }
@@ -524,13 +603,13 @@ impl<P: Fn(UiEvent)> Worker<P> {
                     }
                 } => {
                     timer = None;
-                    self.flush(&mut pending);
+                    self.flush(chat_id, &mut pending);
                 }
                 next = stream.next() => {
                     let event = match next {
                         Ok(Some(event)) => event,
                         Ok(None) => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             self.emit(UiEvent::StreamFailed {
                                 chat_id,
                                 message: "A conexão com o daemon foi encerrada.".to_owned(),
@@ -539,7 +618,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
                             return;
                         }
                         Err(error) => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             self.report("stream", &error);
                             self.emit(UiEvent::StreamFailed {
                                 chat_id,
@@ -566,13 +645,13 @@ impl<P: Fn(UiEvent)> Worker<P> {
                             pending.clear();
                             timer = None;
                             if !event.body.is_empty() {
-                                self.emit(UiEvent::StreamMessage { text: event.body.clone() });
+                                self.emit(UiEvent::StreamMessage { chat_id, text: event.body.clone() });
                             }
                         }
                         EVENT_PROGRESS => {
                             if let Ok(progress) = serde_json::from_str::<ProgressPayload>(&event.body) {
                                 let label = progress_label(&progress);
-                                self.emit(UiEvent::StreamProgress { label });
+                                self.emit(UiEvent::StreamProgress { chat_id, label });
                             }
                         }
                         EVENT_RUN_STATE => {
@@ -580,12 +659,12 @@ impl<P: Fn(UiEvent)> Worker<P> {
                                 serde_json::from_str(&event.body).unwrap_or_default();
                             match state["state"].as_str().unwrap_or_default() {
                                 "cancelled" | "canceled" => {
-                                    self.flush(&mut pending);
+                                    self.flush(chat_id, &mut pending);
                                     self.emit(UiEvent::StreamCancelled { chat_id });
                                     return;
                                 }
                                 "failed" => {
-                                    self.flush(&mut pending);
+                                    self.flush(chat_id, &mut pending);
                                     let message = state["error"]
                                         .as_str()
                                         .filter(|error| !error.is_empty())
@@ -601,12 +680,12 @@ impl<P: Fn(UiEvent)> Worker<P> {
                             }
                         }
                         EVENT_STREAM_END => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             self.emit(UiEvent::StreamDone { chat_id });
                             return;
                         }
                         EVENT_ERROR => {
-                            self.flush(&mut pending);
+                            self.flush(chat_id, &mut pending);
                             let message = if event.error.is_empty() {
                                 "erro desconhecido do daemon".to_owned()
                             } else {
@@ -626,12 +705,276 @@ impl<P: Fn(UiEvent)> Worker<P> {
         }
     }
 
-    fn flush(&self, pending: &mut String) {
+    /// Attachments for a send: the NAS socket uploads in chunks, the local socket sends paths.
+    async fn prepare_attachments(&mut self, paths: &[PathBuf]) -> Result<Vec<IpcAttachment>, String> {
+        let mut attachments = Vec::new();
+        for path in paths {
+            let name = attachment_name(path);
+            if self.client.uses_nas_socket() {
+                let size = tokio::fs::metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
+                if size as usize > MAX_ATTACHMENT_BYTES {
+                    return Err(short_error(&format!("Arquivo {name} passou de 25 MB")));
+                }
+                let upload_id = self
+                    .client
+                    .upload_file(&name, "document", "application/octet-stream", path)
+                    .await
+                    .map_err(|error| short_error(&error.to_string()))?;
+                attachments.push(IpcAttachment {
+                    upload_id: Some(upload_id),
+                    path: String::new(),
+                    name: Some(name),
+                });
+            } else {
+                attachments.push(IpcAttachment {
+                    upload_id: None,
+                    path: path.display().to_string(),
+                    name: Some(name),
+                });
+            }
+        }
+        Ok(attachments)
+    }
+
+    async fn create_session(&mut self, name: String) {
+        let request_id = self.next_request_id();
+        let events = match self
+            .request(IpcMessage::session_create(name.clone(), request_id))
+            .await
+        {
+            Ok(events) => events,
+            Err(error) => return self.report("session_create", &error),
+        };
+        match parse_event::<SessionInfo>(&events, EVENT_SESSION_CREATED) {
+            Ok(info) => self.emit(UiEvent::SessionCreated {
+                chat_id: info.chat_id,
+                name: if info.name.is_empty() { name } else { info.name },
+            }),
+            Err(message) => self.emit(UiEvent::Failed { message }),
+        }
+    }
+
+    async fn delete_session(&mut self, chat_id: i64) {
+        let request_id = self.next_request_id();
+        match self
+            .request(IpcMessage::session_delete(chat_id, request_id))
+            .await
+        {
+            Ok(_) => self.emit(UiEvent::SessionDeleted { chat_id }),
+            Err(error) => self.report("session_delete", &error),
+        }
+    }
+
+    async fn rename_session(&mut self, chat_id: i64, name: String) {
+        let request_id = self.next_request_id();
+        let events = match self
+            .request(IpcMessage::session_rename(chat_id, name.clone(), request_id))
+            .await
+        {
+            Ok(events) => events,
+            Err(error) => return self.report("session_rename", &error),
+        };
+        match parse_event::<SessionInfo>(&events, EVENT_SESSION_RENAMED) {
+            Ok(info) => self.emit(UiEvent::SessionRenamed {
+                chat_id: info.chat_id,
+                name: if info.name.is_empty() { name } else { info.name },
+            }),
+            Err(message) => self.emit(UiEvent::Failed { message }),
+        }
+    }
+
+    async fn models(&mut self) {
+        let request_id = self.next_request_id();
+        let events = match self
+            .request(IpcMessage::models(user_id(), request_id))
+            .await
+        {
+            Ok(events) => events,
+            Err(error) => return self.report("models", &error),
+        };
+        match parse_event::<Vec<TuiModelEntry>>(&events, EVENT_MODELS) {
+            Ok(models) => self.emit(UiEvent::ModelsLoaded(
+                models
+                    .into_iter()
+                    .filter(|model| !model.id.is_empty())
+                    .map(|model| ModelEntry { provider: model.provider, id: model.id })
+                    .collect(),
+            )),
+            Err(message) => self.emit(UiEvent::Failed { message }),
+        }
+    }
+
+    async fn command(&mut self, chat_id: i64, text: String) {
+        let request_id = self.next_request_id();
+        let events = match self
+            .request(IpcMessage::command(chat_id, user_id(), text, request_id))
+            .await
+        {
+            Ok(events) => events,
+            Err(error) => {
+                self.report("command", &error);
+                self.emit(UiEvent::CommandDone {
+                    chat_id,
+                    text: short_error(&error.to_string()),
+                    kind: "error".to_owned(),
+                    data: serde_json::Value::Null,
+                });
+                return;
+            }
+        };
+        let mut output = String::new();
+        let mut envelope: Option<CommandEnvelope> = None;
+        for event in &events {
+            match event.msg_type.as_str() {
+                EVENT_MESSAGE => {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(&event.body);
+                }
+                EVENT_COMMAND_RESULT => {
+                    envelope = serde_json::from_str::<CommandEnvelope>(&event.body).ok();
+                }
+                _ => {}
+            }
+        }
+        let payload = envelope.unwrap_or(CommandEnvelope {
+            kind: "text".to_owned(),
+            text: output,
+            data: None,
+        });
+        let kind = if payload.kind.is_empty() { "text".to_owned() } else { payload.kind };
+        self.emit(UiEvent::CommandDone {
+            chat_id,
+            text: payload.text,
+            kind,
+            data: payload.data.unwrap_or(serde_json::Value::Null),
+        });
+    }
+
+    /// Streams a daemon file into `dest`, emitting coalesced progress every 100 ms.
+    async fn download(&mut self, chat_id: i64, path: String, dest: PathBuf) {
+        let request_id = self.next_request_id();
+        let message = IpcMessage::file_download(chat_id, user_id(), path.clone(), request_id);
+        let mut stream = match self.client.send(&message).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.report("file_download", &error);
+                self.emit(UiEvent::DownloadFailed {
+                    path,
+                    message: short_error(&error.to_string()),
+                });
+                return;
+            }
+        };
+        let mut file: Option<tokio::fs::File> = None;
+        let mut written: u64 = 0;
+        let mut last_emit = Instant::now();
+        loop {
+            let event = match stream.next().await {
+                Ok(Some(event)) => event,
+                Ok(None) => {
+                    self.download_failed(&path, &dest, "a conexão com o daemon foi encerrada").await;
+                    return;
+                }
+                Err(error) => {
+                    self.report("file_download", &error);
+                    self.download_failed(&path, &dest, &short_error(&error.to_string())).await;
+                    return;
+                }
+            };
+            match event.msg_type.as_str() {
+                EVENT_FILE_START => {
+                    let start: FileStartPayload =
+                        serde_json::from_str(&event.body).unwrap_or_default();
+                    if start.size <= 0 || start.size as u64 > MAX_DOWNLOAD_BYTES {
+                        let message = format!("ficheiro demasiado grande: {} bytes", start.size);
+                        self.download_failed(&path, &dest, &message).await;
+                        return;
+                    }
+                    match tokio::fs::File::create(&dest).await {
+                        Ok(created) => file = Some(created),
+                        Err(error) => {
+                            let message = format!("não foi possível criar o destino: {error}");
+                            self.download_failed(&path, &dest, &message).await;
+                            return;
+                        }
+                    }
+                    self.emit(UiEvent::DownloadProgress { path: path.clone(), bytes: 0 });
+                }
+                EVENT_FILE_CHUNK => {
+                    let chunk: FileChunkPayload =
+                        serde_json::from_str(&event.body).unwrap_or_default();
+                    let data = match base64::engine::general_purpose::STANDARD.decode(chunk.data.as_bytes()) {
+                        Ok(data) => data,
+                        Err(error) => {
+                            let message = format!("chunk base64 inválido: {error}");
+                            self.download_failed(&path, &dest, &message).await;
+                            return;
+                        }
+                    };
+                    let Some(handle) = file.as_mut() else {
+                        self.download_failed(&path, &dest, "chunk recebido antes de file_start").await;
+                        return;
+                    };
+                    if let Err(error) = handle.write_all(&data).await {
+                        let message = format!("falha ao gravar o ficheiro: {error}");
+                        self.download_failed(&path, &dest, &message).await;
+                        return;
+                    }
+                    written += data.len() as u64;
+                    if written > MAX_DOWNLOAD_BYTES {
+                        self.download_failed(&path, &dest, "download excedeu o limite de 100 MB").await;
+                        return;
+                    }
+                    if last_emit.elapsed().as_millis() >= DOWNLOAD_FLUSH_MS {
+                        last_emit = Instant::now();
+                        self.emit(UiEvent::DownloadProgress { path: path.clone(), bytes: written });
+                    }
+                }
+                EVENT_FILE_END => {
+                    if let Some(mut handle) = file.take()
+                        && let Err(error) = handle.flush().await
+                    {
+                        let message = format!("falha ao terminar o ficheiro: {error}");
+                        self.download_failed(&path, &dest, &message).await;
+                        return;
+                    }
+                    self.emit(UiEvent::DownloadProgress { path: path.clone(), bytes: written });
+                    self.emit(UiEvent::DownloadDone {
+                        path,
+                        dest: dest.display().to_string(),
+                    });
+                    return;
+                }
+                EVENT_ERROR => {
+                    let message = if event.error.is_empty() {
+                        "o daemon recusou o download".to_owned()
+                    } else {
+                        event.error.clone()
+                    };
+                    self.download_failed(&path, &dest, &short_error(&message)).await;
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn download_failed(&self, path: &str, dest: &Path, message: &str) {
+        let _ = tokio::fs::remove_file(dest).await;
+        self.emit(UiEvent::DownloadFailed {
+            path: path.to_owned(),
+            message: message.to_owned(),
+        });
+    }
+
+    fn flush(&self, chat_id: i64, pending: &mut String) {
         if pending.is_empty() {
             return;
         }
         let text = std::mem::take(pending);
-        self.emit(UiEvent::StreamChunk { text });
+        self.emit(UiEvent::StreamChunk { chat_id, text });
     }
 }
 

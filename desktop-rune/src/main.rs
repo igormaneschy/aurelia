@@ -14,16 +14,21 @@
 mod bridge;
 mod probe;
 
-use bridge::{Bridge, Job, SessionRow, UiEvent};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use bridge::{Bridge, Job, ModelEntry, SessionRow, UiEvent};
 use rune::{
-    App, AppSpec, Chrome, Cx, El, Icon, Key, KeyEvent, ScrollSpec, Spring, TextEdit, Tx, col, el, row, text,
+    App, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, ScrollSpec, Spring, TextEdit, Tx,
+    col, el, row, text,
 };
 use rune_kit::shell::{
     self, PaneMotion, PaneState, RowStatus, Sidebar, SidebarPeek, SidebarRow, SidebarSection, SidebarToggle,
     SplitView, TabDragState, TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, Toolbar,
 };
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Markdown, TextArea,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Markdown, Select,
+    SelectState, TextArea, root,
 };
 
 static PLUS: Icon = Icon {
@@ -46,6 +51,9 @@ const ROW: f32 = 45.0;
 const GAP: f32 = 4.0;
 /// The transcript column stops growing here, like OpenCode's reading column.
 const COLUMN: f32 = 780.0;
+/// Attachment limits mirrored from the daemon's IPC contract.
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 
 const FAKE_ANSWER: &str = r#"## Diagnóstico do hotfix do IPC
 
@@ -74,7 +82,7 @@ async fn handshake(conn: &mut Connection) -> Result<(), IpcError> {
 
 Quer que eu abra a PR? Veja também a [nota de arquitetura](https://example.com/aurelia/ipc)."#;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Status {
     Idle,
     Busy,
@@ -92,6 +100,33 @@ struct Session {
     /// `SessionInfo` carries no timestamp.
     detail: String,
     status: Status,
+    /// Replies that arrived while another session was selected.
+    unread: u32,
+}
+
+/// One pending attachment for the next send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attachment {
+    path: PathBuf,
+    name: String,
+    size: u64,
+}
+
+/// One generated file row from the daemon's `file_list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileRow {
+    name: String,
+    path: String,
+}
+
+/// One cron job rendered from `/cron list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CronRow {
+    id: String,
+    title: String,
+    schedule: String,
+    active: bool,
+    next: String,
 }
 
 /// Where the sidebar footer stands with the daemon.
@@ -136,8 +171,13 @@ struct State {
     selected: String,
     renaming: Option<String>,
     rename: TextEdit,
+    /// Transcript of the selected session; other sessions live in `by_chat`.
     messages: Vec<Msg>,
+    /// Per-chat transcripts, including sessions that are not selected.
+    by_chat: HashMap<i64, Vec<Msg>>,
     draft: TextEdit,
+    /// Attachments staged for the next send.
+    attachments: Vec<Attachment>,
     /// Pending prompts while a run is in flight: originating chat id plus text.
     queue: Vec<(i64, String)>,
     streaming: Option<StreamState>,
@@ -148,7 +188,15 @@ struct State {
     live: Option<Bridge>,
     conn: Conn,
     project: Option<Project>,
-    files: Vec<String>,
+    files: Vec<FileRow>,
+    models: Vec<ModelEntry>,
+    model_picker: SelectState,
+    /// Demo-only model label ("claude-opus-4.5" until the user picks another).
+    demo_model: String,
+    cron_jobs: Vec<CronRow>,
+    /// Paths with a download in flight, keyed by the daemon path.
+    downloading: Vec<String>,
+    download_bytes: HashMap<String, u64>,
     /// The live assistant turn in flight, if any.
     live_run: Option<LiveRun>,
     /// Run pill label from progress events.
@@ -167,6 +215,7 @@ fn init() -> State {
         subtitle: subtitle.into(),
         detail: detail.into(),
         status,
+        unread: 0,
     };
     let sessions = vec![
         s("s1", -9_001_000, "DM principal", "~/aurelia", "agora", Status::Unread),
@@ -185,7 +234,9 @@ fn init() -> State {
             Msg { user: true, text: "Revisa o hotfix do IPC e me diz o que falta para fechar.".into() },
             Msg { user: false, text: FAKE_ANSWER.to_owned() },
         ],
+        by_chat: HashMap::new(),
         draft: TextEdit::new(""),
+        attachments: Vec::new(),
         queue: Vec::new(),
         streaming: None,
         notice: None,
@@ -194,7 +245,19 @@ fn init() -> State {
         live: None,
         conn: Conn::Demo,
         project: None,
-        files: vec!["patch-ipc.diff".into(), "relatorio-hotfix.md".into()],
+        files: vec![
+            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into() },
+            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into() },
+        ],
+        models: vec![
+            ModelEntry { provider: "anthropic".into(), id: "claude-opus-4.5".into() },
+            ModelEntry { provider: "openai".into(), id: "gpt-5.2".into() },
+        ],
+        model_picker: SelectState::new(),
+        demo_model: "claude-opus-4.5".into(),
+        cron_jobs: Vec::new(),
+        downloading: Vec::new(),
+        download_bytes: HashMap::new(),
         live_run: None,
         progress: None,
         failed_at: None,
@@ -220,23 +283,73 @@ impl State {
         self.streaming.is_some() || self.live_run.is_some()
     }
 
-    /// Selecting a session: live reloads history/project/files for that chat.
-    fn select(&mut self, id: &str) {
+    /// Parks the current transcript and restores the target session's, without IPC.
+    fn switch_to(&mut self, id: &str) {
         if self.selected == id {
             return;
         }
+        let previous = self.selected_chat();
+        let current = std::mem::take(&mut self.messages);
+        if let Some(chat) = previous {
+            self.by_chat.insert(chat, current);
+        }
         self.selected = id.to_owned();
-        self.messages.clear();
-        self.live_run = None;
+        self.messages = self
+            .selected_chat()
+            .and_then(|chat| self.by_chat.remove(&chat))
+            .unwrap_or_default();
         self.progress = None;
         self.failed_at = None;
         self.last_failed = None;
-        if self.live.is_some()
+    }
+
+    /// Selecting a session: parks the transcript, clears unread and reloads it live.
+    fn select(&mut self, id: &str) {
+        let changed = self.selected != id;
+        self.switch_to(id);
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+            session.unread = 0;
+            if session.status == Status::Unread {
+                session.status = Status::Idle;
+            }
+        }
+        if changed
+            && self.live.is_some()
             && let Some(chat_id) = self.selected_chat()
         {
             self.dispatch(Job::Open { chat_id });
             self.dispatch(Job::ProjectState { chat_id });
             self.dispatch(Job::FileList { chat_id });
+        }
+    }
+
+    /// The transcript of `chat_id`: the live vector when selected, otherwise the parked one.
+    fn transcript_mut(&mut self, chat_id: i64) -> &mut Vec<Msg> {
+        if self.selected_chat() == Some(chat_id) {
+            &mut self.messages
+        } else {
+            self.by_chat.entry(chat_id).or_default()
+        }
+    }
+
+    fn bump_unread(&mut self, chat_id: i64) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+            session.unread = session.unread.saturating_add(1);
+            if session.status == Status::Idle {
+                session.status = Status::Unread;
+            }
+        }
+    }
+
+    fn mark_running(&mut self, chat_id: i64, running: bool) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+            session.status = if running {
+                Status::Busy
+            } else if session.unread > 0 {
+                Status::Unread
+            } else {
+                Status::Idle
+            };
         }
     }
 
@@ -262,7 +375,10 @@ impl State {
         while !self.queue.is_empty() {
             let (chat_id, text) = self.queue.remove(0);
             if self.sessions.iter().any(|session| session.chat_id == chat_id) {
-                return vec![Job::Send { chat_id, text }];
+                if text.trim_start().starts_with('/') {
+                    return vec![Job::Command { chat_id, text }];
+                }
+                return vec![Job::Send { chat_id, text, attachments: Vec::new() }];
             }
             self.notice = Some("Prompt descartado: a sessão foi fechada".into());
         }
@@ -280,6 +396,7 @@ impl State {
                 subtitle: row.subtitle,
                 detail: String::new(),
                 status: if row.busy { Status::Busy } else { Status::Idle },
+                unread: 0,
             })
             .collect();
         if self.sessions.is_empty() {
@@ -303,6 +420,8 @@ impl State {
             Job::Open { chat_id },
             Job::ProjectState { chat_id },
             Job::FileList { chat_id },
+            Job::Models,
+            Job::Command { chat_id, text: "/cron list".into() },
         ]
     }
 
@@ -328,46 +447,62 @@ impl State {
             }
             UiEvent::SessionsLoaded(rows) => follow.extend(self.apply_sessions(rows)),
             UiEvent::HistoryLoaded { chat_id, rows } => {
-                if self.selected_chat() != Some(chat_id) || self.live_run.is_some() {
+                if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id) {
                     return follow;
                 }
-                self.messages = rows
+                let messages: Vec<Msg> = rows
                     .into_iter()
                     .map(|row| Msg { user: row.user, text: row.text })
                     .collect();
-                self.failed_at = None;
-                self.last_failed = None;
+                if self.selected_chat() == Some(chat_id) {
+                    self.messages = messages;
+                    self.failed_at = None;
+                    self.last_failed = None;
+                } else {
+                    self.by_chat.insert(chat_id, messages);
+                }
             }
             UiEvent::StreamStarted { chat_id, text } => {
-                if self.selected_chat() != Some(chat_id) {
+                {
+                    let transcript = self.transcript_mut(chat_id);
+                    transcript.push(Msg { user: true, text });
+                    transcript.push(Msg { user: false, text: String::new() });
+                }
+                let msg = self.transcript_mut(chat_id).len().saturating_sub(1);
+                self.live_run = Some(LiveRun { chat_id, msg });
+                self.mark_running(chat_id, true);
+                self.attachments.clear();
+                if self.selected_chat() == Some(chat_id) {
+                    self.progress = Some("Aurelia trabalhando…".to_owned());
+                    self.failed_at = None;
+                    self.last_failed = None;
+                }
+            }
+            UiEvent::StreamChunk { chat_id, text } => {
+                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
                     return follow;
                 }
-                self.messages.push(Msg { user: true, text });
-                self.messages.push(Msg { user: false, text: String::new() });
-                let msg = self.messages.len() - 1;
-                self.live_run = Some(LiveRun { chat_id, msg });
-                self.progress = Some("Aurelia trabalhando…".to_owned());
-                self.failed_at = None;
-                self.last_failed = None;
-            }
-            UiEvent::StreamChunk { text } => {
-                let Some(msg) = self.live_run.as_ref().map(|run| run.msg) else {
-                    return follow;
-                };
-                if let Some(message) = self.messages.get_mut(msg) {
+                let msg = self.live_run.as_ref().map(|run| run.msg).unwrap_or_default();
+                if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
                     message.text.push_str(&text);
                 }
+                if self.selected_chat() != Some(chat_id) {
+                    self.bump_unread(chat_id);
+                }
             }
-            UiEvent::StreamMessage { text } => {
-                let Some(msg) = self.live_run.as_ref().map(|run| run.msg) else {
+            UiEvent::StreamMessage { chat_id, text } => {
+                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
                     return follow;
-                };
-                if let Some(message) = self.messages.get_mut(msg) {
+                }
+                let msg = self.live_run.as_ref().map(|run| run.msg).unwrap_or_default();
+                if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
                     message.text = text;
                 }
             }
-            UiEvent::StreamProgress { label } => {
-                if self.live_run.is_some() {
+            UiEvent::StreamProgress { chat_id, label } => {
+                if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id)
+                    && self.selected_chat() == Some(chat_id)
+                {
                     self.progress = Some(label);
                 }
             }
@@ -376,7 +511,12 @@ impl State {
                     return follow;
                 }
                 self.live_run = None;
-                self.progress = None;
+                self.mark_running(chat_id, false);
+                if self.selected_chat() == Some(chat_id) {
+                    self.progress = None;
+                } else {
+                    self.bump_unread(chat_id);
+                }
                 follow.extend(self.drain_queue());
             }
             UiEvent::StreamCancelled { chat_id } => {
@@ -384,7 +524,7 @@ impl State {
                     return follow;
                 }
                 if let Some(LiveRun { msg, .. }) = self.live_run.take()
-                    && let Some(message) = self.messages.get_mut(msg)
+                    && let Some(message) = self.transcript_mut(chat_id).get_mut(msg)
                 {
                     if message.text.is_empty() {
                         message.text = "(cancelada)".to_owned();
@@ -392,7 +532,10 @@ impl State {
                         message.text.push_str("\n\n_(cancelada)_");
                     }
                 }
-                self.progress = None;
+                self.mark_running(chat_id, false);
+                if self.selected_chat() == Some(chat_id) {
+                    self.progress = None;
+                }
                 self.notice = Some(if self.queue.is_empty() {
                     "Resposta cancelada".to_owned()
                 } else {
@@ -402,17 +545,31 @@ impl State {
             UiEvent::StreamFailed { chat_id, message, retry } => {
                 if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id) {
                     let run = self.live_run.take();
-                    self.progress = None;
+                    let selected = self.selected_chat() == Some(chat_id);
+                    if selected {
+                        self.progress = None;
+                    }
                     if let Some(run) = run {
-                        if self.messages.get(run.msg).is_some_and(|msg| msg.text.is_empty())
-                            && let Some(msg) = self.messages.get_mut(run.msg)
+                        if self
+                            .transcript_mut(chat_id)
+                            .get(run.msg)
+                            .is_some_and(|msg| msg.text.is_empty())
+                            && let Some(msg) = self.transcript_mut(chat_id).get_mut(run.msg)
                         {
                             msg.text = "_(sem resposta)_".to_owned();
                         }
-                        self.failed_at = Some(run.msg);
+                        if selected {
+                            self.failed_at = Some(run.msg);
+                        }
                     }
-                    self.last_failed = Some(retry);
-                    self.notice = Some(format!("Falhou: {message}"));
+                    self.mark_running(chat_id, false);
+                    if selected {
+                        self.last_failed = Some(retry);
+                        self.notice = Some(format!("Falhou: {message}"));
+                    } else {
+                        self.bump_unread(chat_id);
+                        self.notice = Some(format!("Falhou em outra sessão: {message}"));
+                    }
                 } else if self.selected_chat() == Some(chat_id) {
                     // The turn never started (dial failure): give the text back, not lose it.
                     self.progress = None;
@@ -429,8 +586,100 @@ impl State {
             UiEvent::ProjectLoaded { cwd, model } => {
                 self.project = Some(Project { cwd, model });
             }
-            UiEvent::FilesLoaded { names } => {
-                self.files = names;
+            UiEvent::FilesLoaded(files) => {
+                self.files = files
+                    .into_iter()
+                    .map(|file| FileRow { name: file.name, path: file.path })
+                    .collect();
+            }
+            UiEvent::ModelsLoaded(models) => {
+                self.models = models;
+            }
+            UiEvent::SessionCreated { chat_id, name } => {
+                if !self.sessions.iter().any(|session| session.chat_id == chat_id) {
+                    self.sessions.push(Session {
+                        id: format!("c{chat_id}"),
+                        chat_id,
+                        title: name,
+                        subtitle: "0 mensagens".into(),
+                        detail: String::new(),
+                        status: Status::Idle,
+                        unread: 0,
+                    });
+                }
+                self.switch_to(&format!("c{chat_id}"));
+                self.notice = Some("Sessão criada".into());
+                follow.extend([
+                    Job::Open { chat_id },
+                    Job::ProjectState { chat_id },
+                    Job::FileList { chat_id },
+                ]);
+            }
+            UiEvent::SessionDeleted { chat_id } => {
+                let was_selected = self.selected_chat() == Some(chat_id);
+                self.sessions.retain(|session| session.chat_id != chat_id);
+                self.by_chat.remove(&chat_id);
+                if was_selected {
+                    self.live_run = None;
+                    self.progress = None;
+                    match self.sessions.first().map(|session| session.id.clone()) {
+                        Some(first) => {
+                            self.switch_to(&first);
+                            if let Some(target) = self.selected_chat() {
+                                follow.extend([
+                                    Job::Open { chat_id: target },
+                                    Job::ProjectState { chat_id: target },
+                                    Job::FileList { chat_id: target },
+                                ]);
+                            }
+                        }
+                        None => {
+                            self.selected.clear();
+                            self.messages.clear();
+                            self.notice = Some("Nenhuma sessão no daemon".into());
+                        }
+                    }
+                }
+            }
+            UiEvent::SessionRenamed { chat_id, name } => {
+                if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+                    session.title = name;
+                }
+            }
+            UiEvent::CommandDone { chat_id, text, kind, data } => {
+                match kind.as_str() {
+                    "cron_list" => self.cron_jobs = parse_cron_list(&data),
+                    _ => {
+                        if !text.trim().is_empty() {
+                            self.transcript_mut(chat_id).push(Msg { user: false, text: text.clone() });
+                        }
+                        if kind == "error" {
+                            self.notice = Some(text);
+                        }
+                        if kind == "model" {
+                            follow.push(Job::ProjectState { chat_id });
+                        }
+                        if kind == "cron_action" {
+                            follow.push(Job::Command { chat_id, text: "/cron list".into() });
+                        }
+                    }
+                }
+            }
+            UiEvent::DownloadProgress { path, bytes } => {
+                self.download_bytes.insert(path.clone(), bytes);
+                if !self.downloading.contains(&path) {
+                    self.downloading.push(path);
+                }
+            }
+            UiEvent::DownloadDone { path, dest } => {
+                self.downloading.retain(|entry| entry != &path);
+                self.download_bytes.remove(&path);
+                self.notice = Some(format!("Salvo em {dest}"));
+            }
+            UiEvent::DownloadFailed { path, message } => {
+                self.downloading.retain(|entry| entry != &path);
+                self.download_bytes.remove(&path);
+                self.notice = Some(format!("Download falhou: {message}"));
             }
             UiEvent::Failed { message } => {
                 self.notice = Some(message);
@@ -438,6 +687,73 @@ impl State {
         }
         follow
     }
+}
+
+fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= MB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes as f64 >= KB {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Filters candidate files against the attachment limits: 10 files, 25 MB each.
+///
+/// Returns the accepted attachments (with their display names) plus a Portuguese error
+/// describing the first rejected file, kept in the notice bar.
+fn fit_attachments(current: &[Attachment], candidates: Vec<(PathBuf, u64)>) -> (Vec<Attachment>, Option<String>) {
+    let mut accepted = Vec::new();
+    let mut error = None;
+    for (path, size) in candidates {
+        if current.len() + accepted.len() >= MAX_ATTACHMENTS {
+            error = Some(format!("Limite de {MAX_ATTACHMENTS} anexos"));
+            break;
+        }
+        let name = attachment_name(&path);
+        if size > MAX_ATTACHMENT_BYTES {
+            error = Some(format!("Arquivo {name} passou de 25 MB"));
+            continue;
+        }
+        accepted.push(Attachment { path, name, size });
+    }
+    (accepted, error)
+}
+
+fn attachment_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_owned())
+        .unwrap_or_else(|| "anexo".to_owned())
+}
+
+/// Parses the daemon's `/cron list` payload (`commandresult.CronList`) into rows.
+fn parse_cron_list(data: &serde_json::Value) -> Vec<CronRow> {
+    let Some(jobs) = data.get("jobs").and_then(|jobs| jobs.as_array()) else {
+        return Vec::new();
+    };
+    jobs.iter()
+        .map(|job| {
+            let prompt = job["prompt"].as_str().unwrap_or_default().trim();
+            let line = prompt.lines().next().unwrap_or_default();
+            let title = if line.chars().count() > 48 {
+                let head: String = line.chars().take(45).collect();
+                format!("{head}...")
+            } else {
+                line.to_owned()
+            };
+            CronRow {
+                id: job["id"].as_str().unwrap_or_default().to_owned(),
+                title: if title.is_empty() { "cron sem prompt".to_owned() } else { title },
+                schedule: job["schedule"].as_str().unwrap_or_default().to_owned(),
+                active: job["active"].as_bool().unwrap_or(false),
+                next: job["next_run_at"].as_str().unwrap_or_default().to_owned(),
+            }
+        })
+        .collect()
 }
 
 fn scene_session(_: &mut State) {}
@@ -476,6 +792,11 @@ fn send_draft(s: &mut State) {
     }
     if s.live.is_some() {
         if s.live_run.is_some() {
+            if !s.attachments.is_empty() {
+                // Queued prompts carry text only: refuse instead of silently dropping files.
+                s.notice = Some("Anexe após o turno atual".into());
+                return;
+            }
             let chat_id = s.selected_chat().unwrap_or(-9_001_000);
             s.queue.push((chat_id, text));
             s.draft = TextEdit::new("");
@@ -487,25 +808,48 @@ fn send_draft(s: &mut State) {
             s.notice = Some("Nenhuma sessão selecionada".into());
             return;
         };
+        if text.starts_with('/') {
+            if !s.attachments.is_empty() {
+                s.notice = Some("Comandos não levam anexos".into());
+                return;
+            }
+            s.draft = TextEdit::new("");
+            s.draft.focused = true;
+            s.notice = None;
+            s.dispatch(Job::Command { chat_id, text });
+            return;
+        }
+        let attachments: Vec<PathBuf> = s.attachments.iter().map(|item| item.path.clone()).collect();
         s.draft = TextEdit::new("");
         s.draft.focused = true;
         s.notice = None;
         s.failed_at = None;
         s.last_failed = None;
-        s.dispatch(Job::Send { chat_id, text });
+        s.dispatch(Job::Send { chat_id, text, attachments });
         return;
     }
+    let demo_attachments = !s.attachments.is_empty();
     if s.streaming.is_some() {
         let chat_id = s.selected_chat().unwrap_or(-9_001_000);
         s.queue.push((chat_id, text));
         s.draft = TextEdit::new("");
         s.draft.focused = true;
-        s.notice = Some("Na fila".into());
+        s.notice = Some(if demo_attachments { "demo: anexos ignorados" } else { "Na fila" }.to_owned());
+        if demo_attachments {
+            s.attachments.clear();
+        }
         return;
     }
     s.draft = TextEdit::new("");
     s.draft.focused = true;
-    s.notice = None;
+    s.notice = if demo_attachments {
+        Some("demo: anexos ignorados".into())
+    } else {
+        None
+    };
+    if demo_attachments {
+        s.attachments.clear();
+    }
     start_streaming(s, text);
 }
 
@@ -554,7 +898,8 @@ fn open_link(s: &mut State, url: &str) {
 
 fn new_session(s: &mut State) {
     if s.live.is_some() {
-        s.notice = Some("Criar sessão chega no P1.2".into());
+        s.dispatch(Job::CreateSession { name: "Nova sessão".into() });
+        s.notice = Some("Criando sessão…".into());
         return;
     }
     s.next_id += 1;
@@ -567,6 +912,7 @@ fn new_session(s: &mut State) {
         subtitle: "~/aurelia".into(),
         detail: "agora".into(),
         status: Status::Idle,
+        unread: 0,
     });
     s.selected = id;
     s.notice = Some("Nova sessão criada".into());
@@ -588,7 +934,10 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
             let id = id.clone();
             move |s: &mut State, _| {
                 if s.live.is_some() {
-                    s.notice = Some("Fechar sessão chega no P1.2".into());
+                    if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
+                        s.dispatch(Job::DeleteSession { chat_id });
+                        s.notice = Some("Fechando sessão…".into());
+                    }
                     return;
                 }
                 s.sessions.retain(|x| x.id != id)
@@ -597,10 +946,6 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
         .on_double_click({
             let id = id.clone();
             move |s: &mut State, _| {
-                if s.live.is_some() {
-                    s.notice = Some("Renomear sessão chega no P1.2".into());
-                    return;
-                }
                 let title = s.sessions.iter().find(|x| x.id == id).map(|x| x.title.clone()).unwrap_or_default();
                 s.rename = TextEdit::new(title);
                 s.rename.anchor = 0;
@@ -619,8 +964,18 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
             |s: &mut State| &mut s.rename,
             |s: &mut State, _| {
                 let (id, title) = (s.renaming.take(), s.rename.text.trim().to_owned());
-                if let Some(x) = s.sessions.iter_mut().find(|x| Some(&x.id) == id.as_ref()).filter(|_| !title.is_empty()) {
-                    x.title = title;
+                if title.is_empty() {
+                    return;
+                }
+                let mut chat_id = None;
+                if let Some(x) = s.sessions.iter_mut().find(|x| Some(&x.id) == id.as_ref()) {
+                    x.title = title.clone();
+                    chat_id = Some(x.chat_id);
+                }
+                if s.live.is_some()
+                    && let Some(chat_id) = chat_id
+                {
+                    s.dispatch(Job::RenameSession { chat_id, name: title });
                 }
             },
             |s: &mut State, _| s.renaming = None,
@@ -715,7 +1070,10 @@ fn tab_select(s: &mut State, id: &str, _: &mut Tx) {
 
 fn tab_close(s: &mut State, id: &str, _: &mut Tx) {
     if s.live.is_some() {
-        s.notice = Some("Fechar sessão chega no P1.2".into());
+        if let Some(chat_id) = s.sessions.iter().find(|x| x.id == id).map(|x| x.chat_id) {
+            s.dispatch(Job::DeleteSession { chat_id });
+            s.notice = Some("Fechando sessão…".into());
+        }
         return;
     }
     if s.sessions.len() <= 1 {
@@ -852,7 +1210,125 @@ fn queue_strip(s: &State, k: &Kit) -> El {
 
 // ---------------------------------------------------------------- composer
 
-fn composer(s: &State, k: &Kit) -> El {
+/// The composer's model chip: a real Select over the daemon catalog (fake in the demo).
+fn model_select(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut labels: Vec<String> = s.models.iter().map(|model| model.id.clone()).collect();
+    if labels.is_empty() {
+        labels.push("modelo".into());
+    }
+    let current = if s.live.is_some() {
+        let live = s.project.as_ref().map(|project| project.model.clone()).unwrap_or_default();
+        if live.is_empty() {
+            None
+        } else if let Some(model) = s
+            .models
+            .iter()
+            .find(|model| live == model.id || live == format!("{}/{}", model.provider, model.id))
+        {
+            Some(model.id.clone())
+        } else {
+            Some(live)
+        }
+    } else if s.demo_model.is_empty() {
+        None
+    } else {
+        Some(s.demo_model.clone())
+    };
+    let label = current.clone().unwrap_or_else(|| "modelo".to_owned());
+    Select::new("model", &labels)
+        .label("Modelo")
+        .placeholder("modelo")
+        .current(current.as_deref())
+        .current_label(Some(label))
+        .open_state(&s.model_picker, |s: &mut State| &mut s.model_picker)
+        .on_choose(|s: &mut State, id: &str, _: &mut Tx| {
+            if s.live.is_some() {
+                if let Some(chat_id) = s.selected_chat() {
+                    s.dispatch(Job::Command { chat_id, text: format!("/model {id}") });
+                    s.notice = Some(format!("Trocando para {id}…"));
+                }
+            } else {
+                s.demo_model = id.to_owned();
+                s.notice = Some(format!("modelo: {id} (demo)"));
+            }
+        })
+        .build(k, layer)
+}
+
+/// Staged attachment chips above the composer field, with the n/10 counter.
+fn attachment_chips(s: &State, k: &Kit) -> Option<El> {
+    if s.attachments.is_empty() {
+        return None;
+    }
+    let mut list = col()
+        .w_full()
+        .gap(3.0)
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(
+                    text(format!("{}/{MAX_ATTACHMENTS}", s.attachments.len()))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
+        );
+    for (i, attachment) in s.attachments.iter().enumerate() {
+        let remove = attachment.path.clone();
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .child(text(attachment.name.clone()).font(k.ty.small).color(k.c.text_muted).wrap())
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(text(human_size(attachment.size)).font(k.ty.small).color(k.c.text_faint))
+                        .child(
+                            IconButton::new(&rune_theme_opencode::icons::XMARK_SMALL)
+                                .variant(IconButtonVariant::GhostMuted)
+                                .label("Remover anexo")
+                                .on_press(move |s: &mut State, _: &mut Tx| {
+                                    s.attachments.retain(|item| item.path != remove)
+                                })
+                                .build(k)
+                                .key(format!("attach-remove-{i}")),
+                        ),
+                ),
+        );
+    }
+    Some(list)
+}
+
+/// Opens the native multi-file picker and stages the accepted files.
+fn attach_files(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions { title: "Anexar arquivos".into(), ..Default::default() };
+    tx.open_files(options, |s: &mut State, result, _: &mut Tx| match result {
+        Ok(Some(paths)) => {
+            let candidates: Vec<(PathBuf, u64)> = paths
+                .into_iter()
+                .map(|path| {
+                    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    (path, size)
+                })
+                .collect();
+            let (accepted, error) = fit_attachments(&s.attachments, candidates);
+            let added = accepted.len();
+            s.attachments.extend(accepted);
+            s.notice = Some(match error {
+                Some(error) => error,
+                None => format!("{added} anexo(s) · {}/{MAX_ATTACHMENTS}", s.attachments.len()),
+            });
+        }
+        Ok(None) => {}
+        Err(error) => s.notice = Some(format!("Não foi possível abrir o seletor: {error}")),
+    });
+}
+
+fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
     let field = TextArea::new(&s.draft)
         .auto_grow(1, 5)
         .plain()
@@ -870,14 +1346,9 @@ fn composer(s: &State, k: &Kit) -> El {
         .key("composer-field");
     let attach = Button::new("Anexar")
         .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.notice = Some("Anexos por bytes chegam no P1.2".into()))
+        .on_press(|s: &mut State, tx: &mut Tx| attach_files(s, tx))
         .build(k)
         .key("attach");
-    let model = Button::new(if s.live.is_some() { "modelo · daemon" } else { "modelo · fake" })
-        .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.notice = Some("Trocar de modelo chega no P1.2".into()))
-        .build(k)
-        .key("model");
     let submit = if s.live_run.is_some() {
         Button::new("Parar")
             .variant(ButtonVariant::Danger)
@@ -896,18 +1367,21 @@ fn composer(s: &State, k: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .child(attach)
-        .child(model)
+        .child(model_trigger)
         .child(el().grow(1.0))
         .child(submit);
-    let card = col()
+    let mut card = col()
         .w_full()
         .padding(10.0)
         .gap(8.0)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
-        .child(field)
-        .child(actions);
+        .child(field);
+    if let Some(chips) = attachment_chips(s, k) {
+        card = card.child(chips);
+    }
+    let card = card.child(actions);
     let mut inner = col().w_full().max_w(COLUMN).min_w(0.0).gap(8.0);
     if !s.queue.is_empty() {
         inner = inner.child(queue_strip(s, k));
@@ -928,20 +1402,158 @@ fn project_field(k: &Kit, label: &str, value: &str) -> El {
         .child(text(value.to_owned()).font(k.ty.ui).color(k.c.text_base).wrap())
 }
 
-fn generated_row(name: &str, k: &Kit) -> El {
+fn generated_row(s: &State, i: usize, k: &Kit) -> El {
+    let file = &s.files[i];
+    let name = file.name.clone();
+    let suggested = file.name.clone();
+    let path = file.path.clone();
+    let live = s.live.is_some();
+    let chat = s.selected_chat();
+    let downloading = s.downloading.iter().any(|entry| entry == &path);
+    let bytes = s.download_bytes.get(&path).copied().unwrap_or(0);
+    let action = if downloading {
+        Button::new(format!("Baixando… {}", human_size(bytes)))
+            .variant(ButtonVariant::Ghost)
+            .disabled(true)
+            .build(k)
+            .key(format!("download-{i}"))
+    } else {
+        Button::new("Baixar")
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if !live {
+                    s.notice = Some("Download no demo: sem arquivo real".into());
+                    return;
+                }
+                let Some(chat_id) = chat else {
+                    s.notice = Some("Nenhuma sessão selecionada".into());
+                    return;
+                };
+                let path = path.clone();
+                let options = FileDialogOptions {
+                    title: "Salvar arquivo".into(),
+                    file_name: Some(suggested.clone()),
+                    ..Default::default()
+                };
+                tx.save_file(options, move |s: &mut State, result, _: &mut Tx| match result {
+                    Ok(Some(dest)) => {
+                        s.dispatch(Job::Download { chat_id, path: path.clone(), dest });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        s.notice = Some(format!("Não foi possível abrir o seletor: {error}"))
+                    }
+                });
+            })
+            .build(k)
+            .key(format!("download-{i}"))
+    };
     row()
         .w_full()
         .py(4.0)
         .gap(8.0)
         .center_y()
         .justify_between()
-        .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_muted))
-        .child(
-            Button::new("Baixar")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut State| s.notice = Some("Download chega no P1.2".into()))
-                .build(k),
-        )
+        .child(text(name).font(k.ty.small).color(k.c.text_muted))
+        .child(action)
+}
+
+/// Sends one `/cron <action> <id>` through the generic command job.
+fn cron_command(s: &mut State, id: &str, action: &str) {
+    if let Some(chat_id) = s.selected_chat() {
+        s.dispatch(Job::Command { chat_id, text: format!("/cron {action} {id}") });
+        s.notice = Some(format!("cron {action} {id}…"));
+    }
+}
+
+fn cron_section(s: &State, k: &Kit) -> El {
+    if s.live.is_none() {
+        return col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                text("diário · 09:00 · resumo do backlog".to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+            .child(
+                Button::new("Novo cron")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut State| {
+                        s.notice = Some("Criar cron no demo: indisponível".into())
+                    })
+                    .build(k)
+                    .key("cron-new"),
+            );
+    }
+    let mut list = col().w_full().gap(6.0);
+    if s.cron_jobs.is_empty() {
+        list = list.child(
+            text("Nenhum cron agendado".to_owned())
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+    }
+    for (i, job) in s.cron_jobs.iter().enumerate() {
+        let id = job.id.clone();
+        let toggle_action = if job.active { "pause" } else { "resume" };
+        let toggle_label = if job.active { "Pausar" } else { "Retomar" };
+        let detail = format!("{} · {}", job.schedule, if job.active { "ativo" } else { "pausado" });
+        let mut actions = row().gap(4.0);
+        actions = actions.child(
+            Button::new(toggle_label)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press({
+                    let id = id.clone();
+                    move |s: &mut State| cron_command(s, &id, toggle_action)
+                })
+                .build(k)
+                .key(format!("cron-{i}-toggle")),
+        );
+        actions = actions.child(
+            Button::new("Revisar")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press({
+                    let id = id.clone();
+                    move |s: &mut State| cron_command(s, &id, "review")
+                })
+                .build(k)
+                .key(format!("cron-{i}-review")),
+        );
+        actions = actions.child(
+            Button::new("Apagar")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut State| cron_command(s, &id, "del"))
+                .build(k)
+                .key(format!("cron-{i}-delete")),
+        );
+        list = list.child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .child(text(job.title.clone()).font(k.ty.small).color(k.c.text_muted).wrap())
+                .child(text(detail).font(k.ty.small).color(k.c.text_faint))
+                .child(actions),
+        );
+    }
+    list = list.child(
+        Button::new("Novo cron")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut State| {
+                s.notice = Some(
+                    "Criar cron pelo desktop ainda não está disponível no daemon (só list/review/pause/resume/del)"
+                        .into(),
+                )
+            })
+            .build(k)
+            .key("cron-new"),
+    );
+    list
 }
 
 fn inspector(s: &State, k: &Kit) -> El {
@@ -960,8 +1572,8 @@ fn inspector(s: &State, k: &Kit) -> El {
             text("Nenhum arquivo ainda".to_owned()).font(k.ty.small).color(k.c.text_faint),
         );
     } else {
-        for name in &s.files {
-            files = files.child(generated_row(name, k));
+        for i in 0..s.files.len() {
+            files = files.child(generated_row(s, i, k));
         }
     }
     col()
@@ -977,7 +1589,7 @@ fn inspector(s: &State, k: &Kit) -> El {
         .child(text("Arquivos gerados".to_owned()).font(k.ty.small_medium).color(k.c.text_muted))
         .child(files)
         .child(text("Cron".to_owned()).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(text("diário · 09:00 · resumo do backlog".to_owned()).font(k.ty.small).color(k.c.text_muted))
+        .child(cron_section(s, k))
 }
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
@@ -1021,14 +1633,16 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
+    let mut layer = Vec::new();
+    let model_trigger = model_select(s, k, &mut layer);
     let main = col()
         .w_full()
         .h_full()
         .child(tab_strip(s, k, cx.layout_size("sessions").map(|z| z[0]).or(Some(640.0))))
         .child(transcript(s, k))
-        .child(composer(s, k));
+        .child(composer(s, k, model_trigger));
     let unread = s.sessions.iter().any(|x| x.status == Status::Unread);
-    SplitView::new(main)
+    let body = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, k))
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector(s, k))
         .toolbar(toolbar(s, k))
@@ -1055,7 +1669,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .spring(Spring::new(0.18, 0.0)),
         )
         .reduced_motion(cx.is_reduced_motion())
-        .build(k)
+        .build(k);
+    root(body, layer)
 }
 
 fn ms(n: u64) -> std::time::Duration {
@@ -1154,6 +1769,7 @@ mod tests {
             subtitle: "0 mensagens".into(),
             detail: String::new(),
             status: Status::Idle,
+            unread: 0,
         }];
         s.selected = format!("c{DM}");
         s.messages.clear();
@@ -1202,26 +1818,26 @@ mod tests {
     fn live_stream_events_fill_the_transcript_and_drain_the_queue() {
         let (mut s, mut jobs) = live_state();
         s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "ping".into() });
-        s.apply_bridge(UiEvent::StreamChunk { text: "po".into() });
-        s.apply_bridge(UiEvent::StreamChunk { text: "ng".into() });
-        s.apply_bridge(UiEvent::StreamProgress { label: "Aguardando o modelo…".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "ng".into() });
+        s.apply_bridge(UiEvent::StreamProgress { chat_id: DM, label: "Aguardando o modelo…".into() });
         assert_eq!(s.messages.len(), 2);
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
         assert_eq!(s.progress.as_deref(), Some("Aguardando o modelo…"));
 
         // A short reply arrives whole and replaces the streamed text.
-        s.apply_bridge(UiEvent::StreamMessage { text: "pong".into() });
+        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, text: "pong".into() });
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
 
         s.queue.push((DM, "próxima".into()));
         let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
         assert!(s.progress.is_none());
         assert!(s.live_run.is_none());
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into() }]);
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new() }]);
         for job in follow {
             s.dispatch(job);
         }
-        assert_eq!(jobs.try_recv().ok(), Some(Job::Send { chat_id: DM, text: "próxima".into() }));
+        assert_eq!(jobs.try_recv().ok(), Some(Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new() }));
     }
 
     #[test]
@@ -1257,7 +1873,7 @@ mod tests {
     fn cancel_appends_the_marker_and_leaves_the_queue() {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "para".into() });
-        s.apply_bridge(UiEvent::StreamChunk { text: "meio".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "meio".into() });
         s.queue.push((DM, "depois".into()));
         s.apply_bridge(UiEvent::StreamCancelled { chat_id: DM });
         let text = s.messages.last().map(|m| m.text.as_str()).unwrap_or_default();
@@ -1303,6 +1919,7 @@ mod tests {
             subtitle: String::new(),
             detail: String::new(),
             status: Status::Idle,
+            unread: 0,
         });
         s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "primeira".into() });
         s.draft = TextEdit::new("enfileirada");
@@ -1313,6 +1930,88 @@ mod tests {
         s.selected = format!("c{other}");
         s.live_run = None;
         let follow = s.drain_queue();
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into() }]);
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new() }]);
+    }
+
+    #[test]
+    fn chunks_for_another_session_land_there_and_mark_it_unread() {
+        let (mut s, _jobs) = live_state();
+        let other = -9_000_002;
+        s.sessions.push(Session {
+            id: format!("c{other}"),
+            chat_id: other,
+            title: "outra".into(),
+            subtitle: String::new(),
+            detail: String::new(),
+            status: Status::Idle,
+            unread: 0,
+        });
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: other, text: "ping".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, text: "ng".into() });
+        assert!(s.messages.is_empty(), "the selected transcript stays untouched");
+        let parked = s.by_chat.get(&other).expect("transcript parked by chat");
+        assert_eq!(parked.last().map(|m| m.text.as_str()), Some("pong"));
+        let session = s.sessions.iter().find(|x| x.chat_id == other).unwrap();
+        assert!(session.unread > 0);
+        // Still running, so the busy dot wins over unread until the turn ends.
+        assert_eq!(session.status, Status::Busy);
+
+        s.apply_bridge(UiEvent::StreamDone { chat_id: other });
+        assert_eq!(s.sessions.iter().find(|x| x.chat_id == other).unwrap().status, Status::Unread);
+
+        s.select(&format!("c{other}"));
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
+        assert_eq!(s.sessions.iter().find(|x| x.chat_id == other).unwrap().unread, 0);
+    }
+
+    #[test]
+    fn attachments_respect_count_and_size_limits() {
+        let candidates: Vec<(PathBuf, u64)> = (0..12)
+            .map(|i| (PathBuf::from(format!("/tmp/f{i}.txt")), 10))
+            .collect();
+        let (accepted, error) = fit_attachments(&[], candidates);
+        assert_eq!(accepted.len(), MAX_ATTACHMENTS);
+        assert_eq!(error.as_deref(), Some("Limite de 10 anexos"));
+
+        let big = vec![(PathBuf::from("/tmp/big.bin"), MAX_ATTACHMENT_BYTES + 1)];
+        let (accepted, error) = fit_attachments(&[], big);
+        assert!(accepted.is_empty());
+        assert!(error.unwrap_or_default().contains("25 MB"));
+
+        let small = vec![(PathBuf::from("/tmp/ok.txt"), 1024)];
+        let (accepted, error) = fit_attachments(&[], small);
+        assert_eq!(accepted.len(), 1);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn cron_list_payload_maps_to_rows() {
+        let data = serde_json::json!({"jobs": [
+            {"id": "abc", "schedule": "@daily", "prompt": "Resumo do backlog\ncom detalhes", "active": true, "next_run_at": "2026-12-12T09:00:00Z"},
+            {"id": "def", "schedule": "*/5 * * * *", "prompt": "", "active": false}
+        ]});
+        let rows = parse_cron_list(&data);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "abc");
+        assert_eq!(rows[0].title, "Resumo do backlog");
+        assert!(rows[0].active);
+        assert_eq!(rows[0].next, "2026-12-12T09:00:00Z");
+        assert_eq!(rows[1].schedule, "*/5 * * * *");
+        assert!(!rows[1].active);
+        assert_eq!(rows[1].title, "cron sem prompt");
+    }
+
+    #[test]
+    fn download_progress_tracks_and_clears_the_row() {
+        let (mut s, _jobs) = live_state();
+        s.apply_bridge(UiEvent::DownloadProgress { path: "out.md".into(), bytes: 0 });
+        s.apply_bridge(UiEvent::DownloadProgress { path: "out.md".into(), bytes: 2048 });
+        assert!(s.downloading.contains(&"out.md".to_owned()));
+        assert_eq!(s.download_bytes.get("out.md").copied(), Some(2048));
+        s.apply_bridge(UiEvent::DownloadDone { path: "out.md".into(), dest: "/tmp/out.md".into() });
+        assert!(s.downloading.is_empty());
+        assert!(s.download_bytes.get("out.md").is_none());
+        assert!(s.notice.unwrap_or_default().contains("/tmp/out.md"));
     }
 }

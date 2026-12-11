@@ -360,6 +360,7 @@ name = "aurelia-desktop-rune"
 version = "0.0.1"
 dependencies = [
  "aurelia-ipc",
+ "base64",
  "rune",
  "rune-kit",
  "rune-theme-opencode",

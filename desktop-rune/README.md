@@ -41,12 +41,14 @@ o pill "Aurelia trabalhando…" e a faixa "Na fila: …"; `--scene inspector` ab
 (`inspector.set_open(true)`); `--theme light` renderiza com a metade clara do tema. O tooling headless (`--snap`, `--tree`,
 `--script`) existe sempre em builds `debug`; em `release` exige a feature `tooling` do `rune`.
 
-Testes (11, sem rede):
+Testes (15, sem rede):
 
 ```bash
 cargo test    # render headless, streaming até o fim drenando a fila, eventos live
               # (histórico/falha/cancelamento), dial-failure devolve o draft,
-              # envio sem sessão preserva o texto e a fila guarda o chat de origem
+              # envio sem sessão preserva o texto, a fila guarda o chat de origem,
+              # chunk em sessão não-selecionada + unread, limites de anexo,
+              # parse do cron list e progresso de download
 ```
 
 ## Tema
@@ -173,15 +175,35 @@ manifesto dela não usam inheritance), então **não há cópia**: é o mesmo cl
 drift de protocolo aparece no `cargo check`, não em runtime. `tokio` (rt/time/sync) e `serde`
 entram só para o worker e o parse dos bodies.
 
-O que continua fake mesmo em `--live`:
+O que é real desde o P1.2a:
 
-- Anexos por bytes (`upload_file`, drag & drop) e o diálogo de salvar download — "Baixar" só
-  escreve notice ("Download chega no P1.2").
-- Cron do inspector (fake nos dois modos).
-- ⌘K, criar/renomear/fechar sessão e trocar de modelo (notices "P1.2").
+- Transcript por sessão (`by_chat`): cada chat tem o seu; chunks de um turno em outra sessão
+  entram no transcript dela e marcam unread, e selecionar zera o unread.
+- CRUD de sessões: "Nova sessão", fechar pela sidebar (sem confirmação ainda), rename por
+  duplo-clique e fechar pela aba mandam `session_create`/`session_delete`/`session_rename`.
+- Modelo real: o evento `models` alimenta o Select do composer; escolher dispara
+  `/model <id>` e o `project_state` seguinte atualiza o chip.
+- Cron real no inspector: `/cron list` parseado (`commandresult.CronList`), Pausar/Retomar,
+  Revisar e Apagar via `/cron`, com refresh da lista após cada ação.
+- Comandos slash digitados no composer são roteados como `command` (comandos não levam anexos).
+- Anexos: seletor nativo multi-arquivo, chips com nome/tamanho e remover (limite 10 × 25 MB). No
+  NAS o worker faz upload chunked (`upload_file`) e envia só `upload_id`; no socket local envia
+  o caminho absoluto, como o Tauri.
+- Download: diálogo de salvar nativo + progresso coalescido (100 ms) na linha do arquivo,
+  gravando em streaming no destino.
+
+O que continua fake/limitado:
+
+- Criar cron pelo desktop: o daemon só expõe list/review/pause/resume/del; o botão "Novo cron"
+  explica a limitação.
+- Thumbnails de anexo (só nome + tamanho), paste e drag & drop.
+- Demo (sem `--live`): downloads e anexos só escrevem notice; o Select de modelo troca apenas o
+  label local.
 - Reconexão é manual (botão "Reconectar"); não há retry automático com backoff.
-- Transcript por sessão: trocar de aba limpa e recarrega o histórico; chunks de um turno em
-  outra sessão são ignorados.
+- Enviar com anexos durante um run ativo é recusado ("Anexe após o turno atual"): a fila carrega
+  só texto.
+- A validação live interativa (envio real, upload, download) não foi exercitada nesta lane; só o
+  boot headless.
 
 ## Roadmap
 
@@ -189,7 +211,24 @@ O que continua fake mesmo em `--live`:
 
 - Sessões, histórico, envio, streaming, cancelamento, projeto e arquivos reais via
   `desktop/crates/aurelia-ipc`, com status de conexão e latência no rodapé.
-- Falta do P1: downloads com diálogo de salvar, anexos por bytes (upload chunked).
+### P1.2a — dados reais (feito; ver a seção acima)
+
+- Transcripts por sessão com unread por chat.
+- CRUD de sessões (criar, renomear, fechar) via IPC.
+- Modelo real no composer (Select + `/model`).
+- Cron real no inspector (list/review/pause/resume/del; **sem create** no daemon).
+- Anexos com upload chunked no NAS e caminho no socket local.
+- Downloads com diálogo de salvar e progresso.
+- Comandos slash roteados pelo composer.
+
+### P1.2b — pendente
+
+- Confirmação ao fechar sessão.
+- Autocomplete visual de slash commands.
+- Formulário de criação de cron (depende do daemon).
+- Thumbnails de anexo e drop/paste.
+- Retry automático com backoff na reconexão.
+- Validação interativa completa no desktop (envio/upload/download reais).
 
 ### P2 — usabilidade
 
@@ -227,10 +266,10 @@ Backlog priorizado vindo da auditoria do client atual (nada disto está implemen
 ## Estrutura
 
 - `Cargo.toml` — pin do Rune + patches.
-- `src/main.rs` (1317 linhas) — state, sidebar em seções, abas, transcript centrado com labels
+- `src/main.rs` (2016 linhas) — state, sidebar em seções, abas, transcript centrado com labels
   e copy, composer em card, inspector, streaming fake, `on_key`, scenes (`session`,
   `streaming`, `inspector`) e os testes de UI/estado.
-- `src/bridge.rs` (661 linhas) — worker do IPC: thread `aurelia-ipc`, runtime tokio, fila de
+- `src/bridge.rs` (1004 linhas) — worker do IPC: thread `aurelia-ipc`, runtime tokio, fila de
   `Job`, coalescing de chunks, mapeamento de eventos para `UiEvent` e `Bridge::channel_for_test`.
 - `src/probe.rs` (159 linhas) — `--probe`: round-trip sem UI (ping, sessões, histórico, um
   `send`), com timeouts de 20 s por request e 180 s para o stream.
