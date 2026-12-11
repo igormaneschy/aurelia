@@ -230,6 +230,9 @@ struct State {
     attachments: Vec<Attachment>,
     /// Pending prompts while a run is in flight: originating chat id plus text.
     queue: Vec<(i64, String)>,
+    /// Prompt-history browsing over this session's sent messages (↑/↓ in the composer).
+    hist_index: Option<usize>,
+    hist_stash: String,
     streaming: Option<StreamState>,
     notice: Option<String>,
     tab_drag: TabDragState,
@@ -322,6 +325,8 @@ fn init() -> State {
         cron_jobs: Vec::new(),
         downloading: Vec::new(),
         download_bytes: HashMap::new(),
+        hist_index: None,
+        hist_stash: String::new(),
         live_run: None,
         progress: None,
         failed_at: None,
@@ -390,6 +395,8 @@ impl State {
         self.progress = None;
         self.failed_at = None;
         self.last_failed = None;
+        self.hist_index = None;
+        self.hist_stash.clear();
     }
 
     /// Selecting a session: parks the transcript, clears unread and reloads it live.
@@ -933,6 +940,48 @@ fn start_streaming(s: &mut State, user_text: String) {
     s.streaming = Some(StreamState { full: FAKE_ANSWER.to_owned(), shown: 0, msg });
 }
 
+/// ↑/↓ prompt history over this session's sent user messages, shell-style.
+/// Returns false when the caret is not on the first/last line (the editor
+/// keeps its own cursor movement) or when there is nothing to step to.
+fn history_step(s: &mut State, dir: i32) -> bool {
+    let entries: Vec<String> = s.messages.iter().filter(|m| m.user).map(|m| m.text.clone()).collect();
+    if entries.is_empty() {
+        return false;
+    }
+    let caret = s.draft.focus.min(s.draft.text.len());
+    if dir < 0 {
+        if s.draft.text[..caret].contains('\n') {
+            return false;
+        }
+        let index = match s.hist_index {
+            None => {
+                s.hist_stash = s.draft.text.clone();
+                entries.len() - 1
+            }
+            Some(i) => i.saturating_sub(1),
+        };
+        s.hist_index = Some(index);
+        s.draft = TextEdit::new(entries[index].clone());
+    } else if dir > 0 {
+        if s.draft.text[caret..].contains('\n') {
+            return false;
+        }
+        let Some(index) = s.hist_index else { return false };
+        if index + 1 >= entries.len() {
+            s.hist_index = None;
+            let stash = std::mem::take(&mut s.hist_stash);
+            s.draft = TextEdit::new(stash);
+        } else {
+            s.hist_index = Some(index + 1);
+            s.draft = TextEdit::new(entries[index + 1].clone());
+        }
+    } else {
+        return false;
+    }
+    s.draft.focused = true;
+    true
+}
+
 /// The one send path: the composer's Enter and the card's Enviar button both land here.
 fn send_draft(s: &mut State) {
     let text = s.draft.text.trim().to_owned();
@@ -940,6 +989,8 @@ fn send_draft(s: &mut State) {
         s.notice = Some("Digite uma mensagem".into());
         return;
     }
+    s.hist_index = None;
+    s.hist_stash.clear();
     if s.live.is_some() {
         if s.loading_chat.is_some() && s.loading_chat == s.selected_chat() {
             s.notice = Some("Carregando histórico…".into());
@@ -1122,31 +1173,65 @@ fn filter_palette(s: &State, items: Vec<PaletteItem>, query: &str) -> Vec<Palett
 }
 
 /// The term typed after `/`, while the draft is still a bare command word.
-fn slash_term(draft: &str) -> Option<&str> {
-    let rest = draft.trim_start().strip_prefix('/')?;
-    if rest.contains(char::is_whitespace) {
-        return None;
-    }
-    Some(rest)
+#[derive(Clone, Debug, PartialEq)]
+struct SlashHit {
+    /// Full draft text after accepting.
+    draft: String,
+    label: String,
+    hint: String,
 }
 
-/// Slash commands matching the draft's `/term` prefix (empty when the draft is no bare command).
-fn slash_matches(draft: &str) -> Vec<(&'static str, &'static str)> {
-    let Some(term) = slash_term(draft) else { return Vec::new() };
-    let term = term.to_lowercase();
-    SLASH
-        .iter()
-        .copied()
-        .filter(|(command, _)| command.trim_start_matches('/').to_lowercase().starts_with(&term))
-        .collect()
+/// Slash completions for the current draft: first the command word, then —
+/// after the space — /cron subcommands or /model ids from the live catalog.
+fn slash_hits(draft: &str, models: &[ModelEntry]) -> Vec<SlashHit> {
+    let trimmed = draft.trim_start();
+    let Some(rest) = trimmed.strip_prefix('/') else { return Vec::new() };
+    if !rest.contains(char::is_whitespace) {
+        let term = rest.to_lowercase();
+        return SLASH
+            .iter()
+            .filter(|(command, _)| command.trim_start_matches('/').to_lowercase().starts_with(&term))
+            .map(|(command, hint)| SlashHit {
+                draft: format!("{command} "),
+                label: (*command).to_owned(),
+                hint: (*hint).to_owned(),
+            })
+            .collect();
+    }
+    let Some((head, arg)) = trimmed.split_once(' ') else { return Vec::new() };
+    if arg.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let arg = arg.to_lowercase();
+    match head {
+        "/cron" => [("list", "Listar jobs"), ("review <id>", "Detalhes + estado de aprovação"), ("pause <id>", "Pausar job"), ("resume <id>", "Retomar job"), ("del <id>", "Apagar job")]
+            .iter()
+            .filter(|(sub, _)| sub.split(' ').next().unwrap_or(sub).starts_with(&arg))
+            .map(|(sub, hint)| SlashHit {
+                draft: format!("/cron {sub} "),
+                label: format!("/cron {sub}"),
+                hint: (*hint).to_owned(),
+            })
+            .collect(),
+        "/model" => models
+            .iter()
+            .filter(|m| m.id.to_lowercase().starts_with(&arg) || m.provider.to_lowercase().starts_with(&arg))
+            .map(|m| SlashHit {
+                draft: format!("/model {}", m.id),
+                label: m.id.clone(),
+                hint: m.provider.clone(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn slash_open(s: &State) -> bool {
-    !slash_matches(&s.draft.text).is_empty() && s.draft.text.len() != s.slash_dismissed_for
+    !slash_hits(&s.draft.text, &s.models).is_empty() && s.draft.text.len() != s.slash_dismissed_for
 }
 
-fn accept_slash(s: &mut State, command: &str) {
-    s.draft = TextEdit::new(format!("{command} "));
+fn accept_slash_hit(s: &mut State, hit: &SlashHit) {
+    s.draft = TextEdit::new(hit.draft.clone());
     s.draft.focused = true;
     s.slash_index = 0;
 }
@@ -1441,11 +1526,11 @@ fn user_block(m: &Msg, k: &Kit) -> El {
         .radius(k.radius.md)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
-        .child(text(m.text.clone()).font(k.ty.body).color(k.c.text_base).wrap())
+        .child(text(m.text.clone()).selectable(true).font(k.ty.body).color(k.c.text_base).wrap())
 }
 
 fn assistant_block(m: &Msg, i: usize, k: &Kit) -> El {
-    Markdown::new(m.text.clone()).on_link(open_link).build(k).key(format!("md-{i}"))
+    Markdown::new(m.text.clone()).on_link(open_link).selectable(true).build(k).key(format!("md-{i}"))
 }
 
 fn review_field(label: &str, value: String, k: &Kit) -> El {
@@ -1453,7 +1538,7 @@ fn review_field(label: &str, value: String, k: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
-        .child(text(value).font(k.ty.small).color(k.c.text_base).wrap())
+        .child(text(value).selectable(true).font(k.ty.small).color(k.c.text_base).wrap())
 }
 
 /// The approval state card of one cron job. Approval is Telegram-only by design
@@ -1789,11 +1874,12 @@ fn slash_menu(s: &State, k: &Kit) -> Option<El> {
     if !slash_open(s) {
         return None;
     }
-    let matches = slash_matches(&s.draft.text);
-    let selected = s.slash_index.min(matches.len().saturating_sub(1));
-    let rows = matches.iter().enumerate().fold(col().w_full().gap(1.0), |c, (i, (command, hint))| {
-        let command = *command;
-        let hint = *hint;
+    let hits = slash_hits(&s.draft.text, &s.models);
+    let selected = s.slash_index.min(hits.len().saturating_sub(1));
+    let rows = hits.iter().enumerate().fold(col().w_full().gap(1.0), |c, (i, hit)| {
+        let label = hit.label.clone();
+        let hint = hit.hint.clone();
+        let hit = hit.clone();
         let mut item = row()
             .w_full()
             .px(10.0)
@@ -1801,10 +1887,10 @@ fn slash_menu(s: &State, k: &Kit) -> Option<El> {
             .gap(10.0)
             .center_y()
             .radius(k.radius.sm)
-            .on_press(move |s: &mut State, _: &mut Tx| accept_slash(s, command))
-            .child(text(command.to_owned()).font(k.ty.small_medium).color(k.c.text_base))
+            .on_press(move |s: &mut State, _: &mut Tx| accept_slash_hit(s, &hit))
+            .child(text(label).font(k.ty.small_medium).color(k.c.text_base))
             .child(el().grow(1.0))
-            .child(text(hint.to_owned()).font(k.ty.small).color(k.c.text_faint));
+            .child(text(hint).font(k.ty.small).color(k.c.text_faint));
         if i == selected {
             item = item.fill(k.c.layer_03);
         }
@@ -1881,7 +1967,8 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
         .on_edit(|s: &mut State| &mut s.draft)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
             if slash_open(s) {
-                let len = slash_matches(&s.draft.text).len();
+                let hits = slash_hits(&s.draft.text, &s.models);
+                let len = hits.len();
                 match ev.key {
                     Key::Down => {
                         s.slash_index = step_index(s.slash_index, len, 1);
@@ -1893,9 +1980,9 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
                     }
                     Key::Tab | Key::Enter if ev.key == Key::Tab || !ev.mods.shift => {
                         let index = s.slash_index.min(len.saturating_sub(1));
-                        if let Some((command, _)) = slash_matches(&s.draft.text).get(index) {
-                            let command = *command;
-                            accept_slash(s, command);
+                        if let Some(hit) = hits.get(index) {
+                            let hit = hit.clone();
+                            accept_slash_hit(s, &hit);
                         }
                         return true;
                     }
@@ -1905,6 +1992,9 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
                     }
                     _ => {}
                 }
+            }
+            if (ev.key == Key::Up && history_step(s, -1)) || (ev.key == Key::Down && history_step(s, 1)) {
+                return true;
             }
             if ev.key == Key::Enter && !ev.mods.shift {
                 send_draft(s);
@@ -2893,23 +2983,71 @@ mod tests {
 
     #[test]
     fn slash_menu_filters_by_prefix_and_accept_sets_the_draft() {
-        assert!(slash_matches("/he").iter().any(|(command, _)| *command == "/help"));
-        assert!(slash_matches("/help ").is_empty(), "a space closes the command word");
-        assert!(slash_matches("texto").is_empty());
-        assert!(slash_matches("/zzz").is_empty());
+        let models = [ModelEntry { provider: "anthropic".into(), id: "claude-opus-4.5".into() }];
+        assert!(slash_hits("/he", &models).iter().any(|h| h.label == "/help"));
+        assert!(slash_hits("/help ", &models).is_empty(), "no second level for /help");
+        assert!(slash_hits("texto", &models).is_empty());
+        assert!(slash_hits("/zzz", &models).is_empty());
+        // Second level: subcommands and model ids after the space.
+        assert!(slash_hits("/cron pa", &models).iter().any(|h| h.label == "/cron pause <id>"));
+        assert_eq!(slash_hits("/cron ", &models).len(), 5);
+        let model_hits = slash_hits("/model cl", &models);
+        assert_eq!(model_hits.len(), 1);
+        assert_eq!(model_hits[0].draft, "/model claude-opus-4.5");
 
         let mut s = init();
         s.draft = TextEdit::new("/mo");
         assert!(slash_open(&s));
         s.slash_index = 1;
-        accept_slash(&mut s, "/model");
+        let hit = slash_hits("/mo", &s.models)
+            .into_iter()
+            .find(|h| h.label == "/model")
+            .expect("/model is a completion for /mo");
+        accept_slash_hit(&mut s, &hit);
         assert_eq!(s.draft.text, "/model ");
         assert!(s.draft.focused);
-        assert!(!slash_open(&s), "accepting inserts the space that closes the menu");
+        assert!(slash_open(&s), "after /model the menu now offers model ids");
 
         s.draft = TextEdit::new("/he");
         s.slash_dismissed_for = s.draft.text.len();
         assert!(!slash_open(&s), "Esc keeps the menu hidden for that exact draft");
+    }
+
+    #[test]
+    fn prompt_history_steps_and_restores_the_stash() {
+        let mut s = init();
+        s.messages = vec![
+            Msg { user: true, text: "primeira".into(), review: None },
+            Msg { user: false, text: "ok".into(), review: None },
+            Msg { user: true, text: "segunda".into(), review: None },
+        ];
+        s.draft = TextEdit::new("rascunho");
+        assert!(history_step(&mut s, -1));
+        assert_eq!(s.draft.text, "segunda");
+        assert!(history_step(&mut s, -1));
+        assert_eq!(s.draft.text, "primeira");
+        assert!(history_step(&mut s, 1));
+        assert_eq!(s.draft.text, "segunda");
+        assert!(history_step(&mut s, 1));
+        assert_eq!(s.draft.text, "rascunho", "down past newest restores the stash");
+        assert!(!history_step(&mut s, 1), "down with no browsing falls through to the editor");
+    }
+
+    #[test]
+    fn transcript_markdown_text_can_be_selected_by_dragging() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        let rect = rt.presented("md-1").expect("assistant markdown is presented").0;
+        let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
+        rt.pointer_down(x + 2.0, y + h / 2.0);
+        rt.pointer_move(x + w - 2.0, y + h / 2.0);
+        rt.pointer_up(x + w - 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.elements().iter().any(|e| e.selected.as_deref().is_some_and(|t| !t.is_empty())),
+            "dragging across the markdown should select some of its text"
+        );
     }
 
     #[test]
