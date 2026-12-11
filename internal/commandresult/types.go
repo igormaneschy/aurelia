@@ -37,13 +37,14 @@ type Usage struct {
 
 // CronJob is one scheduled job in the /cron list payload.
 type CronJob struct {
-	ID         string `json:"id"`
-	Schedule   string `json:"schedule"`
-	Prompt     string `json:"prompt"`
-	CWD        string `json:"cwd,omitempty"`
-	Active     bool   `json:"active"`
-	LastStatus string `json:"last_status,omitempty"`
-	NextRunAt  string `json:"next_run_at,omitempty"`
+	ID               string `json:"id"`
+	Schedule         string `json:"schedule"`
+	Prompt           string `json:"prompt"`
+	CWD              string `json:"cwd,omitempty"`
+	Active           bool   `json:"active"`
+	LastStatus       string `json:"last_status,omitempty"`
+	NextRunAt        string `json:"next_run_at,omitempty"`
+	ApprovalRecorded bool   `json:"approval_recorded,omitempty"`
 }
 
 // CronList is the structured payload for /cron list.
