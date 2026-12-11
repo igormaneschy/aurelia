@@ -551,7 +551,7 @@ Aurelia supports local models via [Ollama](https://ollama.com/) or any OpenAI-co
 | [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md) | NAS personal assistant runbook (systemd, ai-jail, ai-memory, Telegram, desktop tunnel) |
 | [docs/NOTEBOOKLM_MCP.md](docs/NOTEBOOKLM_MCP.md) | NotebookLM/Gemini Notebook MCP integration (dedicated account, master token, read-only tools) |
 | [openspec/changes/archive/2026-11-08-memory-consolidation/](openspec/changes/archive/2026-11-08-memory-consolidation/) | ai-memory-native memory/context consolidation change (archived) |
-| [desktop/README.md](desktop/README.md) | Desktop client (local and NAS/Tailscale modes) |
+| [desktop-rune/README.md](desktop-rune/README.md) | Desktop client em Rune (principal; local via IPC e NAS/Tailscale) |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | macOS local/fallback operations and current NAS pointers |
 | [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | Operational observability guide (debug, metrics, log config) |
 | [.specs/codebase/ARCHITECTURE.md](.specs/codebase/ARCHITECTURE.md) | System architecture and patterns |
@@ -619,4 +619,4 @@ Full guide (authoritative): [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md)
 - Current personal mode: NAS daemon (systemd user service) + Mac desktop over a
   Tailscale SSH streamlocal tunnel + Telegram; the TUI client is disabled. See
   [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md) and
-  [desktop/README.md](desktop/README.md).
+  [desktop-rune/README.md](desktop-rune/README.md).

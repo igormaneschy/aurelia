@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-aurelia-ipc = { path = "../desktop/crates/aurelia-ipc" }
+aurelia-ipc = { path = "crates/aurelia-ipc" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "798164abb7c15878d7cae18970a57f0454314b25", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "798164abb7c15878d7cae18970a57f0454314b25", features = ["markdown"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "798164abb7c15878d7cae18970a57f0454314b25" }
