@@ -358,6 +358,7 @@ impl State {
 
     /// Selecting a session: parks the transcript, clears unread and reloads it live.
     fn select(&mut self, id: &str) {
+        commit_renaming(self);
         let changed = self.selected != id;
         self.switch_to(id);
         self.draft.focused = true;
@@ -1151,6 +1152,27 @@ fn delete_session(s: &mut State, chat_id: i64) {
     s.notice = Some("Sessão apagada".into());
 }
 
+/// Ends a pending sidebar rename: applies the typed title locally and, live,
+/// asks the daemon to rename. Idempotent (second call is a no-op) so the editor's
+/// own submit and our capture/select commits can all fire safely.
+fn commit_renaming(s: &mut State) {
+    let Some(id) = s.renaming.take() else { return };
+    let title = s.rename.text.trim().to_owned();
+    if title.is_empty() {
+        return;
+    }
+    let mut chat_id = None;
+    if let Some(x) = s.sessions.iter_mut().find(|x| x.id == id) {
+        x.title = title.clone();
+        chat_id = Some(x.chat_id);
+    }
+    if s.live.is_some()
+        && let Some(chat_id) = chat_id
+    {
+        s.dispatch(Job::RenameSession { chat_id, name: title });
+    }
+}
+
 fn session_row(s: &State, i: usize, k: &Kit) -> El {
     let session = &s.sessions[i];
     let id = session.id.clone();
@@ -1193,22 +1215,7 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
         r = r.renaming(
             &s.rename,
             |s: &mut State| &mut s.rename,
-            |s: &mut State, _| {
-                let (id, title) = (s.renaming.take(), s.rename.text.trim().to_owned());
-                if title.is_empty() {
-                    return;
-                }
-                let mut chat_id = None;
-                if let Some(x) = s.sessions.iter_mut().find(|x| Some(&x.id) == id.as_ref()) {
-                    x.title = title.clone();
-                    chat_id = Some(x.chat_id);
-                }
-                if s.live.is_some()
-                    && let Some(chat_id) = chat_id
-                {
-                    s.dispatch(Job::RenameSession { chat_id, name: title });
-                }
-            },
+            |s: &mut State, _| commit_renaming(s),
             |s: &mut State, _| s.renaming = None,
         );
     }
@@ -1342,7 +1349,7 @@ fn tab_strip(s: &State, k: &Kit, width: Option<f32>) -> El {
         .on_close(tab_close)
         .on_reorder(tab_reorder)
         .build(k);
-    row().w_full().px(12.0).py(8.0).h(40.0).center_y().child(strip)
+    row().key(format!("tabstrip-{fingerprint:x}")).w_full().px(12.0).py(8.0).h(40.0).center_y().child(strip)
 }
 
 // ---------------------------------------------------------------- transcript
@@ -2245,7 +2252,14 @@ fn main() {
         ..AppSpec::new("Aurelia", (1180.0, 780.0), init, view)
     };
 
-    let app = App::new(spec).chrome(chrome);
+    let app = App::new(spec).chrome(chrome).on_key_capture(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+        // Kit renaming only commits on the editor's own Enter; commit here too so a
+        // rename typed in the sidebar lands even if focus already moved on.
+        if s.renaming.is_some() && ev.key == Key::Enter {
+            commit_renaming(s);
+        }
+        false
+    });
     let handle = app.handle();
 
     let bridge = if live {
@@ -2360,6 +2374,18 @@ mod tests {
             painted >= 3,
             "new title should be painted in sidebar, toolbar and tab (got {painted})"
         );
+    }
+
+    #[test]
+    fn select_commits_a_pending_rename() {
+        let mut s = init();
+        let first = s.sessions[0].id.clone();
+        let second = s.sessions[1].id.clone();
+        s.renaming = Some(first.clone());
+        s.rename = TextEdit::new("Nome digitado");
+        s.select(&second);
+        assert!(s.renaming.is_none());
+        assert_eq!(s.sessions[0].title, "Nome digitado");
     }
 
     #[test]
