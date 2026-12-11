@@ -286,6 +286,12 @@ escreve em `Live<T>` (captura), sem visibilidade declarativa dirigida por `Live`
 `El`; existe `Tx::scroll_to_bottom`, mas sem gatilho de sessão confiável a pill
 ficaria sempre visível ou nunca. Fica para quando a API permitir.
 
+**Workaround macOS 27 (rev pinada `798164a`)**: `Spinner`/`dot_cycle` do kit panica
+neste SO (`-[NSColor CGColor]` type code, upstream #5908; fix no PR #5917 ainda
+aberto). Por isso `RowStatus::Busy` esta mapeado para `Attention` e a pill de run
+nao usa `Loader`. Restaurar os spinners quando o pin subir para um rev pos-merge
+ do #5917. Sintoma ate la: sessao em run mostra icone de atencao em vez de spinner.
+
 Pendente de validação interativa (o usuário): passe clicando no `--live` —
 ⌘K de verdade, anexar/baixar arquivos reais, dropdown de modelo contra o daemon.
 

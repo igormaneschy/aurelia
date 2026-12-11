@@ -27,7 +27,7 @@ use rune_kit::shell::{
     SplitView, TabDragState, TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, Toolbar,
 };
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Loader, Markdown,
+    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Markdown,
     Select, SelectState, TextArea, TextInput, root,
 };
 
@@ -1176,7 +1176,10 @@ fn session_row(s: &State, i: usize, k: &Kit) -> El {
             }
         });
     match session.status {
-        Status::Busy => r = r.status(RowStatus::Busy),
+        // TEMP (rev 798164a): RowStatus::Busy usa Spinner/dot_cycle, que panica no
+        // macOS 27 (issue upstream #5908; fix no PR #5917 ainda nao mergeado).
+        // Restaurar Busy quando o pin subir para um rev pos-merge do #5917.
+        Status::Busy => r = r.status(RowStatus::Attention),
         Status::Unread => r = r.status(RowStatus::Unread),
         Status::Idle => {}
     }
@@ -1377,6 +1380,7 @@ fn retry_row(k: &Kit) -> El {
 
 fn message_block(m: &Msg, i: usize, retry: bool, k: &Kit) -> El {
     let mut block = col()
+        .key(format!("msg-{i}"))
         .w_full()
         .gap(6.0)
         .child(message_label(if m.user { "Você" } else { "Aurelia" }, k));
@@ -1398,6 +1402,7 @@ fn transcript(s: &State, k: &Kit) -> El {
     let loading = s.loading_chat.is_some() && s.loading_chat == s.selected_chat();
     let empty = |label: &str, k: &Kit| {
         col()
+            .key("transcript-empty")
             .w_full()
             .max_w(COLUMN)
             .min_w(0.0)
@@ -1419,7 +1424,7 @@ fn transcript(s: &State, k: &Kit) -> El {
         empty("Conversa nova — mande a primeira mensagem.", k)
     } else {
         s.messages.iter().enumerate().fold(
-            col().w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
+            col().key("transcript-list").w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
             |c, (i, m)| c.child(message_block(m, i, s.failed_at == Some(i), k)),
         )
     };
@@ -1436,8 +1441,14 @@ fn transcript(s: &State, k: &Kit) -> El {
 }
 
 fn queue_strip(s: &State, k: &Kit) -> El {
-    s.queue.iter().fold(col().w_full().gap(2.0), |c, (_, q)| {
-        c.child(text(format!("Na fila: {q}")).font(k.ty.small).color(k.c.text_muted).wrap())
+    s.queue.iter().enumerate().fold(col().w_full().gap(2.0), |c, (n, (_, q))| {
+        c.child(
+            text(format!("Na fila: {q}"))
+                .key(format!("queue-{n}"))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
     })
 }
 
@@ -1810,6 +1821,7 @@ fn generated_row(s: &State, i: usize, k: &Kit) -> El {
             .key(format!("download-{i}"))
     };
     row()
+        .key(format!("file-{}", file.path))
         .w_full()
         .py(4.0)
         .gap(8.0)
@@ -1894,6 +1906,7 @@ fn cron_section(s: &State, k: &Kit) -> El {
         );
         list = list.child(
             col()
+                .key(format!("cron-{}", job.id))
                 .w_full()
                 .gap(3.0)
                 .child(text(job.title.clone()).font(k.ty.small).color(k.c.text_muted).wrap())
@@ -1966,7 +1979,8 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
                 .py(4.0)
                 .radius(k.radius.md)
                 .fill(k.c.layer_01)
-                .child(Loader::new().size(12.0).build(k))
+                // Sem Loader/Spinner-dot_cycle pelo mesmo motivo do status Busy acima.
+                .child(text("●").font(k.ty.small).color(k.c.text_accent))
                 .child(text(label).font(k.ty.small).color(k.c.text_muted)),
         );
     }
