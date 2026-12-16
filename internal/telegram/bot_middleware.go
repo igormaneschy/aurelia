@@ -332,7 +332,7 @@ func (bc *BotController) handleStatusCommand(c telebot.Context) error {
 	defer bc.confirmMessage(c.Message())
 	threadID := c.Message().ThreadID
 	userID := safeSenderID(c.Sender())
-	reply, err := bc.cmdStatus(c.Chat().ID, threadID, userID)
+	reply, err := bc.cmdStatus(c.Chat().ID, threadID, userID, c.Chat().Type == telebot.ChatPrivate)
 	if err != nil {
 		return SendErrorWithThread(bc.bot, c.Chat(), err.Error(), threadID)
 	}

@@ -93,7 +93,7 @@ func TestCmdStatusShowsConfirmedContinuityAndOrigin(t *testing.T) {
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true}},
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus error: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestCmdStatusPendingCountIsNotConfirmation(t *testing.T) {
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true, PendingHandoffs: 1}},
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus error: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestCmdStatusUnavailableContinuesWithoutResume(t *testing.T) {
 		memoryProvider: continuityFakeProvider{err: errors.New("server down")},
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus should not fail on memory outage: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestCmdStatusDifferentProjectDoesNotLeakContinuity(t *testing.T) {
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true}},
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus error: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestCmdStatusWithoutProjectDoesNotShowExternalContext(t *testing.T) {
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true, PendingHandoffs: 3}},
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus error: %v", err)
 	}
@@ -263,9 +263,9 @@ func TestTelegramFirstTurnContinuityNoticeBestEffortNoDuplicateOrLeak(t *testing
 		deliverySender: sender,
 	}
 
-	bc.rememberContinuityBeforeTurn(42, 0, 123, true)
+	turn := bc.rememberContinuityBeforeTurn(42, 0, 123, true)
 	sessions.SetSession(42, 0, 123, writeTelegramContinuitySession(t, project, "pi"))
-	bc.onTelegramTurnComplete(42, 0, 123, true)
+	bc.onTelegramTurnComplete(42, 0, 123, true, turn)
 	call := waitForContinuityNotice(t, notices)
 	for _, want := range []string{"Retomada confirmada", "personal/aurelia", "origem", "pi"} {
 		if !strings.Contains(call.payload, want) {
@@ -277,7 +277,7 @@ func TestTelegramFirstTurnContinuityNoticeBestEffortNoDuplicateOrLeak(t *testing
 	}
 
 	sender.resetCalls()
-	bc.onTelegramTurnComplete(42, 0, 123, true)
+	bc.onTelegramTurnComplete(42, 0, 123, true, turn)
 	time.Sleep(50 * time.Millisecond)
 	for _, duplicate := range sender.callRecords() {
 		if strings.Contains(duplicate.payload, "Retomada confirmada") {
@@ -294,9 +294,9 @@ func TestTelegramFirstTurnContinuityNoticeBestEffortNoDuplicateOrLeak(t *testing
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true}},
 		deliverySender: sender,
 	}
-	oldBC.rememberContinuityBeforeTurn(43, 0, 123, true)
+	turn = oldBC.rememberContinuityBeforeTurn(43, 0, 123, true)
 	sender.resetCalls()
-	oldBC.onTelegramTurnComplete(43, 0, 123, true)
+	oldBC.onTelegramTurnComplete(43, 0, 123, true, turn)
 	time.Sleep(50 * time.Millisecond)
 	for _, call := range sender.callRecords() {
 		if strings.Contains(call.payload, "Retomada confirmada") {
@@ -313,9 +313,9 @@ func TestTelegramFirstTurnContinuityNoticeBestEffortNoDuplicateOrLeak(t *testing
 		memoryProvider: continuityFakeProvider{status: memorycontext.Status{Available: true}},
 		deliverySender: sender,
 	}
-	crossBC.rememberContinuityBeforeTurn(44, 0, 123, true)
+	turn = crossBC.rememberContinuityBeforeTurn(44, 0, 123, true)
 	sender.resetCalls()
-	crossBC.onTelegramTurnComplete(44, 0, 123, true)
+	crossBC.onTelegramTurnComplete(44, 0, 123, true, turn)
 	time.Sleep(50 * time.Millisecond)
 	for _, call := range sender.callRecords() {
 		if strings.Contains(call.payload, "Retomada confirmada") || strings.Contains(call.payload, "open-code") {

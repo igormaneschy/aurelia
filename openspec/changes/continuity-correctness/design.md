@@ -1,0 +1,30 @@
+# Design
+
+## Context
+
+Ver proposal.md — Why. `internal/memorycontext/continuity.go` (225 linhas; `ReadHandoffConfirmation` 120/CCN 37) lê o início do JSONL com limite 64 entradas/1 MiB, mas usa `firstAssistantOrder` global e retorna confirmação encontrada mesmo quando a janela foi truncada. `internal/telegram/continuity_notice.go` guarda um único `before` por conversa; `rememberContinuityBeforeTurn` é chamado antes de `Process`/`ProcessDocument` e `onTelegramTurnComplete` corre assíncrono via callback do pipeline. `cmdStatus` não recebe `isPrivateChat` e usa `currentCwd`, divergindo de `cmdMemoryStatus` que usa `currentCwdForContext`. `desktop-rune/src/main.rs`/`bridge.rs` mantêm caches por chat e gerações de stream, mas `reconnect` só despacha `Boot`, e handlers terminais aceitam correlação vazia em alguns ramos. O caminho de entrada em `internal/telegram/bot_middleware.go` e o callback de conclusão em `internal/pipeline/service.go`/`turn_lifecycle.go` fazem parte da fronteira de integração do turno.
+
+## Goals / Non-Goals
+
+**Goals:** decidir evidência apenas no ramo ativo e devolver inconclusivo em janela truncada; isolar snapshots por turno; reconciliar caches/eventos do Rune na reconexão; alinhar CWD privado de /status e /memory; preservar protocolo e consumo único do handoff.
+
+**Non-Goals:** criar store de continuidade, alterar formato do handoff ai-memory, mudar protocolo IPC do Rune, compartilhar transcript entre superfícies ou alterar DefaultCWD em grupo/tópico.
+
+## Decisions
+
+- **Ramo ativo antes da evidência (AUR-104).** Em `ReadHandoffConfirmation`, reconstruir primeiro a cadeia ativa a partir do último ID/parents; avaliar `assistant/toolResult` e candidatos apenas nessa cadeia. Se a janela de 64 entradas/1 MiB truncar antes de a cadeia/evidência ser conclusiva, retornar erro inconclusivo; `ResolveContinuity` mapeia para `ContinuityUnknown`. Cabeçalho de outro projeto continua ausência conclusiva por escopo; demais caminhos mantêm leitura somente leitura. Testes em `internal/memorycontext/scope_test.go` cobrem ramo inativo com assistant global anterior, candidato antes/depois do primeiro assistant do ramo ativo e truncamento por bytes/entradas.
+- **Snapshot por turno (AUR-105).** O `BotController` cria um token de turno em `rememberContinuityBeforeTurn` e guarda o snapshot por token/conversa; o pipeline transporta o token opaco até `OnTurnComplete` (mudança de assinatura interna em `internal/pipeline/service.go`/`turn_lifecycle.go` e chamadas) para que `onTelegramTurnComplete` selecione o snapshot do turno que terminou. Reset/project change incrementam geração e descartam tokens pendentes. Testes concorrentes em `internal/telegram/continuity_notice_test.go` iniciam dois turnos, concluem fora de ordem e verificam que o snapshot de um não sobrescreve o outro.
+- **/status e /memory (AUR-107).** `cmdStatus` recebe `isPrivateChat` do handler e usa `currentCwdForContext(chatID, threadID, userID, isPrivateChat)`; `currentCwdForContext` já restringe DefaultCWD a DM sem tópico. Testes em `internal/telegram/commands_test.go`, `internal/telegram/continuity_test.go` e `internal/telegram/project_binding_test.go` comparam DM com perfil DefaultCWD e grupo/tópico sem binding.
+- **Reconexão e eventos do Rune (AUR-106).** O worker e o `State` ganham uma geração de conexão/epoch monotónica. `State::reconnect` e o novo `Boot` invalidam caches derivados do daemon (projeto, continuidade, arquivos, cron, modelos e histórico em cache), preservando rascunhos/filas locais; reconciliação via `run_list`/`run_attach` reata no máximo uma vez cada run ativo. Eventos `Stream*`/`FilesLoaded`/`ProjectLoaded`/`HistoryLoaded`/`CommandDone` carregam epoch/chat/run/item e são descartados se não corresponderem à geração/execução/item atual; eventos terminais sem correlação suficiente não são curinga para limpar item novo. Cancelamento/falha só encerram o run/item correspondente; `CancelUnconfirmed` só informa. Testes em `desktop-rune/src/main.rs` e `bridge.rs` cobrem cache antigo após reconnect, attach único, evento antigo após novo envio, cancelamento/falha sem correlação e falha do item correto.
+- **Módulos e extrações.** Manter `ReadHandoffConfirmation` no `internal/memorycontext` (dono da evidência), `BotController` dono do estado de apresentação e tokens, `pipeline` apenas transportando token opaco, `desktop-rune` com registro de epoch no worker e aplicação em `State`. Extrações permitidas: helpers pequenos de leitura do ramo ativo e de validação de correlação de evento no Rune.
+
+## Limites estruturais e invariantes
+
+- Funções novas/alteradas ≤60 linhas e CCN 15; `ReadHandoffConfirmation` pode ser decomposta sem crescer beyond baseline (120/37) e `continuityNoticeForTurn` (79/17) não deve crescer; hotspots existentes sem aumento injustificado. `quality_diff.py 9c017f0` na produção Go/Rust sem REVIEW novo (testes e gerados excluídos).
+- Invariantes: nunca confirmar a partir de ramo inativo ou janela truncada; nunca compartilhar snapshot entre turnos; /status e /memory usam o mesmo resolvedor privado; evento antigo nunca altera item/edição novo; nenhum consumo/escrita de handoff.
+
+## Risks / Trade-offs
+
+- **[Mudança de assinatura do callback de pipeline]** → manter o token opaco sem interpretar conteúdo em `internal/pipeline/service.go`/`turn_lifecycle.go`; atualizar testes de `turn_lifecycle` e chamadas Telegram/TUI (incluindo `bot_middleware.go` se aplicável) compilando o repositório inteiro.
+- **[Truncamento mais conservador]** → sessões grandes podem mostrar unknown em vez de none/confirmed; é preferível a falso positivo e casa com a spec de continuidade visível.
+- **[Reconnect + fila local]** → reconciliar apenas estado do daemon e preservar rascunho/fila; se um run antigo sumir, não inventar cancelamento, apenas limpar o stream transitório e pausar fila se necessário.

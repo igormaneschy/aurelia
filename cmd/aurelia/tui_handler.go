@@ -353,7 +353,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 				}
 			}
 
-			if pipeErr := pipeSvc.Process(chatID, threadID, 0, enrichedText, attachments, userID, true); pipeErr != nil {
+			if pipeErr := pipeSvc.Process(chatID, threadID, 0, enrichedText, attachments, userID, true, ""); pipeErr != nil {
 				log.Printf("tui: pipeline process error: %s", pipeline.RedactSecrets(pipeErr.Error()))
 				out.FailWith(pipeErr, shouldSurfaceProcessError(pipeErr))
 				return nil, nil

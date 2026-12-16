@@ -91,16 +91,16 @@ func (bc *BotController) processInputWithDocument(c telebot.Context, text string
 			return bc.handleCommand(c, cmd)
 		}
 	} else {
-		bc.rememberContinuityBeforeTurn(chatID, threadID, senderID, c.Chat().Type == telebot.ChatPrivate)
-		return bc.ensurePipeline().ProcessDocument(chatID, threadID, c.Message().ID, text, documentCWD, senderID, c.Chat().Type == telebot.ChatPrivate)
+		turnCorrelation := bc.rememberContinuityBeforeTurn(chatID, threadID, senderID, c.Chat().Type == telebot.ChatPrivate)
+		return bc.ensurePipeline().ProcessDocument(chatID, threadID, c.Message().ID, text, documentCWD, senderID, c.Chat().Type == telebot.ChatPrivate, turnCorrelation)
 	}
 
 	return bc.runPipeline(chatID, threadID, c.Message().ID, text, images, senderID, c.Chat().Type == telebot.ChatPrivate)
 }
 
 func (bc *BotController) runPipeline(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool) error {
-	bc.rememberContinuityBeforeTurn(chatID, threadID, userID, isPrivateChat)
-	return bc.ensurePipeline().Process(chatID, threadID, messageID, text, images, userID, isPrivateChat)
+	turnCorrelation := bc.rememberContinuityBeforeTurn(chatID, threadID, userID, isPrivateChat)
+	return bc.ensurePipeline().Process(chatID, threadID, messageID, text, images, userID, isPrivateChat, turnCorrelation)
 }
 
 func (bc *BotController) processBridgeEventsAsync(chat *telebot.Chat, ch <-chan bridge.Event, progress *progressReporter, userText string, messageID int) bridgeOutcome {

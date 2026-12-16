@@ -117,8 +117,8 @@ type Config struct {
 	// Empty means startRunLog generates a new id.
 	RunID string
 	// OnTurnComplete, when set, is called once after a successful turn is
-	// delivered. It must be best-effort and must not block or change the reply.
-	OnTurnComplete func(chatID int64, threadID int, userID int64, isPrivateChat bool)
+	// delivered. It must be best-effort and not block; turnCorrelation is opaque.
+	OnTurnComplete func(chatID int64, threadID int, userID int64, isPrivateChat bool, turnCorrelation string)
 }
 
 // Service owns the LLM/message pipeline independent from Telegram routing.
@@ -158,7 +158,7 @@ type Service struct {
 	runLogMu              sync.Mutex
 	runLogStates          map[string]*runLogState
 	memoryProvider        memorycontext.Provider
-	onTurnComplete        func(chatID int64, threadID int, userID int64, isPrivateChat bool)
+	onTurnComplete        func(chatID int64, threadID int, userID int64, isPrivateChat bool, turnCorrelation string)
 	tokenGuard            *session.TokenGuard
 	usersStore            *users.Store
 	userResolver          *users.Resolver

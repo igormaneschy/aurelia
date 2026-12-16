@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -26,19 +28,37 @@ type continuityBeforeSnapshot struct {
 }
 
 type continuityNoticeState struct {
-	before          continuityBeforeSnapshot
 	inflightSession string
 	notifiedSession string
 	generation      uint64
+}
+
+type continuityTurnToken struct {
+	Generation  uint64 `json:"g"`
+	SessionFile string `json:"s"`
+	Evidence    bool   `json:"e"`
+	Seq         uint64 `json:"n"`
+}
+
+func decodeContinuityTurnToken(token string) (continuityTurnToken, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return continuityTurnToken{}, false
+	}
+	var payload continuityTurnToken
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return continuityTurnToken{}, false
+	}
+	return payload, true
 }
 
 // rememberContinuityBeforeTurn snapshots whether this conversation's session
 // already had accepted handoff evidence before the turn. Only evidence first
 // obtained during the turn may trigger the automatic confirmed notice; the
 // snapshot also distinguishes a new session file from old history.
-func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int, userID int64, isPrivateChat bool) {
-	if bc == nil {
-		return
+func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int, userID int64, isPrivateChat bool) string {
+	if bc == nil || bc.memoryProvider == nil {
+		return ""
 	}
 	key := continuityNoticeKey{chatID: chatID, threadID: threadID, userID: userID}
 	sessionFile := ""
@@ -50,6 +70,7 @@ func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int
 		}
 	}
 	bc.continuityMu.Lock()
+	bc.continuityTurnSeq++
 	if bc.continuityStates == nil {
 		bc.continuityStates = make(map[continuityNoticeKey]*continuityNoticeState)
 	}
@@ -58,8 +79,18 @@ func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int
 		state = &continuityNoticeState{}
 		bc.continuityStates[key] = state
 	}
-	state.before = continuityBeforeSnapshot{sessionFile: sessionFile, evidence: hadEvidence}
+	payload := continuityTurnToken{
+		Generation:  state.generation,
+		SessionFile: sessionFile,
+		Evidence:    hadEvidence,
+		Seq:         bc.continuityTurnSeq,
+	}
 	bc.continuityMu.Unlock()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 func (bc *BotController) clearContinuityNoticeState(chatID int64, threadID int, userID int64) {
@@ -70,7 +101,8 @@ func (bc *BotController) clearContinuityNoticeState(chatID int64, threadID int, 
 	bc.continuityMu.Lock()
 	if state := bc.continuityStates[key]; state != nil {
 		state.generation++
-		delete(bc.continuityStates, key)
+		state.inflightSession = ""
+		state.notifiedSession = ""
 	}
 	bc.continuityMu.Unlock()
 }
@@ -78,7 +110,7 @@ func (bc *BotController) clearContinuityNoticeState(chatID int64, threadID int, 
 // onTelegramTurnComplete sends the automatic continuity notice best-effort
 // after a successful turn. Provider access, timeout, and delivery happen off
 // the reply path and never change turn errors.
-func (bc *BotController) onTelegramTurnComplete(chatID int64, threadID int, userID int64, isPrivateChat bool) {
+func (bc *BotController) onTelegramTurnComplete(chatID int64, threadID int, userID int64, isPrivateChat bool, turnCorrelation string) {
 	if bc == nil {
 		return
 	}
@@ -88,7 +120,7 @@ func (bc *BotController) onTelegramTurnComplete(chatID int64, threadID int, user
 				log.Printf("telegram: continuity notice panic chat=%d thread=%d: %v", chatID, threadID, r)
 			}
 		}()
-		line, ok := bc.continuityNoticeForTurn(chatID, threadID, userID, isPrivateChat)
+		line, ok := bc.continuityNoticeForTurn(chatID, threadID, userID, isPrivateChat, turnCorrelation)
 		if !ok {
 			return
 		}
@@ -115,29 +147,30 @@ func (bc *BotController) continuityNoticeScope(chatID int64, threadID int, userI
 // continuityNoticeForTurn resolves the presentation-only state and returns a
 // notice line when the conversation has a confirmed resume, an unknown signal,
 // or an unavailable memory source. Absence of context returns no notice.
-func (bc *BotController) continuityNoticeForTurn(chatID int64, threadID int, userID int64, isPrivateChat bool) (string, bool) {
+func (bc *BotController) continuityNoticeForTurn(chatID int64, threadID int, userID int64, isPrivateChat bool, turnCorrelation string) (string, bool) {
 	if bc == nil || bc.memoryProvider == nil {
 		return "", false
 	}
-	scope, sessionFile, ok := bc.continuityNoticeScope(chatID, threadID, userID, isPrivateChat)
+	payload, ok := decodeContinuityTurnToken(turnCorrelation)
 	if !ok {
 		return "", false
 	}
 	key := continuityNoticeKey{chatID: chatID, threadID: threadID, userID: userID}
-	bc.continuityMu.Lock()
-	if bc.continuityStates == nil {
-		bc.continuityStates = make(map[continuityNoticeKey]*continuityNoticeState)
+	scope, sessionFile, ok := bc.continuityNoticeScope(chatID, threadID, userID, isPrivateChat)
+	if !ok {
+		return "", false
 	}
+	bc.continuityMu.Lock()
 	state := bc.continuityStates[key]
-	if state == nil {
-		state = &continuityNoticeState{}
-		bc.continuityStates[key] = state
+	if state == nil || state.generation != payload.Generation {
+		bc.continuityMu.Unlock()
+		return "", false
 	}
 	if state.notifiedSession == sessionFile || state.inflightSession == sessionFile {
 		bc.continuityMu.Unlock()
 		return "", false
 	}
-	if state.before.sessionFile == sessionFile && state.before.evidence {
+	if payload.SessionFile == sessionFile && payload.Evidence {
 		bc.continuityMu.Unlock()
 		return "", false
 	}
@@ -176,23 +209,28 @@ func (bc *BotController) continuityNoticeForTurn(chatID int64, threadID int, use
 		return "", false
 	}
 
+	notify, keepReleasing := bc.finishContinuityNotice(key, state, sessionFile, generation)
+	releaseInflight = keepReleasing
+	if !notify {
+		return "", false
+	}
+	return formatContinuityLine(continuity), true
+}
+
+func (bc *BotController) finishContinuityNotice(key continuityNoticeKey, state *continuityNoticeState, sessionFile string, generation uint64) (bool, bool) {
 	bc.continuityMu.Lock()
+	defer bc.continuityMu.Unlock()
 	current := bc.continuityStates[key]
 	if current != state || state.generation != generation {
-		bc.continuityMu.Unlock()
-		return "", false
+		return false, true
 	}
 	if state.notifiedSession == sessionFile {
 		state.inflightSession = ""
-		releaseInflight = false
-		bc.continuityMu.Unlock()
-		return "", false
+		return false, false
 	}
 	state.notifiedSession = sessionFile
 	state.inflightSession = ""
-	releaseInflight = false
-	bc.continuityMu.Unlock()
-	return formatContinuityLine(continuity), true
+	return true, false
 }
 
 type continuityStatusResult struct {

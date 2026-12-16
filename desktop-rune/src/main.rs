@@ -13,6 +13,9 @@
 
 mod bridge;
 mod probe;
+mod state_reconnect;
+#[cfg(test)]
+mod state_reconnect_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -374,6 +377,8 @@ struct State {
     /// Present only with `--live`: job queue to the IPC worker.
     live: Option<Bridge>,
     conn: Conn,
+    connection_epoch: u64,
+    reconnect_pending: bool,
     project: Option<Project>,
     /// Presentation-only resume state per chat; never shared across sessions.
     continuity_by_chat: HashMap<i64, ProjectStateContinuity>,
@@ -437,28 +442,7 @@ struct State {
 }
 
 fn init() -> State {
-    let s = |id: &str, chat_id: i64, title: &str, subtitle: &str, detail: &str, status| Session {
-        id: id.into(),
-        chat_id,
-        title: title.into(),
-        subtitle: subtitle.into(),
-        detail: detail.into(),
-        status,
-        unread: 0,
-    };
-    let sessions = vec![
-        s("s1", -9_001_000, "DM principal", "~/aurelia", "agora", Status::Unread),
-        s("s2", -9_001_001, "aurelia — hotfix ipc", "aurelia/ipc", "há 2 h", Status::Busy),
-        s("s3", -9_001_002, "revisão do backlog", "aurelia", "ontem", Status::Idle),
-        s("s4", -9_001_003, "ideias desktop", "~/ideias", "há 3 d", Status::Unread),
-    ];
-    let files_by_chat = HashMap::from([(
-        sessions[0].chat_id,
-        vec![
-            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into(), size: 1024, mod_time: None },
-            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into(), size: 2048, mod_time: None },
-        ],
-    )]);
+    let (sessions, files_by_chat) = state_reconnect::demo_state_fixtures();
     State {
         sidebar: PaneState::new(276.0).range(136.0, 640.0),
         inspector: PaneState::new(300.0).range(240.0, 460.0).collapsed(),
@@ -485,6 +469,8 @@ fn init() -> State {
         next_id: 4,
         live: None,
         conn: Conn::Demo,
+        connection_epoch: 0,
+        reconnect_pending: false,
         project: None,
         continuity_by_chat: HashMap::new(),
         files_by_chat,
@@ -708,19 +694,22 @@ impl State {
         self.drain_queue_for(chat_id).into_iter().collect()
     }
 
-    fn restore_draft_for_chat(&mut self, chat_id: i64, text: String) {
+    fn restore_draft_for_chat(&mut self, chat_id: i64, text: String) -> bool {
         if self.selected_chat() == Some(chat_id) {
             if self.draft.text.trim().is_empty() {
                 self.draft = TextEdit::new(text);
                 self.draft.focused = true;
+                return true;
             }
-        } else {
-            let composer = self.composers.entry(chat_id).or_insert_with(ComposerState::empty);
-            if composer.draft.text.trim().is_empty() {
-                composer.draft = TextEdit::new(text);
-                composer.draft.focused = true;
-            }
+            return false;
         }
+        let composer = self.composers.entry(chat_id).or_insert_with(ComposerState::empty);
+        if composer.draft.text.trim().is_empty() {
+            composer.draft = TextEdit::new(text);
+            composer.draft.focused = true;
+            return true;
+        }
+        false
     }
 
     fn adopt_run_id(&mut self, chat_id: i64, item_id: Option<u64>, run_id: &str) {
@@ -971,6 +960,8 @@ impl State {
     fn reconnect(&mut self) {
         self.conn = Conn::Connecting;
         self.notice = None;
+        self.reconnect_pending = true;
+        self.invalidate_daemon_state();
         self.dispatch(Job::Boot);
     }
 
@@ -1205,22 +1196,12 @@ impl State {
     /// Pure application of one IPC event; returns follow-up jobs for the caller to dispatch.
     fn apply_bridge(&mut self, event: UiEvent) -> Vec<Job> {
         let mut follow = Vec::new();
+        if !self.accepts_epoch(&event) {
+            return follow;
+        }
         match event {
-            UiEvent::Conn { online, nas, latency_ms, error, .. } => {
-                if online {
-                    self.conn = Conn::Online { latency_ms, nas };
-                    if self
-                        .notice
-                        .as_deref()
-                        .is_some_and(|notice| notice.starts_with("NAS · offline"))
-                    {
-                        self.notice = None;
-                    }
-                } else {
-                    let message = error.unwrap_or_else(|| "erro de conexão".into());
-                    self.conn = Conn::Offline { error: message.clone() };
-                    self.notice = Some(format!("NAS · offline — {message}"));
-                }
+            UiEvent::Conn { epoch, online, nas, latency_ms, error, .. } => {
+                self.apply_conn(epoch, online, nas, latency_ms, error);
             }
             UiEvent::SessionsLoaded(rows) => follow.extend(self.apply_sessions(rows)),
             UiEvent::LatestRuns { runs } => {
@@ -1242,14 +1223,22 @@ impl State {
                 }
                 self.persist_state();
             }
-            UiEvent::HistoryLoaded { chat_id, rows } => {
-                self.apply_history_for_chat(chat_id, rows);
+            UiEvent::HistoryLoaded { chat_id, rows, .. } => {
+                if !self.should_discard_history(chat_id) {
+                    self.apply_history_for_chat(chat_id, rows);
+                }
             }
-            UiEvent::StreamStarted { chat_id, item_id, run_id, text } => {
-                if let Some(id) = item_id {
-                    if !self.active_matches(chat_id, Some(id)) {
-                        return follow;
-                    }
+            UiEvent::StreamStarted { chat_id, item_id, run_id, text, .. } => {
+                if let Some(id) = item_id
+                    && !self.active_matches(chat_id, Some(id))
+                {
+                    return follow;
+                }
+                if item_id.is_none()
+                    && self.active_items.contains_key(&chat_id)
+                    && self.correlated_active_item(chat_id, None, &run_id).is_none()
+                {
+                    return follow;
                 }
                 if let Some(live) = self.live_runs.get(&chat_id) {
                     if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
@@ -1282,11 +1271,16 @@ impl State {
                 self.last_failed_by_chat.remove(&chat_id);
                 self.gaps_by_chat.remove(&chat_id);
             }
-            UiEvent::StreamResumed { chat_id, item_id, run_id, seq } => {
+            UiEvent::StreamResumed { chat_id, item_id, run_id, seq, .. } => {
                 if let Some(live) = self.live_runs.get(&chat_id) {
                     if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
                         return follow;
                     }
+                    return follow;
+                }
+                if self.active_items.contains_key(&chat_id)
+                    && self.correlated_active_item(chat_id, item_id, &run_id).is_none()
+                {
                     return follow;
                 }
                 let msg = {
@@ -1307,32 +1301,16 @@ impl State {
                     },
                 );
                 self.adopt_run_id(chat_id, item_id, &run_id);
-                if !run_id.is_empty() {
-                    if let Some(active) = self.active_items.get_mut(&chat_id)
-                        && active.run_id.is_empty()
-                    {
-                        active.run_id = run_id.clone();
-                    }
-                }
                 self.mark_running(chat_id, true);
                 self.progress_by_chat
                     .insert(chat_id, "Aurelia trabalhando…".to_owned());
                 self.failed_by_chat.remove(&chat_id);
                 self.last_failed_by_chat.remove(&chat_id);
             }
-            UiEvent::StreamChunk { chat_id, item_id, run_id, seq, text } => {
-                if !self.active_matches(chat_id, item_id) {
-                    return follow;
-                }
-                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+            UiEvent::StreamChunk { chat_id, item_id, run_id, seq, text, .. } => {
+                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
                     return follow;
                 };
-                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                    return follow;
-                }
-                if live.item_id.is_some() && item_id != live.item_id {
-                    return follow;
-                }
                 if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
                     return follow;
                 }
@@ -1365,19 +1343,10 @@ impl State {
                     self.bump_unread(chat_id);
                 }
             }
-            UiEvent::StreamMessage { chat_id, item_id, run_id, seq, text } => {
-                if !self.active_matches(chat_id, item_id) {
-                    return follow;
-                }
-                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+            UiEvent::StreamMessage { chat_id, item_id, run_id, seq, text, .. } => {
+                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
                     return follow;
                 };
-                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                    return follow;
-                }
-                if live.item_id.is_some() && item_id != live.item_id {
-                    return follow;
-                }
                 if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
                     return follow;
                 }
@@ -1402,16 +1371,10 @@ impl State {
                 }
                 self.adopt_run_id(chat_id, item_id, &run_id);
             }
-            UiEvent::StreamProgress { chat_id, item_id, run_id, seq, label } => {
-                if !self.active_matches(chat_id, item_id) {
-                    return follow;
-                }
-                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+            UiEvent::StreamProgress { chat_id, item_id, run_id, seq, label, .. } => {
+                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
                     return follow;
                 };
-                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                    return follow;
-                }
                 if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
                     return follow;
                 }
@@ -1426,12 +1389,11 @@ impl State {
                 self.adopt_run_id(chat_id, item_id, &run_id);
                 self.progress_by_chat.insert(chat_id, label);
             }
-            UiEvent::StreamGap { chat_id, run_id, seq, dropped } => {
+            UiEvent::StreamGap { chat_id, run_id, seq, dropped, .. } => {
                 if let Some(live) = self.live_runs.get(&chat_id) {
-                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                        return follow;
-                    }
-                    if seq > 0 && seq <= live.last_seq && live.last_seq > 0 {
+                    if (!live.run_id.is_empty() && run_id != live.run_id)
+                        || (seq > 0 && seq <= live.last_seq && live.last_seq > 0)
+                    {
                         return follow;
                     }
                 }
@@ -1452,21 +1414,10 @@ impl State {
                     self.notice = Some(format!("Lacuna de {dropped} evento(s) em outra sessão"));
                 }
             }
-            UiEvent::StreamDone { chat_id, item_id, run_id, seq } => {
-                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+            UiEvent::StreamDone { chat_id, item_id, run_id, seq, .. } => {
+                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
                     return follow;
                 };
-                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                    return follow;
-                }
-                if let Some(id) = item_id {
-                    if !self.active_matches(chat_id, Some(id)) {
-                        return follow;
-                    }
-                    if live.item_id.is_some() && live.item_id != Some(id) {
-                        return follow;
-                    }
-                }
                 if seq > 0 && live.last_seq > 0 && seq < live.last_seq {
                     return follow;
                 }
@@ -1480,23 +1431,22 @@ impl State {
                 // presentation state for this chat only.
                 follow.push(Job::ProjectState { chat_id });
             }
-            UiEvent::StreamCancelled { chat_id, item_id, run_id } => {
-                let live = self.live_runs.get(&chat_id).cloned();
-                if let Some(live) = &live {
-                    if !run_id.is_empty()
-                        && !live.run_id.is_empty()
-                        && live.run_id != run_id
-                    {
-                        return follow;
+            UiEvent::StreamCancelled { chat_id, item_id, run_id, .. } => {
+                let live = match self.live_runs.get(&chat_id) {
+                    Some(_) => match self.stream_target(chat_id, item_id, &run_id) {
+                        Some(live) => Some(live),
+                        None => return follow,
+                    },
+                    None => {
+                        if self.correlated_active_item(chat_id, item_id, &run_id).is_none() {
+                            return follow;
+                        }
+                        None
                     }
-                    if item_id.is_some() && live.item_id.is_some() && live.item_id != item_id {
-                        return follow;
-                    }
-                } else if !self.active_matches(chat_id, item_id) {
-                    return follow;
-                }
+                };
                 let mut effective = item_id;
-                if let Some(live) = self.live_runs.remove(&chat_id) {
+                if let Some(live) = live {
+                    self.live_runs.remove(&chat_id);
                     effective = effective.or(live.item_id);
                     if let Some(message) = self.transcript_mut(chat_id).get_mut(live.msg) {
                         if message.text.is_empty() {
@@ -1521,29 +1471,25 @@ impl State {
                     format!("Resposta cancelada · {pending} na fila (pausada)")
                 });
             }
-            UiEvent::StreamFailed { chat_id, item_id, run_id, message, retry } => {
+            UiEvent::StreamFailed { chat_id, item_id, run_id, message, retry, .. } => {
+                let live = match self.live_runs.get(&chat_id) {
+                    Some(_) => match self.stream_target(chat_id, item_id, &run_id) {
+                        Some(live) => Some(live),
+                        None => return follow,
+                    },
+                    None => {
+                        if self.active_items.contains_key(&chat_id)
+                            && self.correlated_active_item(chat_id, item_id, &run_id).is_none()
+                        {
+                            return follow;
+                        }
+                        None
+                    }
+                };
                 if self.loading_chat == Some(chat_id) {
                     self.loading_chat = None;
                 }
-                if let Some(id) = item_id {
-                    if let Some(active) = self.active_items.get(&chat_id) {
-                        if active.id != id {
-                            return follow;
-                        }
-                    } else {
-                        return follow;
-                    }
-                }
-                if let Some(live) = self.live_runs.get(&chat_id).cloned() {
-                    if !run_id.is_empty()
-                        && !live.run_id.is_empty()
-                        && live.run_id != run_id
-                    {
-                        return follow;
-                    }
-                    if item_id.is_some() && live.item_id.is_some() && live.item_id != item_id {
-                        return follow;
-                    }
+                if let Some(live) = live {
                     self.live_runs.remove(&chat_id);
                     self.progress_by_chat.remove(&chat_id);
                     let selected = self.selected_chat() == Some(chat_id);
@@ -1565,8 +1511,9 @@ impl State {
                     follow.extend(self.finish_item(chat_id, effective, true));
                 } else {
                     self.progress_by_chat.remove(&chat_id);
-                    self.last_failed_by_chat.insert(chat_id, retry.clone());
-                    self.restore_draft_for_chat(chat_id, retry);
+                    if self.restore_draft_for_chat(chat_id, retry.clone()) {
+                        self.last_failed_by_chat.insert(chat_id, retry);
+                    }
                     if self.selected_chat() == Some(chat_id) {
                         self.notice = Some(format!("Falhou: {message}"));
                     } else {
@@ -1583,7 +1530,7 @@ impl State {
                     self.notice = Some(format!("Parada não confirmada em outra sessão: {message}"));
                 }
             }
-            UiEvent::ProjectLoaded { chat_id, cwd, model, continuity } => {
+            UiEvent::ProjectLoaded { chat_id, cwd, model, continuity, .. } => {
                 if self.selected_chat() == Some(chat_id) {
                     self.project = Some(Project { cwd, model });
                 }
@@ -1602,7 +1549,7 @@ impl State {
                     );
                 }
             }
-            UiEvent::FilesLoaded { chat_id, files } => {
+            UiEvent::FilesLoaded { chat_id, files, .. } => {
                 // Responses for a chat the user already left are stale: never apply them to
                 // the selected conversation or overwrite another session's cards.
                 if self.selected_chat() != Some(chat_id) {
@@ -1684,7 +1631,7 @@ impl State {
                     session.title = name;
                 }
             }
-            UiEvent::CommandDone { chat_id, item_id, text, kind, data } => {
+            UiEvent::CommandDone { chat_id, item_id, text, kind, data, .. } => {
                 if let Some(id) = item_id
                     && !self.active_matches(chat_id, Some(id))
                 {
@@ -3924,20 +3871,20 @@ mod tests {
         send_draft(&mut s);
         let item_id = s.active_items.get(&DM).expect("send active").id;
         assert!(matches!(jobs.try_recv(), Ok(Job::Send { item_id: Some(id), .. }) if id == item_id));
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), text: "ping".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 1, text: "po".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 2, text: "ng".into() });
-        s.apply_bridge(UiEvent::StreamProgress { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 3, label: "Aguardando o modelo…".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), text: "ping".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 1, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 2, text: "ng".into() });
+        s.apply_bridge(UiEvent::StreamProgress { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 3, label: "Aguardando o modelo…".into() });
         assert_eq!(s.messages.len(), 2);
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
         assert_eq!(s.selected_progress(), Some("Aguardando o modelo…"));
 
-        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 4, text: "pong".into() });
+        s.apply_bridge(UiEvent::StreamMessage { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 4, text: "pong".into() });
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
 
         s.enqueue(DM, "próxima".to_owned(), Vec::new());
         let queued_id = s.queues.get(&DM).expect("queue").items[0].id;
-        let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 5 });
+        let follow = s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 5 });
         assert!(s.selected_progress().is_none());
         assert!(!s.live_runs.contains_key(&DM));
         assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new(), item_id: Some(queued_id) }, Job::ProjectState { chat_id: DM }]);
@@ -3951,7 +3898,7 @@ mod tests {
     fn live_history_and_failure_events_map_to_the_transcript() {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::HistoryLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             rows: vec![
                 HistoryRow { user: true, text: "oi".into(), timestamp: None },
                 HistoryRow { user: false, text: "olá".into(), timestamp: None },
@@ -3961,9 +3908,9 @@ mod tests {
         assert!(s.messages[0].user);
         assert!(!s.messages[1].user);
 
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "de novo".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), text: "de novo".into() });
         let follow = s.apply_bridge(UiEvent::StreamFailed {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: String::new(),
             message: "boom".into(),
@@ -3981,10 +3928,10 @@ mod tests {
     #[test]
     fn cancel_appends_the_marker_and_leaves_the_queue() {
         let (mut s, _jobs) = live_state();
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "para".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "meio".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), text: "para".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "meio".into() });
         s.enqueue(DM, "depois".to_owned(), Vec::new());
-        s.apply_bridge(UiEvent::StreamCancelled { chat_id: DM, item_id: None, run_id: String::new() });
+        s.apply_bridge(UiEvent::StreamCancelled { epoch: 0, chat_id: DM, item_id: None, run_id: String::new() });
         let text = s.messages.last().map(|m| m.text.as_str()).unwrap_or_default();
         assert!(text.starts_with("meio"));
         assert!(text.contains("cancelada"));
@@ -3998,7 +3945,7 @@ mod tests {
         let (mut s, _jobs) = live_state();
         s.draft = TextEdit::new("");
         let follow = s.apply_bridge(UiEvent::StreamFailed {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: String::new(),
             message: "sem conexão".into(),
@@ -4028,7 +3975,7 @@ mod tests {
         send_draft(&mut s);
         let first_item = s.active_items.get(&DM).expect("send active").id;
         let _ = jobs.try_recv();
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), text: "primeira".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), text: "primeira".into() });
         s.draft = TextEdit::new("enfileirada");
         send_draft(&mut s);
         let queue = s.queues.get(&DM).expect("DM queue");
@@ -4040,7 +3987,7 @@ mod tests {
 
         // Move the selection while the turn still runs, then finish it.
         s.selected = other_id;
-        let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), seq: 1 });
+        let follow = s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), seq: 1 });
         assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new(), item_id: Some(queued_id) }, Job::ProjectState { chat_id: DM }]);
         let _ = other;
     }
@@ -4058,9 +4005,9 @@ mod tests {
             status: Status::Idle,
             unread: 0,
         });
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: other, item_id: None, run_id: String::new(), text: "ping".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "po".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "ng".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: other, item_id: None, run_id: String::new(), text: "ping".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "ng".into() });
         assert!(s.messages.is_empty(), "the selected transcript stays untouched");
         let parked = s.by_chat.get(&other).expect("transcript parked by chat");
         assert_eq!(parked.last().map(|m| m.text.as_str()), Some("pong"));
@@ -4069,7 +4016,7 @@ mod tests {
         // Still running, so the busy dot wins over unread until the turn ends.
         assert_eq!(session.status, Status::Busy);
 
-        s.apply_bridge(UiEvent::StreamDone { chat_id: other, item_id: None, run_id: String::new(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: other, item_id: None, run_id: String::new(), seq: 0 });
         assert_eq!(s.sessions.iter().find(|x| x.chat_id == other).unwrap().status, Status::Unread);
 
         s.select(&format!("c{other}"));
@@ -4257,7 +4204,7 @@ mod tests {
         let (mut s, _jobs) = live_state();
         assert!(!s.inspector.is_open(), "inspector starts collapsed");
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: String::new(),
             text: "preciso de arquivo de teste. com um texto simple para testar o download".into(),
@@ -4271,8 +4218,8 @@ mod tests {
                 mod_time: None,
             },
         });
-        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "Feito.".into() });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamMessage { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "Feito.".into() });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
 
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
@@ -4329,7 +4276,7 @@ mod tests {
         assert!(s.selected_files().is_empty(), "another chat does not inherit DM files");
         // A delayed file_list answer for the previous chat must not touch the selected chat.
         s.apply_bridge(UiEvent::FilesLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             files: vec![bridge::FileEntry {
                 name: "stale.txt".into(),
                 path: "/tmp/stale.txt".into(),
@@ -4346,7 +4293,7 @@ mod tests {
 
         // Recovery from file_list (even with a repeated row) keeps one card.
         s.apply_bridge(UiEvent::FilesLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             files: vec![file.clone(), file.clone()],
         });
         assert_eq!(s.selected_files().len(), 1, "file_list rows deduplicate by path");
@@ -4363,12 +4310,12 @@ mod tests {
             mod_time: None,
         };
         s.select(&other_id);
-        s.apply_bridge(UiEvent::FilesLoaded { chat_id: other, files: vec![other_file] });
+        s.apply_bridge(UiEvent::FilesLoaded { epoch: 0, chat_id: other, files: vec![other_file] });
         assert_eq!(s.selected_files().len(), 1);
         assert_eq!(s.selected_files()[0].name, "outro.txt");
         // A response for DM while on the other chat is ignored, and switching back keeps DM's row.
         s.apply_bridge(UiEvent::FilesLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             files: vec![bridge::FileEntry {
                 name: "stale-dm.txt".into(),
                 path: "/tmp/stale-dm.txt".into(),
@@ -4386,19 +4333,19 @@ mod tests {
     fn assistant_text_mentioning_a_file_does_not_invent_a_download_card() {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: String::new(),
             text: "preciso de arquivo de teste".into(),
         });
         s.apply_bridge(UiEvent::StreamMessage {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: String::new(),
             seq: 0,
             text: "arquivo-teste.txt criado em /tmp/arquivo-teste.txt".into(),
         });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
         assert!(s.selected_files().is_empty(), "no file without a daemon event or metadata");
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
@@ -4517,7 +4464,7 @@ mod tests {
         assert_eq!(s.notice.as_deref(), Some("Carregando histórico…"));
         assert!(jobs.try_recv().ok().is_none(), "nothing reaches the worker");
 
-        s.apply_bridge(UiEvent::HistoryLoaded { chat_id: DM, rows: Vec::new() });
+        s.apply_bridge(UiEvent::HistoryLoaded { epoch: 0, chat_id: DM, rows: Vec::new() });
         assert!(s.loading_chat.is_none());
         assert!(s.draft.focused);
     }
@@ -4534,7 +4481,7 @@ mod tests {
             name: "novo.txt".into(),
             size: 3,
         });
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "primeiro envio".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: None, run_id: String::new(), text: "primeiro envio".into() });
         assert_eq!(s.draft.text, "nova edição", "late confirmation must not touch the draft");
         assert_eq!(s.attachments.len(), 1, "late confirmation must not clear new attachments");
     }
@@ -4567,7 +4514,7 @@ mod tests {
         send_draft(&mut s);
         let first_id = s.active_items.get(&DM).expect("send active").id;
         let _ = jobs.try_recv();
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(first_id), run_id: "run-1".into(), text: "primeiro".into() });
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: Some(first_id), run_id: "run-1".into(), text: "primeiro".into() });
         s.enqueue(DM, "/status".to_owned(), Vec::new());
         s.enqueue(DM, "texto depois".to_owned(), Vec::new());
         let queue = s.queues.get(&DM).expect("queue");
@@ -4576,7 +4523,7 @@ mod tests {
 
         // An auxiliary query answer carries no item id and must not consume queue items.
         let auxiliary = s.apply_bridge(UiEvent::CommandDone {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             text: "cron list auxiliar".into(),
             kind: "cron_list".into(),
@@ -4586,7 +4533,7 @@ mod tests {
         assert_eq!(s.queues.get(&DM).map(|queue| queue.items.len()), Some(2));
 
         let follow = s.apply_bridge(UiEvent::StreamDone {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(first_id),
             run_id: "run-1".into(),
             seq: 1,
@@ -4599,7 +4546,7 @@ mod tests {
             ]
         );
         let follow = s.apply_bridge(UiEvent::CommandDone {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(cmd_id),
             text: "status ok".into(),
             kind: "status".into(),
@@ -4616,7 +4563,7 @@ mod tests {
             "the text after a queued command must be dispatched exactly once"
         );
         let duplicate = s.apply_bridge(UiEvent::CommandDone {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(cmd_id),
             text: "status ok".into(),
             kind: "status".into(),
@@ -4635,7 +4582,7 @@ mod tests {
         let a_first = s.active_items.get(&DM).expect("A active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(a_first),
             run_id: "run-a".into(),
             text: "A primeira".into(),
@@ -4678,14 +4625,14 @@ mod tests {
         let failed_id = s.active_items.get(&DM).expect("active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(failed_id),
             run_id: "run-f".into(),
             text: "falha".into(),
         });
         let next_id = s.enqueue(DM, "próxima".into(), Vec::new());
         let follow = s.apply_bridge(UiEvent::StreamFailed {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(failed_id),
             run_id: "run-f".into(),
             message: "boom".into(),
@@ -4719,13 +4666,13 @@ mod tests {
         let a_id = s.active_items.get(&DM).expect("A active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(a_id),
             run_id: "run-a".into(),
             text: "A ativo".into(),
         });
         s.apply_bridge(UiEvent::StreamChunk {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(a_id),
             run_id: "run-a".into(),
             seq: 1,
@@ -4733,14 +4680,14 @@ mod tests {
         });
         // Start B and queue a next item there.
         s.select(&other_id);
-        s.apply_bridge(UiEvent::HistoryLoaded { chat_id: other, rows: Vec::new() });
+        s.apply_bridge(UiEvent::HistoryLoaded { epoch: 0, chat_id: other, rows: Vec::new() });
         while jobs.try_recv().is_ok() {}
         s.draft = TextEdit::new("B ativo");
         send_draft(&mut s);
         let b_id = s.active_items.get(&other).expect("B active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: other,
+            epoch: 0, chat_id: other,
             item_id: Some(b_id),
             run_id: "run-b".into(),
             text: "B ativo".into(),
@@ -4772,7 +4719,7 @@ mod tests {
 
         // A progress continues even while B is selected.
         s.apply_bridge(UiEvent::StreamChunk {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(a_id),
             run_id: "run-a".into(),
             seq: 2,
@@ -4783,7 +4730,7 @@ mod tests {
 
         // Confirmed terminal cancellation of B only pauses B and preserves A.
         s.apply_bridge(UiEvent::StreamCancelled {
-            chat_id: other,
+            epoch: 0, chat_id: other,
             item_id: Some(b_id),
             run_id: "run-b".into(),
         });
@@ -4802,13 +4749,13 @@ mod tests {
         let old_id = s.active_items.get(&DM).expect("old active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(old_id),
             run_id: "run-old".into(),
             text: "antigo".into(),
         });
         let done = s.apply_bridge(UiEvent::StreamDone {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(old_id),
             run_id: "run-old".into(),
             seq: 1,
@@ -4820,7 +4767,7 @@ mod tests {
         let new_id = s.active_items.get(&DM).expect("new active").id;
         let _ = jobs.try_recv();
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(new_id),
             run_id: String::new(),
             text: "novo".into(),
@@ -4828,7 +4775,7 @@ mod tests {
         s.draft = TextEdit::new("edição nova");
 
         let failed = s.apply_bridge(UiEvent::StreamFailed {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(old_id),
             run_id: "run-old".into(),
             message: "falha antiga".into(),
@@ -4841,7 +4788,7 @@ mod tests {
         assert!(s.last_failed_by_chat.get(&DM).is_none());
 
         s.apply_bridge(UiEvent::StreamChunk {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: Some(old_id),
             run_id: "run-old".into(),
             seq: 2,
@@ -4859,27 +4806,27 @@ mod tests {
     fn stream_gap_is_visible_and_history_merges_with_single_live_bubble() {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::HistoryLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             rows: vec![
                 HistoryRow { user: true, text: "antiga".into(), timestamp: None },
                 HistoryRow { user: false, text: "resposta antiga".into(), timestamp: None },
             ],
         });
         s.apply_bridge(UiEvent::StreamResumed {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: "run-r".into(),
             seq: 2,
         });
         s.apply_bridge(UiEvent::StreamChunk {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: "run-r".into(),
             seq: 4,
             text: "parcial".into(),
         });
         s.apply_bridge(UiEvent::StreamGap {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             run_id: "run-r".into(),
             seq: 4,
             dropped: 1,
@@ -4888,7 +4835,7 @@ mod tests {
 
         // History refresh during a live run keeps the active bubble exactly once.
         s.apply_bridge(UiEvent::HistoryLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             rows: vec![
                 HistoryRow { user: true, text: "antiga".into(), timestamp: None },
                 HistoryRow { user: false, text: "resposta antiga".into(), timestamp: None },
@@ -4963,28 +4910,28 @@ mod tests {
             unread: 0,
         });
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: 2,
+            epoch: 0, chat_id: 2,
             item_id: None,
             run_id: "run-b".into(),
             text: "oi".into(),
         });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
         assert_eq!(s.notification_log.len(), 1);
         assert_eq!(s.notification_log[0].chat_id, 2);
         assert!(s.notification_log[0].body.contains("Outro"));
         assert!(s.notification_log[0].body.contains("concluiu"));
         assert!(s.sessions.iter().find(|x| x.chat_id == 2).unwrap().unread > 0);
 
-        s.apply_bridge(UiEvent::StreamDone { chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
         assert_eq!(s.notification_log.len(), 1);
 
         s.apply_bridge(UiEvent::StreamStarted {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             item_id: None,
             run_id: "run-a".into(),
             text: "a".into(),
         });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: "run-a".into(), seq: 0 });
+        s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: None, run_id: "run-a".into(), seq: 0 });
         assert_eq!(s.notification_log.len(), 1);
     }
 
@@ -5012,7 +4959,7 @@ mod tests {
     fn old_file_cards_hide_after_a_newer_user_turn_but_stay_in_inspector() {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::HistoryLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             rows: vec![
                 HistoryRow { user: true, text: "pedido antigo".into(), timestamp: Some(100) },
                 HistoryRow { user: false, text: "feito".into(), timestamp: Some(110) },
@@ -5020,7 +4967,7 @@ mod tests {
         });
         assert_eq!(s.last_user_message_at.get(&DM).copied().flatten(), Some(100));
         s.apply_bridge(UiEvent::FilesLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             files: vec![bridge::FileEntry {
                 name: "antigo.txt".into(),
                 path: "/tmp/antigo.txt".into(),
@@ -5032,7 +4979,7 @@ mod tests {
         assert_eq!(s.selected_turn_files().len(), 1, "file belongs to the current turn");
 
         s.apply_bridge(UiEvent::HistoryLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             rows: vec![
                 HistoryRow { user: true, text: "pedido antigo".into(), timestamp: Some(100) },
                 HistoryRow { user: false, text: "feito".into(), timestamp: Some(110) },
@@ -5044,7 +4991,7 @@ mod tests {
         assert_eq!(s.selected_files().len(), 1, "file still reachable in inspector");
 
         s.apply_bridge(UiEvent::FilesLoaded {
-            chat_id: DM,
+            epoch: 0, chat_id: DM,
             files: vec![
                 bridge::FileEntry {
                     name: "antigo.txt".into(),
@@ -5082,7 +5029,7 @@ mod tests {
         let before_len = s.messages.len();
         let before_text = s.messages.last().map(|m| m.text.clone());
         s.apply_bridge(UiEvent::ProjectLoaded {
-            chat_id: other,
+            epoch: 0, chat_id: other,
             cwd: "/repo/other".into(),
             model: "model".into(),
             continuity: Some(continuity("confirmed", "personal/other", "open-code")),
@@ -5117,20 +5064,20 @@ mod tests {
         let (other, _) = add_second_chat(&mut s);
         for kind in ["reset", "cwd"] {
             s.apply_bridge(UiEvent::ProjectLoaded {
-                chat_id: DM,
+                epoch: 0, chat_id: DM,
                 cwd: "/repo/aurelia".into(),
                 model: "model".into(),
                 continuity: Some(continuity("confirmed", "personal/aurelia", "pi")),
             });
             s.apply_bridge(UiEvent::ProjectLoaded {
-                chat_id: other,
+                epoch: 0, chat_id: other,
                 cwd: "/repo/other".into(),
                 model: "model".into(),
                 continuity: Some(continuity("confirmed", "personal/other", "pi")),
             });
             assert!(s.continuity_by_chat.contains_key(&DM));
             let follow = s.apply_bridge(UiEvent::CommandDone {
-                chat_id: DM,
+                epoch: 0, chat_id: DM,
                 item_id: None,
                 text: "ok".into(),
                 kind: kind.into(),

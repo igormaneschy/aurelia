@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"log"
 	"strings"
 
@@ -8,6 +9,23 @@ import (
 	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/runlog"
 )
+
+type turnCorrelationContextKey struct{}
+
+func contextWithTurnCorrelation(ctx context.Context, correlation string) context.Context {
+	if correlation == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, turnCorrelationContextKey{}, correlation)
+}
+
+func turnCorrelationFromOwners(owners []runOwnership) string {
+	if len(owners) == 0 || owners[0].ctx == nil {
+		return ""
+	}
+	correlation, _ := owners[0].ctx.Value(turnCorrelationContextKey{}).(string)
+	return correlation
+}
 
 // afterSuccessfulTurn clears the per-session failure state after a successful
 // run. Durable context is owned by ai-memory; only execution state remains.
@@ -29,7 +47,7 @@ func (s *Service) afterSuccessfulTurn(chatID int64, threadID int, userText strin
 					log.Printf("pipeline: onTurnComplete panic: %v", r)
 				}
 			}()
-			s.onTurnComplete(chatID, threadID, userID, isPrivateChat)
+			s.onTurnComplete(chatID, threadID, userID, isPrivateChat, turnCorrelationFromOwners(owners))
 		}()
 	}
 }
