@@ -126,11 +126,12 @@ struct Attachment {
     size: u64,
 }
 
-/// One generated file row from the daemon's `file_list`.
+/// One generated file row from the daemon's `file_list` or `file` event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileRow {
     name: String,
     path: String,
+    size: u64,
 }
 
 /// One cron job rendered from `/cron list`.
@@ -241,7 +242,8 @@ struct State {
     live: Option<Bridge>,
     conn: Conn,
     project: Option<Project>,
-    files: Vec<FileRow>,
+    /// Generated files per chat, recovered via `file_list` and updated by live `file` events.
+    files_by_chat: HashMap<i64, Vec<FileRow>>,
     models: Vec<ModelEntry>,
     model_picker: SelectState,
     /// Demo-only model label ("claude-opus-4.5" until the user picks another).
@@ -290,6 +292,13 @@ fn init() -> State {
         s("s3", -9_001_002, "revisão do backlog", "aurelia", "ontem", Status::Idle),
         s("s4", -9_001_003, "ideias desktop", "~/ideias", "há 3 d", Status::Unread),
     ];
+    let files_by_chat = HashMap::from([(
+        sessions[0].chat_id,
+        vec![
+            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into(), size: 1024 },
+            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into(), size: 2048 },
+        ],
+    )]);
     State {
         sidebar: PaneState::new(276.0).range(136.0, 640.0),
         inspector: PaneState::new(300.0).range(240.0, 460.0).collapsed(),
@@ -312,10 +321,7 @@ fn init() -> State {
         live: None,
         conn: Conn::Demo,
         project: None,
-        files: vec![
-            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into() },
-            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into() },
-        ],
+        files_by_chat,
         models: vec![
             ModelEntry { provider: "anthropic".into(), id: "claude-opus-4.5".into() },
             ModelEntry { provider: "openai".into(), id: "gpt-5.2".into() },
@@ -371,6 +377,14 @@ impl State {
             .iter()
             .find(|session| session.id == self.selected)
             .map(|session| session.chat_id)
+    }
+
+    /// Generated files that belong to the selected chat; other chats never see them.
+    fn selected_files(&self) -> &[FileRow] {
+        self.selected_chat()
+            .and_then(|chat_id| self.files_by_chat.get(&chat_id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     fn is_streaming(&self) -> bool {
@@ -690,11 +704,29 @@ impl State {
             UiEvent::ProjectLoaded { cwd, model } => {
                 self.project = Some(Project { cwd, model });
             }
-            UiEvent::FilesLoaded(files) => {
-                self.files = files
-                    .into_iter()
-                    .map(|file| FileRow { name: file.name, path: file.path })
-                    .collect();
+            UiEvent::FileGenerated { chat_id, file } => {
+                if self.sessions.iter().any(|session| session.chat_id == chat_id) {
+                    let rows = self.files_by_chat.entry(chat_id).or_default();
+                    upsert_file_row(
+                        rows,
+                        FileRow { name: file.name, path: file.path, size: file.size },
+                    );
+                }
+            }
+            UiEvent::FilesLoaded { chat_id, files } => {
+                // Responses for a chat the user already left are stale: never apply them to
+                // the selected conversation or overwrite another session's cards.
+                if self.selected_chat() != Some(chat_id) {
+                    return follow;
+                }
+                let mut rows = Vec::new();
+                for file in files {
+                    upsert_file_row(
+                        &mut rows,
+                        FileRow { name: file.name, path: file.path, size: file.size },
+                    );
+                }
+                self.files_by_chat.insert(chat_id, rows);
             }
             UiEvent::ModelsLoaded(models) => {
                 self.models = models;
@@ -723,6 +755,7 @@ impl State {
                 let was_selected = self.selected_chat() == Some(chat_id);
                 self.sessions.retain(|session| session.chat_id != chat_id);
                 self.by_chat.remove(&chat_id);
+                self.files_by_chat.remove(&chat_id);
                 if was_selected {
                     self.live_run = None;
                     self.progress = None;
@@ -785,10 +818,10 @@ impl State {
                     self.downloading.push(path);
                 }
             }
-            UiEvent::DownloadDone { path, dest } => {
+            UiEvent::DownloadDone { path, dest, size } => {
                 self.downloading.retain(|entry| entry != &path);
                 self.download_bytes.remove(&path);
-                self.notice = Some(format!("Salvo em {dest}"));
+                self.notice = Some(format!("Salvo em {dest} ({})", human_size(size)));
             }
             UiEvent::DownloadFailed { path, message } => {
                 self.downloading.retain(|entry| entry != &path);
@@ -803,6 +836,15 @@ impl State {
             }
         }
         follow
+    }
+}
+
+/// Inserts or refreshes one generated file, deduplicating by daemon path.
+fn upsert_file_row(rows: &mut Vec<FileRow>, file: FileRow) {
+    if let Some(existing) = rows.iter_mut().find(|row| row.path == file.path) {
+        *existing = file;
+    } else {
+        rows.push(file);
     }
 }
 
@@ -1700,7 +1742,7 @@ fn transcript(s: &State, k: &Kit) -> El {
             .items_center()
             .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_faint))
     };
-    let column = if s.live.is_some() && s.sessions.is_empty() && matches!(s.conn, Conn::Connecting) {
+    let content = if s.live.is_some() && s.sessions.is_empty() && matches!(s.conn, Conn::Connecting) {
         empty("Conectando ao daemon…", k)
     } else if s.live.is_some() && s.sessions.is_empty() {
         empty("Nenhuma sessão ainda", k).gap(12.0).child(
@@ -1719,6 +1761,23 @@ fn transcript(s: &State, k: &Kit) -> El {
             col().key("transcript-list").w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
             |c, (i, m)| c.child(message_block(m, i, s.failed_at == Some(i), k)),
         )
+    };
+    let files = s.selected_files();
+    let column = if files.is_empty() {
+        content
+    } else {
+        let cards = files.iter().enumerate().fold(
+            col().key("transcript-files").w_full().gap(8.0),
+            |c, (i, file)| c.child(generated_row(s, file, i, true, k)),
+        );
+        col()
+            .key("transcript-content")
+            .w_full()
+            .max_w(COLUMN)
+            .min_w(0.0)
+            .gap(12.0)
+            .child(content)
+            .child(cards)
     };
     col()
         .key("transcript")
@@ -2071,21 +2130,42 @@ fn project_field(k: &Kit, label: &str, value: &str) -> El {
         .child(text(value.to_owned()).font(k.ty.ui).color(k.c.text_base).wrap())
 }
 
-fn generated_row(s: &State, i: usize, k: &Kit) -> El {
-    let file = &s.files[i];
+fn dispatch_download(s: &mut State, chat_id: i64, path: String, dest: PathBuf) {
+    match bridge::DestinationSnapshot::capture(&dest) {
+        Ok(confirmed) => s.dispatch(Job::Download { chat_id, path, dest, confirmed }),
+        Err(error) => {
+            s.notice = Some(format!(
+                "Download falhou: {error}; confirme o download novamente"
+            ));
+        }
+    }
+}
+
+fn generated_row(s: &State, file: &FileRow, i: usize, in_chat: bool, k: &Kit) -> El {
     let name = file.name.clone();
     let suggested = file.name.clone();
     let path = file.path.clone();
+    let size = file.size;
     let live = s.live.is_some();
     let chat = s.selected_chat();
     let downloading = s.downloading.iter().any(|entry| entry == &path);
     let bytes = s.download_bytes.get(&path).copied().unwrap_or(0);
+    let action_key = if in_chat {
+        format!("download-chat-{i}")
+    } else {
+        format!("download-{i}")
+    };
+    let row_key = if in_chat {
+        format!("file-chat-{}", file.path)
+    } else {
+        format!("file-{}", file.path)
+    };
     let action = if downloading {
         Button::new(format!("Baixando… {}", human_size(bytes)))
             .variant(ButtonVariant::Ghost)
             .disabled(true)
             .build(k)
-            .key(format!("download-{i}"))
+            .key(action_key)
     } else {
         Button::new("Baixar")
             .variant(ButtonVariant::Ghost)
@@ -2106,26 +2186,41 @@ fn generated_row(s: &State, i: usize, k: &Kit) -> El {
                 };
                 tx.save_file(options, move |s: &mut State, result, _: &mut Tx| match result {
                     Ok(Some(dest)) => {
-                        s.dispatch(Job::Download { chat_id, path: path.clone(), dest });
+                        dispatch_download(s, chat_id, path.clone(), dest);
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        // Cancelado: nenhum arquivo é criado ou alterado.
+                    }
                     Err(error) => {
                         s.notice = Some(format!("Não foi possível abrir o seletor: {error}"))
                     }
                 });
             })
             .build(k)
-            .key(format!("download-{i}"))
+            .key(action_key)
     };
-    row()
-        .key(format!("file-{}", file.path))
+    let details = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(name).font(k.ty.small_medium).color(k.c.text_base).wrap())
+        .child(text(human_size(size)).font(k.ty.small).color(k.c.text_faint));
+    let mut entry = row()
+        .key(row_key)
         .w_full()
-        .py(4.0)
         .gap(8.0)
         .center_y()
-        .justify_between()
-        .child(text(name).font(k.ty.small).color(k.c.text_muted))
-        .child(action)
+        .justify_between();
+    entry = if in_chat {
+        entry
+            .padding(10.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+    } else {
+        entry.py(4.0)
+    };
+    entry.child(details).child(action)
 }
 
 /// Sends one `/cron <action> <id>` through the generic command job.
@@ -2271,14 +2366,15 @@ fn inspector(s: &State, k: &Kit) -> El {
         _ => ("/Users/igormaneschy/aurelia".to_owned(), "claude-opus-4.5 (fake)".to_owned()),
     };
     // The demo had these rows as direct children of the 14-gap inspector column.
+    let selected_files = s.selected_files();
     let mut files = col().w_full().gap(14.0);
-    if s.files.is_empty() {
+    if selected_files.is_empty() {
         files = files.child(
             text("Nenhum arquivo ainda".to_owned()).font(k.ty.small).color(k.c.text_faint),
         );
     } else {
-        for i in 0..s.files.len() {
-            files = files.child(generated_row(s, i, k));
+        for (i, file) in selected_files.iter().enumerate() {
+            files = files.child(generated_row(s, file, i, false, k));
         }
     }
     col()
@@ -2613,6 +2709,7 @@ fn main() {
             state.selected.clear();
             state.messages.clear();
             state.by_chat.clear();
+            state.files_by_chat.clear();
             state.live = Some(bridge);
         }
         state
@@ -2972,10 +3069,240 @@ mod tests {
         s.apply_bridge(UiEvent::DownloadProgress { path: "out.md".into(), bytes: 2048 });
         assert!(s.downloading.contains(&"out.md".to_owned()));
         assert_eq!(s.download_bytes.get("out.md").copied(), Some(2048));
-        s.apply_bridge(UiEvent::DownloadDone { path: "out.md".into(), dest: "/tmp/out.md".into() });
+        s.apply_bridge(UiEvent::DownloadDone {
+            path: "out.md".into(),
+            dest: "/tmp/out.md".into(),
+            size: 2048,
+        });
         assert!(s.downloading.is_empty());
         assert!(s.download_bytes.get("out.md").is_none());
-        assert!(s.notice.unwrap_or_default().contains("/tmp/out.md"));
+        let notice = s.notice.unwrap_or_default();
+        assert!(notice.contains("/tmp/out.md"), "{notice}");
+        assert!(notice.contains("2 KB"), "{notice}");
+    }
+
+    #[test]
+    fn download_failure_never_shows_publish_confirmation() {
+        let (mut s, _jobs) = live_state();
+        s.apply_bridge(UiEvent::DownloadProgress { path: "out.md".into(), bytes: 10 });
+        s.apply_bridge(UiEvent::DownloadFailed { path: "out.md".into(), message: "sequência inválida".into() });
+        assert!(s.downloading.is_empty());
+        assert!(s.download_bytes.get("out.md").is_none());
+        let notice = s.notice.unwrap_or_default();
+        assert!(notice.contains("Download falhou"), "{notice}");
+        assert!(!notice.contains("Salvo em"), "{notice}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn download_destination_inspection_error_is_visible_and_not_dispatched() {
+        let (mut s, mut jobs) = live_state();
+        let dir = std::env::temp_dir().join(format!(
+            "aurelia-rune-main-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("quebrado.bin");
+        std::os::unix::fs::symlink(dir.join("ausente.bin"), &dest).unwrap();
+        dispatch_download(&mut s, DM, "saida.bin".into(), dest);
+        let notice = s.notice.unwrap_or_default();
+        assert!(notice.contains("Download falhou"), "{notice}");
+        assert!(notice.contains("symlink quebrado"), "{notice}");
+        assert!(jobs.try_recv().is_err(), "inspection error must not enqueue a download");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_dispatch_captures_confirmed_snapshot() {
+        let (mut s, mut jobs) = live_state();
+        let dir = std::env::temp_dir().join(format!(
+            "aurelia-rune-main-capture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("saida.bin");
+        std::fs::write(&dest, b"confirmado").unwrap();
+        dispatch_download(&mut s, DM, "saida.bin".into(), dest.clone());
+        let expected = bridge::DestinationSnapshot::capture(&dest).expect("capture snapshot");
+        match jobs.try_recv().expect("download job dispatched") {
+            Job::Download { dest: job_dest, confirmed, .. } => {
+                assert_eq!(job_dest, dest);
+                assert_eq!(confirmed, expected);
+            }
+            other => panic!("expected Download job, got {other:?}"),
+        }
+        assert!(s.notice.is_none(), "dispatch does not show a failure notice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn add_second_chat(s: &mut State) -> (i64, String) {
+        let chat_id = -9_000_002;
+        let id = format!("c{chat_id}");
+        s.sessions.push(Session {
+            id: id.clone(),
+            chat_id,
+            title: "Geral".into(),
+            subtitle: "0 mensagens".into(),
+            detail: String::new(),
+            status: Status::Idle,
+            unread: 0,
+        });
+        (chat_id, id)
+    }
+
+    #[test]
+    fn live_file_event_shows_download_card_in_conversation_even_with_inspector_closed() {
+        let (mut s, _jobs) = live_state();
+        assert!(!s.inspector.is_open(), "inspector starts collapsed");
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            text: "preciso de arquivo de teste. com um texto simple para testar o download".into(),
+        });
+        s.apply_bridge(UiEvent::FileGenerated {
+            chat_id: DM,
+            file: bridge::FileEntry {
+                name: "arquivo-teste.txt".into(),
+                path: "/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt".into(),
+                size: 42,
+            },
+        });
+        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, text: "Feito.".into() });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
+
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(
+            elements.iter().any(|e| e.key.as_deref()
+                == Some("file-chat-/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt")),
+            "the file card is in the conversation tree"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some("download-chat-0")),
+            "the conversation card exposes its Baixar action"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("arquivo-teste.txt")),
+            "the file name is visible in the conversation"
+        );
+        assert!(
+            elements.iter().any(|e| e.text.as_deref() == Some("42 B")),
+            "the file size is visible in the conversation"
+        );
+        assert!(
+            elements.iter().any(|e| e.text.as_deref() == Some("Baixar")
+                || e.label.as_deref() == Some("Baixar")),
+            "the Baixar button is visible in the conversation"
+        );
+        assert!(
+            rt.presented("download-chat-0").is_some(),
+            "the conversation download action is presented with the inspector closed"
+        );
+    }
+
+    #[test]
+    fn chat_switch_and_file_list_restore_cards_without_duplicates_or_cross_chat_leaks() {
+        let (mut s, _jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        let path = "/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt".to_owned();
+        let file = bridge::FileEntry {
+            name: "arquivo-teste.txt".into(),
+            path: path.clone(),
+            size: 42,
+        };
+        s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file.clone() });
+        s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file.clone() });
+        assert_eq!(s.selected_files().len(), 1, "live events deduplicate by path");
+
+        s.select(&other_id);
+        assert!(s.selected_files().is_empty(), "another chat does not inherit DM files");
+        // A delayed file_list answer for the previous chat must not touch the selected chat.
+        s.apply_bridge(UiEvent::FilesLoaded {
+            chat_id: DM,
+            files: vec![bridge::FileEntry {
+                name: "stale.txt".into(),
+                path: "/tmp/stale.txt".into(),
+                size: 1,
+            }],
+        });
+        assert!(s.selected_files().is_empty(), "delayed answer from DM is ignored while on another chat");
+
+        let dm_id = format!("c{DM}");
+        s.select(&dm_id);
+        assert_eq!(s.selected_files().len(), 1, "cached card survives switching back");
+        assert_eq!(s.selected_files()[0].name, "arquivo-teste.txt");
+
+        // Recovery from file_list (even with a repeated row) keeps one card.
+        s.apply_bridge(UiEvent::FilesLoaded {
+            chat_id: DM,
+            files: vec![file.clone(), file.clone()],
+        });
+        assert_eq!(s.selected_files().len(), 1, "file_list rows deduplicate by path");
+        assert_eq!(s.selected_files()[0].size, 42);
+        // Live replay after the list also does not duplicate.
+        s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file.clone() });
+        assert_eq!(s.selected_files().len(), 1, "replayed event deduplicates against file_list");
+
+        // Other chat gets its own list without leaking DM's row.
+        let other_file = bridge::FileEntry {
+            name: "outro.txt".into(),
+            path: "/tmp/outro.txt".into(),
+            size: 7,
+        };
+        s.select(&other_id);
+        s.apply_bridge(UiEvent::FilesLoaded { chat_id: other, files: vec![other_file] });
+        assert_eq!(s.selected_files().len(), 1);
+        assert_eq!(s.selected_files()[0].name, "outro.txt");
+        // A response for DM while on the other chat is ignored, and switching back keeps DM's row.
+        s.apply_bridge(UiEvent::FilesLoaded {
+            chat_id: DM,
+            files: vec![bridge::FileEntry {
+                name: "stale-dm.txt".into(),
+                path: "/tmp/stale-dm.txt".into(),
+                size: 9,
+            }],
+        });
+        assert_eq!(s.selected_files()[0].name, "outro.txt");
+        s.select(&dm_id);
+        assert_eq!(s.selected_files().len(), 1);
+        assert_eq!(s.selected_files()[0].name, "arquivo-teste.txt");
+    }
+
+    #[test]
+    fn assistant_text_mentioning_a_file_does_not_invent_a_download_card() {
+        let (mut s, _jobs) = live_state();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            text: "preciso de arquivo de teste".into(),
+        });
+        s.apply_bridge(UiEvent::StreamMessage {
+            chat_id: DM,
+            text: "arquivo-teste.txt criado em /tmp/arquivo-teste.txt".into(),
+        });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
+        assert!(s.selected_files().is_empty(), "no file without a daemon event or metadata");
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("file-chat-"))),
+            "assistant markdown never fabricates a file card"
+        );
     }
 
     #[test]
