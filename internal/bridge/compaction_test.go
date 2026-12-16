@@ -3,7 +3,9 @@ package bridge
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -118,13 +120,63 @@ func TestBridge_CompactSessionForcedCleanupAllowsRestart(t *testing.T) {
 	assertBridgeAnswers(t, b)
 }
 
+func waitForRetirementWindow(t *testing.T, b *Bridge, forceDone <-chan struct{}) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b.mu.Lock()
+		retiring := b.retiring && b.stopping && b.started
+		b.mu.Unlock()
+		if retiring {
+			return
+		}
+		select {
+		case <-forceDone:
+			t.Fatal("forced cleanup finished before Stop could overlap retirement")
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("forced cleanup did not enter retirement")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func assertConcurrentStopWaitsForRetirement(t *testing.T, b *Bridge, forceDone <-chan struct{}) {
+	t.Helper()
+	stopDone := make(chan struct{})
+	go func() {
+		b.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("Stop returned before concurrent forced cleanup completed")
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case <-forceDone:
+		t.Fatal("forced cleanup ended before expected reader wait; overlap window too short")
+	default:
+	}
+
+	for name, done := range map[string]<-chan struct{}{"force cleanup": forceDone, "Stop": stopDone} {
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s deadlocked during concurrent retirement", name)
+		}
+	}
+}
+
 func TestBridge_ForceCleanupConcurrentStopIsIdempotentAndRestartable(t *testing.T) {
-	b := newTestdataBridge(t, "compact_ignore_cancel.cjs")
+	b := newMockBridge(t, t.TempDir(), holdStdoutCompactMockJS)
 
 	var deaths atomic.Int32
 	b.SetOnDeath(func() { deaths.Add(1) })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := b.Ping(ctx); err != nil {
 		t.Fatalf("initial Ping() error: %v", err)
@@ -140,34 +192,8 @@ func TestBridge_ForceCleanupConcurrentStopIsIdempotentAndRestartable(t *testing.
 		close(forceDone)
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		b.mu.Lock()
-		transitioning := b.stopping && b.started
-		cleaned := !b.started
-		b.mu.Unlock()
-		if transitioning || cleaned {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("forced cleanup did not start")
-		}
-		time.Sleep(time.Millisecond)
-	}
-
-	stopDone := make(chan struct{})
-	go func() {
-		b.Stop()
-		close(stopDone)
-	}()
-
-	for name, done := range map[string]<-chan struct{}{"force cleanup": forceDone, "Stop": stopDone} {
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
-			t.Fatalf("%s deadlocked during concurrent retirement", name)
-		}
-	}
+	waitForRetirementWindow(t, b, forceDone)
+	assertConcurrentStopWaitsForRetirement(t, b, forceDone)
 
 	if got := deaths.Load(); got != 0 {
 		t.Fatalf("onDeath count after intentional cleanup/Stop = %d, want 0", got)
@@ -284,6 +310,45 @@ func TestBridge_OnDeathCalledOnceOnCrashAndNotOnCleanup(t *testing.T) {
 	})
 }
 
+const holdStdoutCompactMockJS = `
+const { spawn } = require('node:child_process');
+if (process.argv[2] === '--hold-stdout') {
+    setTimeout(() => process.exit(0), 2000);
+} else {
+    spawn(process.execPath, [__filename, '--hold-stdout'], { stdio: ['ignore', 'inherit', 'inherit'] }).unref();
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin, terminal: false });
+    rl.on('line', (line) => {
+        let req;
+        try {
+            req = JSON.parse(line);
+        } catch (err) {
+            return;
+        }
+        const rid = req.request_id || '';
+        const emit = (event, fields) => {
+            process.stdout.write(JSON.stringify({ event, request_id: rid, ...fields }) + '\n');
+        };
+        switch (req.command) {
+            case 'ping':
+                emit('pong', {});
+                break;
+            case 'query':
+                emit('assistant', { text: 'hello' });
+                emit('result', { content: 'done' });
+                break;
+            case 'compact-session':
+            case 'cancel':
+                break;
+            default:
+                emit('error', { message: 'unknown command: ' + req.command });
+                break;
+        }
+    });
+    rl.on('close', () => process.exit(0));
+}
+`
+
 const slowQueryMockJS = `
 const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
@@ -317,28 +382,45 @@ func assertQueryDeliversResult(t *testing.T, ch <-chan Event, lostMsg string) {
 	}
 }
 
-func TestBridge_OldReaderCannotRetireReplacementAfterCleanup(t *testing.T) {
-	b := newMockBridge(t, t.TempDir(), slowQueryMockJS)
-
-	var deaths atomic.Int32
-	b.SetOnDeath(func() { deaths.Add(1) })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := b.Ping(ctx); err != nil {
-		t.Fatalf("initial Ping() error: %v", err)
+func assertChannelOpen(t *testing.T, ch <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-ch:
+		t.Fatal(message)
+	default:
 	}
+}
+
+func waitForChannelClosed(t *testing.T, ch <-chan struct{}, timeout time.Duration, message string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatal(message)
+	}
+}
+
+func installBlockedOldReader(t *testing.T, b *Bridge) (*exec.Cmd, io.WriteCloser, chan struct{}) {
+	t.Helper()
+	oldChild := &exec.Cmd{}
+	oldReader, oldWriter := io.Pipe()
+	oldDone := make(chan struct{})
+	t.Cleanup(func() {
+		_ = oldWriter.Close()
+		_ = oldReader.Close()
+	})
 	b.mu.Lock()
-	oldChild := b.cmd
+	b.started = true
+	b.cmd = oldChild
+	b.stdin = nil
+	b.done = oldDone
 	b.mu.Unlock()
-	if oldChild == nil {
-		t.Fatal("initial child is nil")
-	}
+	go b.readLoop(oldChild, oldReader, oldDone)
+	return oldChild, oldWriter, oldDone
+}
 
-	b.forceTransportCleanup(oldChild)
-	if err := b.Ping(ctx); err != nil {
-		t.Fatalf("Ping() replacement after cleanup error: %v", err)
-	}
+func requireActiveReplacement(t *testing.T, b *Bridge, oldChild *exec.Cmd) *exec.Cmd {
+	t.Helper()
 	b.mu.Lock()
 	replacement := b.cmd
 	started := b.started
@@ -346,25 +428,54 @@ func TestBridge_OldReaderCannotRetireReplacementAfterCleanup(t *testing.T) {
 	if !started || replacement == nil || replacement == oldChild {
 		t.Fatalf("replacement state = started:%v child:%p old:%p", started, replacement, oldChild)
 	}
+	return replacement
+}
+
+func assertActiveChild(t *testing.T, b *Bridge, want *exec.Cmd) {
+	t.Helper()
+	b.mu.Lock()
+	afterCmd := b.cmd
+	afterStarted := b.started
+	b.mu.Unlock()
+	if !afterStarted || afterCmd != want {
+		t.Fatalf("old reader altered replacement: started:%v child:%p replacement:%p", afterStarted, afterCmd, want)
+	}
+}
+
+func TestBridge_OldReaderCannotRetireReplacementAfterCleanup(t *testing.T) {
+	b := newMockBridge(t, t.TempDir(), slowQueryMockJS)
+
+	var deaths atomic.Int32
+	b.SetOnDeath(func() { deaths.Add(1) })
+
+	oldChild, oldWriter, oldDone := installBlockedOldReader(t, b)
+	b.forceTransportCleanup(oldChild)
+	assertChannelOpen(t, oldDone, "old reader exited before replacement started; test requires a late old reader")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := b.Ping(ctx); err != nil {
+		t.Fatalf("Ping() replacement after cleanup error: %v", err)
+	}
+	replacement := requireActiveReplacement(t, b, oldChild)
+	assertChannelOpen(t, oldDone, "old reader exited before replacement request exercised finishReader")
 
 	ch, err := b.Execute(ctx, Request{Command: "query", Prompt: "alive", RequestID: "replacement-query"})
 	if err != nil {
 		t.Fatalf("Execute(query) on replacement error: %v", err)
 	}
-
-	b.finishReader(oldChild)
-
-	b.mu.Lock()
-	afterCmd := b.cmd
-	afterStarted := b.started
-	b.mu.Unlock()
-	if !afterStarted || afterCmd != replacement {
-		t.Fatalf("old reader altered replacement: started:%v child:%p replacement:%p", afterStarted, afterCmd, replacement)
+	if _, err := oldWriter.Write([]byte("{\"event\":\"result\",\"request_id\":\"stale-old\",\"content\":\"old\"}\n")); err != nil {
+		t.Fatalf("write stale old event: %v", err)
 	}
+	if err := oldWriter.Close(); err != nil {
+		t.Fatalf("close old reader input: %v", err)
+	}
+	waitForChannelClosed(t, oldDone, 5*time.Second, "timed out waiting for late old reader to exit")
+
+	assertActiveChild(t, b, replacement)
 	if got := deaths.Load(); got != 0 {
 		t.Fatalf("onDeath count after old reader exit = %d, want 0", got)
 	}
-
 	assertQueryDeliversResult(t, ch, "replacement query stream lost its result after old reader exited")
 	assertBridgeAnswers(t, b)
 }
