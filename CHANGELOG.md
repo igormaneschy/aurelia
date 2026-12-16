@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.0] - 2026-12-16
+
+### Fixed
+- **Recuperação do bridge após compactação forçada (AUR-101).** Limpeza forçada
+  aposenta o filho de forma idempotente e deixa o bridge reiniciável sem
+  reiniciar o daemon; leitor antigo não afeta substituto e onDeath só dispara em
+  morte inesperada.
+- **Cron exclui memória durável legada (AUR-102).** System prompt de cron deixa
+  de ler MEMORY.md e .md duráveis; persona e playbook intencionais preservados.
+- **Continuidade e eventos confiáveis entre Telegram e Rune (AUR-104..107).**
+  Evidência só no ramo ativo e janela truncada inconclusiva; snapshot de
+  continuidade por turno no Telegram; /status usa DefaultCWD em DM como /memory;
+  Rune invalida caches e descarta eventos antigos na reconexão, reata runs pela
+  última sequência e não deixa item órfão bloquear a sessão.
+
 ## [0.69.0] - 2026-12-16
 
 ### Added
