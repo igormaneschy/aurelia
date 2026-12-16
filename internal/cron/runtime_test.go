@@ -46,8 +46,8 @@ func (f *fakePersona) BuildPromptForUser(_ int64, _ persona.UserPromptResolver, 
 	return f.prompt, f.err
 }
 
-func testBridgeCronRuntime(executor *fakeBridgeExecutor, registry *fakeRegistry, p *fakePersona, memoryDir, provider, model string) *BridgeCronRuntime {
-	r := NewBridgeCronRuntime(nil, registry, p, memoryDir, provider, model)
+func testBridgeCronRuntime(executor *fakeBridgeExecutor, registry *fakeRegistry, p *fakePersona, provider, model string) *BridgeCronRuntime {
+	r := NewBridgeCronRuntime(nil, registry, p, provider, model)
 	r.verifyApproval = func(context.Context, CronJob, bridge.Request) (bool, error) { return true, nil }
 	if executor != nil {
 		r.execute = executor.Execute
@@ -73,7 +73,7 @@ func TestBridgeCronRuntime_ExecuteJob(t *testing.T) {
 	}}
 	persona := &fakePersona{prompt: "I am Aurelia."}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	job := CronJob{
 		ID:           "job-1",
@@ -127,7 +127,7 @@ func TestBridgeCronRuntime_InjectsCronInstructionsForTargetChat(t *testing.T) {
 	}}
 	persona := &fakePersona{prompt: "I am Aurelia."}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetExePath("/opt/aurelia/bin/aurelia")
 
 	job := CronJob{
@@ -165,7 +165,7 @@ func TestBridgeCronRuntime_NoChatIDSkipsCronInstructions(t *testing.T) {
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{}}
 	persona := &fakePersona{prompt: "base"}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetExePath("/opt/aurelia/bin/aurelia")
 
 	// TargetChatID 0 → no scheduling section (can't supply --chat-id).
@@ -187,7 +187,7 @@ func TestBridgeCronRuntime_NoAgent(t *testing.T) {
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{}}
 	persona := &fakePersona{prompt: "base"}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	job := CronJob{
 		ID:     "job-2",
@@ -284,7 +284,7 @@ func TestBridgeCronRuntime_NoAgentWithCwdInPrompt(t *testing.T) {
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{}}
 	persona := &fakePersona{prompt: "base"}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	cwd := t.TempDir()
 
 	job := CronJob{
@@ -337,7 +337,7 @@ func TestBridgeCronRuntime_UsesExplicitJobCwd(t *testing.T) {
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{}}
 	persona := &fakePersona{prompt: "base"}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	cwd := t.TempDir()
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
@@ -363,7 +363,7 @@ func TestBridgeCronRuntime_InvalidLongCwdFallsBackSafely(t *testing.T) {
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{}}
 	persona := &fakePersona{prompt: "base"}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	// Invalid cwd → validateCronCwd fails → cwd stripped → no agent present.
 	// Fallback chain: observe (no tools) → empty tools stripped → nil slice
@@ -395,7 +395,7 @@ func TestBridgeCronRuntime_PersistsAgentNameRuntimePath(t *testing.T) {
 		"reports": {Name: "reports", Cwd: cwd, CapabilityProfile: "execute_safe"},
 	}}
 	persona := &fakePersona{prompt: "base"}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:        "job-agent",
@@ -424,7 +424,7 @@ func TestBridgeCronRuntime_DefaultModelFallback(t *testing.T) {
 	persona := &fakePersona{prompt: "base"}
 
 	// defaultProvider empty, defaultModel = "big-pickle"
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "big-pickle")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "big-pickle")
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:     "job-default-model",
@@ -451,7 +451,7 @@ func TestBridgeCronRuntime_DefaultModelFallback_AgentOverrides(t *testing.T) {
 	persona := &fakePersona{prompt: "base"}
 
 	// defaultModel should NOT override agent's explicit model
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "big-pickle")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "big-pickle")
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:        "job-agent-model",
@@ -479,7 +479,7 @@ func TestBridgeCronRuntime_BridgeError(t *testing.T) {
 	}}
 	persona := &fakePersona{prompt: "base"}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	job := CronJob{ID: "job-3", AgentName: "test", Prompt: "test"}
 
@@ -502,7 +502,7 @@ func TestBridgeCronRuntime_BridgeExecuteFailure(t *testing.T) {
 	}}
 	persona := &fakePersona{prompt: "base"}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	job := CronJob{ID: "job-4", AgentName: "test", Prompt: "test"}
 
@@ -524,7 +524,7 @@ func TestBridgeCronRuntime_PersonaError(t *testing.T) {
 	}}
 	persona := &fakePersona{err: errors.New("file not found")}
 
-	runtime := testBridgeCronRuntime(executor, registry, persona, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	job := CronJob{ID: "job-5", AgentName: "test", Prompt: "test"}
 
@@ -541,7 +541,7 @@ func TestBridgeCronRuntime_Delivers(t *testing.T) {
 	t.Parallel()
 
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "hello"}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "test"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "test"}, "", "")
 
 	var delivered bool
 	runtime.SetDelivery(func(_ context.Context, _ CronJob, result *ExecutionResult, _ error) error {
@@ -571,7 +571,7 @@ func TestBridgeCronRuntime_Delivers(t *testing.T) {
 func TestBridgeCronRuntime_NilExecute(t *testing.T) {
 	t.Parallel()
 
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "test"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "test"}, "", "")
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{Prompt: "test"})
 	if err == nil {
 		t.Fatal("expected error for nil bridge execute")
@@ -596,7 +596,7 @@ func TestBridgeCronRuntime_PrivilegedProfile_DowngradedWhenNotAllowed(t *testing
 
 	// SecurityConfig with AllowPrivilegedAgents=false (downgrade)
 	cfg := &security.SecurityConfig{AllowPrivilegedAgents: false}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetSecurityConfig(cfg)
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
@@ -659,7 +659,7 @@ func TestBridgeCronRuntime_PrivilegedProfile_StaysWhenAllowed(t *testing.T) {
 
 	// SecurityConfig with AllowPrivilegedAgents=true (allow)
 	cfg := &security.SecurityConfig{AllowPrivilegedAgents: true}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetSecurityConfig(cfg)
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
@@ -694,7 +694,7 @@ func TestBridgeCronRuntime_PrivilegedProfile_DowngradedWhenNoConfig(t *testing.T
 	persona := &fakePersona{prompt: "base"}
 
 	// No SetSecurityConfig call → secCfg is nil → downgrade to safe
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:        "job-priv-nocfg",
@@ -729,7 +729,7 @@ func TestBridgeCronRuntime_DowngradeRespectsDisallowedTools(t *testing.T) {
 	persona := &fakePersona{prompt: "base"}
 
 	cfg := &security.SecurityConfig{AllowPrivilegedAgents: false}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetSecurityConfig(cfg)
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
@@ -768,7 +768,7 @@ func TestBridgeCronRuntime_ForwardsSensitivePathsAndAllowedOutsideCWD(t *testing
 		SensitivePathPatterns:  []string{".env", "secret"},
 		AllowedOutsideCWDPaths: []string{"/tmp/external"},
 	}
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 	runtime.SetSecurityConfig(cfg)
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
@@ -810,7 +810,7 @@ func TestBridgeCronRuntime_DefaultModeIsBlock(t *testing.T) {
 	persona := &fakePersona{prompt: "base"}
 
 	// No SetSecurityConfig → defaults → Mode should be "block"
-	runtime := testBridgeCronRuntime(executor, registry, persona, "", "", "")
+	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:     "job-default-mode",
@@ -847,7 +847,7 @@ func searchString(s, substr string) bool {
 func TestCronRuntimeLivenessPingFailsBeforeApproval(t *testing.T) {
 	t.Parallel()
 
-	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "")
 	approvalCalled := false
 	executeCalled := false
 	runtime.verifyApproval = func(context.Context, CronJob, bridge.Request) (bool, error) {
@@ -875,7 +875,7 @@ func TestCronRuntimeLivenessPingFailsBeforeApproval(t *testing.T) {
 func TestCronRuntimeLivenessPingRunsBeforeApprovalAndExecute(t *testing.T) {
 	t.Parallel()
 
-	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "/tmp/test-memory", "", "")
+	runtime := testBridgeCronRuntime(nil, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "")
 	order := make([]string, 0, 3)
 	runtime.ping = func(context.Context) error {
 		order = append(order, "ping")
@@ -911,7 +911,7 @@ func TestBridgeCronRuntime_MapsVerifiedExecutionMetrics(t *testing.T) {
 			Turns:        2,
 		},
 	}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "")
 
 	result, err := runtime.ExecuteJob(context.Background(), CronJob{ID: "job-metrics", Prompt: "report"})
 	if err != nil {
@@ -944,7 +944,7 @@ func TestBridgeCronRuntime_DoesNotFallBackToCumulativeEventStats(t *testing.T) {
 		InputTokens:  50000,
 		OutputTokens: 4000,
 	}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "")
 
 	result, err := runtime.ExecuteJob(context.Background(), CronJob{ID: "job-resumed-unknown", Prompt: "report"})
 	if err != nil {

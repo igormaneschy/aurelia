@@ -35,7 +35,7 @@ func TestCronApprovalCallbackConfirmsTelebotPayloadForOwner(t *testing.T) {
 	if err := store.CreateJob(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := cron.NewBridgeCronRuntime(nil, reviewTestRegistry{}, reviewTestPersona{}, "", "", "")
+	runtime := cron.NewBridgeCronRuntime(nil, reviewTestRegistry{}, reviewTestPersona{}, "", "")
 	reviews := cron.NewApprovalReviews(store, runtime, nil)
 	review, err := reviews.Begin(context.Background(), job.ID, job.OwnerUserID)
 	if err != nil {

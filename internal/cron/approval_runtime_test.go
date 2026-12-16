@@ -20,7 +20,7 @@ func TestCronRuntimeDispatchesOnlyMatchingApprovedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	runtime.execute = executor.Execute
 	runtime.SetApprovalStore(store)
 	if _, err := runtime.ExecuteJob(ctx, job); !errors.Is(err, ErrApprovalRequired) {

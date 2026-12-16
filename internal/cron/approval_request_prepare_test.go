@@ -10,7 +10,7 @@ import (
 
 func TestPrepareJobRequestDoesNotDispatch(t *testing.T) {
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	job := CronJob{ID: "prepare-job", Cwd: t.TempDir(), Prompt: "report"}
 	request, err := runtime.prepareJobRequest(context.Background(), job)
 	if err != nil {

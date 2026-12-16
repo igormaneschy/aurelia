@@ -33,7 +33,7 @@ func TestUnapprovedOneShotDoesNotDispatchOrDisappear(t *testing.T) {
 		t.Fatal(err)
 	}
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	runtime.execute = executor.Execute
 	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{})
 	if err != nil {
@@ -66,7 +66,7 @@ func TestUnapprovedAgentProfileAndExplicitCwdDoNotDispatch(t *testing.T) {
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{
 		"exec": {Name: "exec", Cwd: t.TempDir(), CapabilityProfile: "execute_safe", AllowedTools: []string{"Bash"}},
 	}}
-	runtime := NewBridgeCronRuntime(nil, registry, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, registry, &fakePersona{prompt: "base"}, "", "")
 	runtime.execute = executor.Execute
 	runtime.SetApprovalStore(store)
 
@@ -221,7 +221,7 @@ func TestInvalidApprovedCwdBlocksDispatch(t *testing.T) {
 	}
 
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	runtime.execute = executor.Execute
 	runtime.SetApprovalStore(store)
 
