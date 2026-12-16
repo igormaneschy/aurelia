@@ -15,7 +15,7 @@ func TestDeliveryFailureDoesNotFailExecution(t *testing.T) {
 
 	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	runtime.SetDelivery(func(context.Context, CronJob, *ExecutionResult, error) error {
 		return errors.New("telegram unavailable")
 	})
@@ -68,7 +68,7 @@ func TestEmptySuccessfulOutputIsIgnoredWithoutDelivery(t *testing.T) {
 
 	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "   \n"}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	deliveryCalls := 0
 	runtime.SetDelivery(func(context.Context, CronJob, *ExecutionResult, error) error {
 		deliveryCalls++
@@ -121,7 +121,7 @@ func TestExecutionErrorWithEmptyOutputStillDelivers(t *testing.T) {
 
 	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
 	executor := &fakeBridgeExecutor{err: errors.New("bridge unavailable")}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	deliveryCalls := 0
 	var deliveredErr error
 	runtime.SetDelivery(func(_ context.Context, _ CronJob, result *ExecutionResult, runErr error) error {
@@ -179,7 +179,7 @@ func TestNoDeliveryTargetIsSkipped(t *testing.T) {
 
 	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
-	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	deliveryCalled := false
 	runtime.SetDelivery(func(context.Context, CronJob, *ExecutionResult, error) error {
 		deliveryCalled = true

@@ -18,7 +18,7 @@ func TestSchedulerRecordsCanceledExecution(t *testing.T) {
 	b := bridge.New("../bridge/testdata", "cancel_bridge.cjs")
 	t.Cleanup(b.Stop)
 	store := newTestCronStore(t)
-	runtime := NewBridgeCronRuntime(b, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(b, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "")
 	runtime.SetApprovalStore(store)
 	now := time.Now().UTC()
 	job := createCronJobForCancellation(t, ctx, store, runtime, now.Add(-time.Minute))

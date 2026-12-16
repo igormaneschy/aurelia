@@ -16,7 +16,7 @@ func TestApprovalReviewRequiresOwnerAndIsSingleUse(t *testing.T) {
 	if err := store.CreateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	reviews := NewApprovalReviews(store, runtime, staticClock{now: time.Now()})
 	review, err := reviews.Begin(ctx, job.ID, job.OwnerUserID)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestApprovalReviewInvalidatedByDeleteAndRecreate(t *testing.T) {
 	if err := store.CreateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	reviews := NewApprovalReviews(store, runtime, staticClock{now: time.Now()})
 	review, err := reviews.Begin(ctx, job.ID, job.OwnerUserID)
 	if err != nil {
@@ -70,7 +70,7 @@ func TestApprovalReviewInvalidatedByChangeThenRevert(t *testing.T) {
 	if err := store.CreateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	reviews := NewApprovalReviews(store, runtime, staticClock{now: time.Now()})
 	review, err := reviews.Begin(ctx, job.ID, job.OwnerUserID)
 	if err != nil {
@@ -96,7 +96,7 @@ func TestApprovalReviewInvalidatesOtherOutstandingReviews(t *testing.T) {
 	if err := store.CreateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	reviews := NewApprovalReviews(store, runtime, staticClock{now: time.Now()})
 	first, err := reviews.Begin(ctx, job.ID, job.OwnerUserID)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestApprovalReviewRejectsChangedJobAndPolicy(t *testing.T) {
 	if err := store.CreateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := NewBridgeCronRuntime(nil, &fakeRegistry{agents: map[string]*agents.Agent{}}, &fakePersona{prompt: "base"}, "", "")
 	reviews := NewApprovalReviews(store, runtime, staticClock{now: time.Now()})
 	review, err := reviews.Begin(ctx, job.ID, job.OwnerUserID)
 	if err != nil {

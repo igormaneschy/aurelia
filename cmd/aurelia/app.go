@@ -287,7 +287,7 @@ func bootstrapApp() (*app, error) {
 		}
 	})
 
-	scheduler, err := setupCronScheduler(cronStore, br, agentReg, personaSvc, bot, resolver.Memory(), cfg.DefaultProvider, cfg.DefaultModel, exePath, users.NewResolver(resolver.Root()), cfg.DefaultOwnerUserIDOrFallback(), &cfg.SecurityConfig)
+	scheduler, err := setupCronScheduler(cronStore, br, agentReg, personaSvc, bot, cfg.DefaultProvider, cfg.DefaultModel, exePath, users.NewResolver(resolver.Root()), cfg.DefaultOwnerUserIDOrFallback(), &cfg.SecurityConfig)
 	if err != nil {
 		if closeErr := onboardingStore.Close(); closeErr != nil {
 			log.Printf("Warning: failed to close onboarding store: %v", closeErr)
@@ -412,7 +412,6 @@ func setupCronScheduler(
 	agentReg *agents.Registry,
 	personaSvc *persona.CanonicalIdentityService,
 	bot *telegram.BotController,
-	memoryDir string,
 	defaultProvider string,
 	defaultModel string,
 	exePath string,
@@ -428,7 +427,6 @@ func setupCronScheduler(
 		br,
 		agentReg,
 		personaSvc,
-		memoryDir,
 		defaultProvider,
 		defaultModel,
 	)

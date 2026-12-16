@@ -15,7 +15,7 @@ func mcpTestRuntime(t *testing.T, configPath string, agent *agents.Agent, secCfg
 	if agent != nil {
 		registry.agents[agent.Name] = agent
 	}
-	runtime := testBridgeCronRuntime(nil, registry, &fakePersona{prompt: "base"}, "", "", "")
+	runtime := testBridgeCronRuntime(nil, registry, &fakePersona{prompt: "base"}, "", "")
 	runtime.SetMCPConfigPath(configPath)
 	if secCfg != nil {
 		runtime.SetSecurityConfig(secCfg)
