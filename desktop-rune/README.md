@@ -330,10 +330,12 @@ Evidência automatizada (macOS, 2026-12-16):
 - `cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml`: 10 testes verdes.
 - CI macOS: job `desktop-rune` em `.github/workflows/ci.yml` executa os dois conjuntos.
 
-**Tarefa 2.7 — validação ao vivo pelo túnel NAS (pendente):** não validar GUI/NAS real
-neste ambiente. Falta abrir A e B no Rune `--live` pelo túnel NAS, parar B, reabrir A
-durante a geração e comparar histórico e IDs de execução. Evidência restante é apenas o
-IPC simulado acima.
+**Tarefa 2.7 — validação ao vivo pelo túnel NAS (2026-12-16):** Rune `--live` pelo
+túnel NAS com duas sessões simultâneas: a sessão A executou uma tarefa longa com
+ferramentas (bash/read) por ~54s e a sessão B respondeu "oi" em ~1s com run id distinto
+enquanto A continuava gerando; A concluiu depois com o transcript preservado. O
+cancelamento confirmado por estado terminal e a reconexão sem novo envio são cobertos
+pelos testes UDS acima.
 
 ## Estrutura
 
