@@ -1,12 +1,6 @@
 ## Why
 
-O Desktop é a superfície principal de trabalho local, mas o planeamento atual
-(`desktop-session-parity`) cobre apenas identidade canónica e aviso de sessão
-fria. Ficaram de fora lacunas que afetam o uso diário no modo NAS: execução
-serial e cancelamento indireto, anexos que enviam caminhos do Mac que o daemon
-no NAS não consegue ler, comandos/perfil incompletos, ausência de notificações e
-de resultados estruturados, e um bundle não assinado. Esta change consolida
-essa frente e absorve a slice 2 (AUR-012) da change anterior.
+O PR #107 entregou a versão v0.63.0 com o cliente Tauri. A partir da v0.65.1 o Rune é o cliente principal. Os requisitos AUR-012/013/017/019 continuam válidos. A aceitação precisa ser demonstrada no Mac contra o NAS. A implementação de isolamento e retomada no Rune está em [desktop-rune-session-reliability](../desktop-rune-session-reliability/proposal.md). Esta change mantém a validação integrada, notificações e distribuição.
 
 ## What Changes
 
@@ -54,12 +48,9 @@ Nenhuma. O transporte e a identidade do Desktop já estão cobertos por
   `cmd/aurelia/tui_*_handler.go`, `internal/pipeline` (execução destacada da
   conexão), `internal/session`/runlog (estado de runs para reattach) e
   `internal/users`/profiles (bootstrap do perfil Desktop).
-- **Cliente:** `desktop/crates/aurelia-ipc`, `desktop/src-tauri/src/{commands,state}.rs`,
-  `desktop/src/**` (composer, sidebar, transcript, notificações).
-- **Release:** `Makefile`, `desktop/src-tauri/tauri.conf.json`, scripts e docs de
-  assinatura/notarização.
-- **Testes:** IPC Go/Rust, pipeline, sessão, comandos e `npm --prefix desktop run
-  check`.
+- **Cliente:** `desktop-rune/src/{bridge,main}.rs` e `desktop-rune/crates/aurelia-ipc`.
+- **Distribuição:** `desktop-rune/scripts/install-app.sh` e documentação do cliente. Assinatura local disponível; notarização condicionada a Developer ID.
+- **Testes:** daemon e IPC Go, cliente IPC Rust, Rune e verificação funcional no Mac.
 
 **Non-goals:** AUR-016 (escopo do modelo), AUR-018 (STT), AUR-020/021/022/023
 (repro/medição), transcript partilhado entre superfícies e notificações push com

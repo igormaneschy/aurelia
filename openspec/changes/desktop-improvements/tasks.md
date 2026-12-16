@@ -1,3 +1,5 @@
+> **15/12/2026 · Rune.** As marcações de 1–5 e 6.1 registram o trabalho original no daemon e no Tauri. Os caminhos e comandos antigos são históricos. Para o cliente atual, executar 7.1–7.4 e depois 6.2. A distribuição (7.5 e 5.5) depende de Developer ID e fica separada do aceite funcional. Arquivar apenas após fechar ou transferir formalmente as pendências.
+
 ## 1. Slice A — controlo de execução por sessão
 
 ### Repro
@@ -88,9 +90,19 @@
 ## 6. Validação final e promoção
 
 - [x] 6.1 Correr os gates locais completos — Done: build, vet, testes short/race, check do Desktop e OpenSpec passam — Verify: `go build ./...; go vet ./...; go test ./... -short; go test -race ./cmd/aurelia ./internal/ipc ./internal/localrun -short; npm --prefix desktop run check; openspec validate desktop-improvements --strict` — Reqs: n/a
-- [ ] 6.2 Deploy no NAS e testar o fluxo completo — Done: duas sessões concorrentes, cancelamento isolado, fechar/reabrir com reattach, anexo imagem+PDF, `/usage`/`/cron` e notificação — Verify: `make deploy` + teste manual no Desktop contra o NAS — Reqs: n/a
-- [ ] 6.3 Promover com PR, bump e changelog aprovados — Done: merge em `main` e tag criada — Verify: `gh pr view` + `git tag` — Reqs: n/a
+- [ ] 6.2 Validar o Rune no Mac contra o NAS com versão compatível — Done: duas sessões concorrentes, cancelamento isolado, fechar/reabrir com reattach, anexo imagem+PDF, `/usage`/`/cron` e notificação — Verify: teste manual com Rune e daemon NAS; registrar versões, resultados e data — Reqs: n/a
+- [x] 6.3 Promover com PR, bump e changelog aprovados — Done: merge em `main` e tag criada — Verify: `gh pr view` + `git tag` — Reqs: n/a
 
+
+## 7. Aceitação no Rune
+
+- [ ] 7.1 Validar controle após desktop-rune-session-reliability — Files: `desktop-rune/src/bridge.rs` (edit se necessário) — Done: A e B progridem; parar B preserva A — Verify: fechar e reabrir A durante geração sem repetir eventos — Reqs: desktop-session-control
+- [ ] 7.2 Validar anexos e comandos — Files: `desktop-rune/src/main.rs` (edit se necessário) — Done: imagem e PDF chegam ao NAS e o perfil local funciona — Verify: comparar bytes, testar /usage, /cron e /stop — Reqs: desktop-attachments, desktop-command-surface
+- [ ] 7.3 Completar notificações e não lidos — Files: `desktop-rune/src/main.rs` (edit) — Done: clique abre a conversa certa, sem duplicatas — Verify: testar foco, permissão recusada, app fechado e reabertura — Reqs: desktop-notifications
+- [ ] 7.4 Atualizar instruções do cliente e validar instalação local — Files: `desktop-rune/README.md` (edit) — Done: comandos atuais e modo de assinatura documentados — Verify: `cargo test --locked --manifest-path desktop-rune/Cargo.toml` e abertura do bundle local — Reqs: desktop-distribution
+- [ ] 7.5 Preparar distribuição externa do Rune quando houver Developer ID — Files: `desktop-rune/scripts/install-app.sh` (edit) — Done: bundle assinado e notarizado com fallback local preservado — Verify: verificar assinatura e ticket antes de 5.5 — Reqs: desktop-distribution
+
+## Evidência histórica do cliente anterior
 
 **Validação visual (agent-desktop, 2026-12-09):** app arranca e lista sessões; botões Uso e Cron abrem painéis com os payloads estruturados; troca de sessão durante um run noutra sessão é permitida; o badge de não lidos aparece quando o run termina fora da sessão ativa e desaparece ao abrir a sessão. A notificação nativa e o anexo via GUI não foram confirmados visualmente (upload validado por IPC e testes).
 
@@ -98,5 +110,5 @@
 
 **Upload desktop (2026-12-09):** fluxo GUI validado end-to-end: anexo escolhido no seletor, enviado com texto e copiado pelo daemon para <cwd>/uploads/; conteúdo lido pelo pipeline e confirmado no NAS. O ficheiro de teste foi removido.
 
-**Release (2026-12-09):** branch `stable/desktop-cron-models`, versão v0.63.0, deploy no NAS e PR #107. Merge para `main` pendente de aprovação.
-**Estado 2026-12-09:** Slices A–E implementadas e deployadas no NAS (binário v0.60.0, sem bump). Validação live no daemon: run_list, duas sessões concorrentes, cancelamento isolado, background/reattach após disconnect, upload de documento (bytes), /usage, /cron list e /stop. Pendentes: 5.5 (notarização, sem Developer ID), 6.2 (notificação GUI e fluxo visual completo) e 6.3 (PR/bump/changelog com aprovação).
+**Release (2026-12-09):** branch `stable/desktop-cron-models`, versão v0.63.0, deploy no NAS e PR #107. [PR #107](https://github.com/igormaneschy/aurelia/pull/107) integrado em `main` em 09/12/2026 (872704c), tag v0.63.0.
+**Estado 2026-12-09:** Slices A–E implementadas e deployadas no NAS (binário v0.60.0, sem bump). Validação live no daemon: run_list, duas sessões concorrentes, cancelamento isolado, background/reattach após disconnect, upload de documento (bytes), /usage, /cron list e /stop. A promoção 6.3 foi confirmada. Revalidar os fluxos no Rune conforme a seção 7.

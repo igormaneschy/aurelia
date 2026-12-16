@@ -1,4 +1,35 @@
-# Roadmap
+# Roadmap da Aurelia
+
+**15/12/2026 · base v0.65.2 (`fd536d4`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
+
+## Prioridades e critérios de conclusão
+
+A prioridade imediata é preservar arquivos e eliminar a corrida de dados reproduzida no Telegram. A tabela define a ordem vigente. Os números #1–#11 identificam os achados da revisão de 15/12; os IDs AUR pertencem à revisão de novembro. As propostas têm tarefas abertas e só contam como entregues após validação.
+
+| Ordem | Prioridade | OpenSpec | Escopo e critério de saída |
+|---|---|---|---|
+| 1 | P0 | [desktop-download-integrity](../../openspec/changes/desktop-download-integrity/tasks.md) | #1. Recusa, interrupção e erro de disco preservam o destino; só publicar bytes completos e validados. |
+| 2 | P0 | [telegram-renderer-concurrency](../../openspec/changes/telegram-renderer-concurrency/tasks.md) | #11. Formatação determinística em paralelo e `go test -race ./internal/telegram` limpo. Elevado de P1 por falha reproduzida. Pode avançar junto com 1. |
+| 3 | P1 | [message-delivery-reliability](../../openspec/changes/message-delivery-reliability/tasks.md) | #2 e #7. Após 2, identificar falha total, parcial e incerta, respeitar espera e cancelamento, recuperar sem repetir ferramentas. |
+| 4 | P1 | [desktop-rune-session-reliability](../../openspec/changes/desktop-rune-session-reliability/tasks.md) | #3–6. Após P0, separar anexos, rascunhos e fila; confirmar parada e reanexar execuções. Abrir B enquanto A trabalha. Incluir testes Rust na CI. |
+| 4a | P1 | [desktop-improvements](../../openspec/changes/desktop-improvements/tasks.md) | AUR-012/013/017/019. Aceitação no Rune após 4: duas sessões no NAS, reconexão, anexos, comandos, notificações e não lidos. Distribuição externa condicionada, sem bloquear uso pessoal. |
+| 5 | P2 | [runtime-observability-corrections](../../openspec/changes/runtime-observability-corrections/tasks.md) | #8–10. Separar turnos, tokens e entrega ignorada; permitir nova tentativa de onboarding com prazo. Validar cron e onboarding separadamente. |
+| 6 | P2 | [cross-surface-continuity](../../openspec/changes/cross-surface-continuity/tasks.md) | Após 3 e aceitação funcional de 4a, confirmar uma única retomada por projeto via ai-memory nas duas direções Telegram ↔ Rune. |
+
+**Execução:** 3 e 4 podem avançar em paralelo após os P0. Fazer as extrações de código junto às respectivas correções: gravador em 1, política de entrega em 3 e fila em 4. Acompanhar os testes de regressão em cada change. Para Go/bridge, seguir a validação do daemon no NAS e a promoção descritas em `AGENTS.md`; para o cliente, testar no Mac contra esse daemon. Não promover com falhas de validação.
+
+**P3 e decisões futuras:** depois da estabilização, avaliar Long-flow UX v2 e a eficiência do índice de projetos e da rotação de recibos. Confirmar a amostra de 24–48 h do AUR-005 (tentativas, falhas e latência por turno) antes de propor otimização. Reavaliar Multi-SDK só após a fase 6 e com necessidade demonstrada de outro motor. Fases B–D permanecem adiadas. A fase A foi removida em 08/11/2026. Não há implementação agendada para estes itens.
+
+## Entregas de referência
+
+- v0.55.6–v0.59.3: integridade e recuperação de sessão, aprovação e resiliência do cron, contexto e observabilidade da [revisão de novembro](REVIEW_2026_11.md). A instrumentação do AUR-005 foi entregue; o resultado da medição ainda precisa de confirmação.
+- v0.60.0–v0.63.0: paridade inicial e melhorias do desktop (PR #107). A evidência da interface Tauri é histórica.
+- v0.64.0–v0.64.1: [downloads](../../openspec/specs/desktop-file-downloads/spec.md), intenção explícita e persistência de cartões (PRs #108 e #109). A etapa 1 cobre a integridade da escrita local.
+- v0.65.0–v0.65.2: tópicos por grupo no Telegram, Rune como cliente principal, retirada do Tauri e PI SDK 1.9.1.
+
+## Arquitetura e histórico
+
+As seções abaixo preservam as decisões e os planos da época. As referências a sprints, à TUI e a prioridades antigas não alteram a ordem acima. A TUI continua como cliente secundário.
 
 ## Done / Validated Foundation
 
@@ -13,28 +44,12 @@ Estas features já foram implementadas ou têm validação registrada. Elas são
 | Dependency Checker | `.specs/features/dependency-checker/` | Validated | Pre-flight checks for Node/npm/git/gh |
 | UX Polish | `.specs/features/ux-polish/` | Mostly validated | Ack, queue/status/progress polish, better errors and help |
 | **Security Guard-Rails** | `.specs/features/security-guard-rails/` | **✅ 100%** | CapabilityProfile, policy engine, bridge hooks, audit, 44 tests. Profiles: observe→privileged. Fail-closed. |
-| **Persistent Project Binding** | `.specs/features/project-binding/` | **✅ 95%** | SQLite store, `/cwd` persistente via restart, fallback tópico→grupo, pipeline resolve. Só falta integração com User Isolation. |
+| **Persistent Project Binding** | `.specs/features/project-binding/` | Histórico | SQLite store, `/cwd` persistente via restart, fallback tópico→grupo, pipeline resolve. A integração de sessão e runtime está descrita no §1. |
 | **TUI** | `docs/aurelia-tui-roadmap.md` | **✅ Sprint J** | `aurelia-tui`, IPC peer auth, multi-sessão, vision, attachments, Charm v2, tool activity (`v0.35.0`). |
 
 ---
 
-## Current Evolution Track
-
-> **Prioridade actual (2026-12-09, v0.59.3):** a remediação de
-> `.specs/project/REVIEW_2026_11.md` está concluída: `session-continuity-integrity`
-> (v0.55.6), `session-recovery-consistency` (v0.55.7), `cron-execution-approval`
-> (v0.56.0), `runtime-cron-hardening` (v0.57.0–v0.58.0) e
-> `context-observability-hardening` (AUR-005/006/045/046, v0.59.1–v0.59.3;
-> medição de 24-48h do AUR-005 em curso, sem optimização antes dos números).
-> A `desktop-session-parity` entregou a Slice 1 em v0.60.0 (AUR-014/015) e
-> foi arquivada; a workstream actual é `desktop-improvements` (AUR-012/013/
-> 017/019, notificações/status e distribuição condicionada), seguida de
-> continuidade cross-surface. O track Multi-SDK permanece deferido. Phase A
-> **não** é trabalho
-> pendente: `ProjectWorkState` foi implementado em Julho de 2026 e removido na
-> consolidação de memória de 2026-11-08. Ver §13.
-
-Aurelia continua sendo um **personal agent persistente via Telegram e TUI**, com PI SDK como motor de execução agentica e Go como camada de produto: Telegram/TUI UX, identidade/persona, memória operacional, scheduling, project binding, governância e continuidade.
+## Responsabilidades do produto
 
 O conceito central está fechado assim:
 
@@ -72,20 +87,7 @@ O objetivo é evitar dois extremos: o Aurelia não deve virar apenas um wrapper 
 
 **Fundação P0–P2 (fechada em v0.38.0):** PI delegation, user isolation, observability, context-scoped memory, memory boundary realignment, session/profile operability, learning nudge, TUI Sprint J, e remoção total de planning mode + orchestrator Aurelia-side.
 
-**Track ativo pós-v0.38.0** (ver também §13; **plano unificado multi-SDK:** `.specs/features/multi-sdk/`):
-
-> **v0.39.0 (2026-06-30):** Prompt Profiles Phase 2 completa — user-private profiles (`profiles.GetForUser`/`ListForUser`), TUI `/mode`+`/agents` parity, pipeline resolver-only path, metadata-safe catalog. Próximo **à época**: Project Work State (Phase A). Ver §8b; ver o banner de 2026-11-27 para o estado actual.
-
-~~1. **Higiene documental**~~ — ✅ v0.39.0: ROADMAP/PROJECT/specs superseded alinhados; README já alinhado anteriormente.
-2. ~~**Project-scoped memory**~~ — ✅ v0.37.0 + closure v0.38.1; `cwd_overlay` unificado por slug (TUI + Telegram + grupos); spec `.specs/features/project-scoped-memory/`.
-3. ~~**Project Work State**~~ — Phase A **histórica**: implementada em Julho de 2026 e removida na consolidação de memória de 2026-11-08; não reimplementar. Spec `.specs/features/project-work-state/` fica como registo histórico.
-4. **Bridge Adapter Interface** — Phase B do track Multi-SDK: **deferida** até as correções de `REVIEW_2026_11.md` estarem concluídas; spec `.specs/features/bridge-adapter-interface/`.
-5. **Prompt Profiles Phase 3** — Phase C: multi-harness routing (`profile.Harness` → `engine.Registry`); Phase 2 ✅; **deferida** com o track Multi-SDK; spec `.specs/features/prompt-profiles/` + `multi-sdk/design.md`.
-6. **Segundo harness** — Phase D (TBD): primeiro adapter não-PI; **deferida** com o track Multi-SDK; critérios em `multi-sdk/design.md`.
-7. **Long-flow UX v2** — polish Telegram em sessões longas; spec `.specs/features/long-flow-ux-v2/`.
-8. **Efficiency audit residual** — project index roots, receipts rotation (maps GC obsoleto após v0.38.0).
-
-**Ordem recomendada:** correções de `REVIEW_2026_11.md` (AUR-001/002/003) → recovery/runtime por risco → context/observability depois de medir → desktop improvements (AUR-012/013/017/019 + notificações/status + distribuição condicionada) → cross-surface fase 1 (trabalho via ai-memory) → reavaliar Multi-SDK → 4 → 5 → (6 quando motor escolhido). Itens 4 e 5 podem paralelizar com cuidado em ficheiros distintos, depois da reavaliação.
+**Histórico:** Prompt Profiles Phase 2 foi entregue em v0.39.0. A etapa seguinte da época, Project Work State, foi implementada e depois removida.
 
 **Descartados permanentemente (não reabrir):** Plan Mode formal, `aurelia-plan` interception, Aurelia orchestrator, Agent Comms, Auto-Skills — PI SDK owns agentic execution.
 
@@ -288,7 +290,7 @@ Prompt assembly por TurnContext:
 - Profile enrichment: `Profile.Timezone`, `Profile.DefaultCWD`, cron timezone-aware e onboarding de timezone;
 - features independentes, sem reimplementar histórico de conversa do PI.
 
-**Prioridade:** P0/P1 - bloqueia Learning Nudge confiável e melhora operação diária de cron/private chats.
+**Prioridade histórica:** P0/P1 - antecedeu Learning Nudge confiável e melhora operação diária de cron/private chats.
 
 ---
 
@@ -338,7 +340,7 @@ Prompt assembly por TurnContext:
 ## 8c. Multi-SDK — Plano unificado
 
 **Spec:** `.specs/features/multi-sdk/`
-**Status:** 📋 Draft — 2026-06-30; **histórico/deferido (2026-11-27)** — reavaliar só depois das correções de `REVIEW_2026_11.md`. Phase A foi implementada e removida; não reimplementar.
+**Status:** 📋 Draft — 2026-06-30; **histórico/deferido (2026-11-27)** — reavaliar após a continuidade entre interfaces (§13). Phase A foi implementada e removida; não reimplementar.
 **Depende de:** Delegate to PI SDK ✅, Prompt Profiles Phase 0–2 ✅, TUI ✅, Project-Scoped Memory ✅
 
 **Problem:** specs fragmentadas (`bridge-adapter-interface`, `prompt-profiles` Phase 3) sem tese de produto unificada; continuidade Telegram↔TUI incompleta apesar de `cwd_overlay` unificado; `entrypoint` vs `harness` não distinguidos.
@@ -423,34 +425,9 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 
 ---
 
-## 13. Active Track (post-v0.38.0)
+## 13. Decisões de sequência
 
-> **Actualizado em 2026-11-27:** a prioridade é a remediação de
-> `.specs/project/REVIEW_2026_11.md`. O track Multi-SDK fica **histórico/
-> deferido** até essa remediação; Phase A já foi implementada e removida e não
-> deve ser reimplementada.
-
-**Plano unificado:** `.specs/features/multi-sdk/` (spec + design + tasks) — histórico/deferido.
-
-| Phase | Priority | Spec | Status | Entrega |
-|-------|:--------:|------|:------:|---------|
-| — | — | `project-scoped-memory/` | ✅ | `cwd_overlay` por `projectSlug` |
-| — | ✅ | `session-continuity-integrity` | ✅ v0.55.6 | AUR-001/002/003 |
-| — | ✅ | `session-recovery-consistency` | ✅ v0.55.7 | AUR-004/007/008/009/010 |
-| — | ✅ | `cron-execution-approval` | ✅ v0.56.0 | AUR-028 |
-| — | **P0 actual** | `runtime-cron-hardening` — first slice | 🚧 Proposta | AUR-025/029/030/031/032; AUR-024/026/027/033–041 em follow-ups |
-| **A** | — | `project-work-state/` | 🗄️ Histórica | `ProjectWorkState` implementado em Julho/2026 e removido em 2026-11-08; não reimplementar |
-| **B** | Deferida | `bridge-adapter-interface/` | 📋 Draft | Reavaliar Multi-SDK após a remediação |
-| **C** | Deferida | `prompt-profiles/` Phase 3 + `multi-sdk/design.md` | 🟡 Partial | Reavaliar Multi-SDK após a remediação |
-| **D** | Deferida | `multi-sdk/` (2º harness TBD) | ⏳ | Reavaliar Multi-SDK após a remediação |
-| — | P2 | `long-flow-ux-v2/` | Proposed | Polish sessões longas Telegram |
-| — | P3 | Efficiency audit | Partial | project index roots, receipts rotation |
-
-**Ordem:** `REVIEW_2026_11.md` — integrity ✅ → recovery ✅ →
-runtime-cron-hardening ✅ → context/observability ✅ →
-desktop improvements (AUR-012/013/017/019) → cross-surface fase 1 via ai-memory
-→ reavaliar Multi-SDK → B → C → (D). B e C podem paralelizar com cuidado (ficheiros distintos) apenas
-depois da reavaliação.
+A [tabela de prioridades](#prioridades-e-critérios-de-conclusão) substitui a ordem de novembro. Se o Multi-SDK for aprovado após a reavaliação, considerar B (Bridge Adapter Interface), C (Prompt Profiles Phase 3) e depois D (segundo motor). O desenho histórico está em `.specs/features/multi-sdk/`.
 
 **Superseded specs (do not implement):** `agent-orchestration-execution/`, `plan-mode-architecture/`, `auto-skills/`, `agent-comms/`, `wiki-memory/` (gateway interno).
 
@@ -478,27 +455,6 @@ depois da reavaliação.
 **Decisão:** Unix socket + JSON lines no MVP; gRPC em P2. Bubble Tea/Lipgloss/Bubbles/Glamour v1 no MVP para reduzir risco de migração de module paths; migração Charm v2 fica para polish/distribuição. Binary separado `aurelia-tui`.
 
 ---
-
-## Sequenciamento resumido
-
-```text
-Foundation (P0–P2) ✅  →  v0.38.0
-      │
-      ▼
-5.5 Project-Scoped cwd_overlay ✅  (v0.37–v0.38.1)
-      │
-      ▼
-┌─────────────────────────────────────────────────────┐
-│  Prioridade actual — remediação REVIEW_2026_11      │
-│  1. integrity → recovery/runtime → observabilidade   │
-│     → desktop improvements → cross-surface fase 1    │
-│  2. reavaliar track Multi-SDK                       │
-└─────────────────────────────────────────────────────┘
-      │
-      ├──→ Multi-SDK Phases B–D (deferidas após 2)
-      ├──→ long-flow UX v2 (paralelo, P2)
-      └──→ efficiency audit (paralelo, P3)
-```
 
 **Fundação histórica (completa):**
 
@@ -658,11 +614,7 @@ migração CLI
 active run / Bridge commands user-scoped
 ```
 
-O próximo trabalho é a remediação de `.specs/project/REVIEW_2026_11.md`,
-começando pela change `session-continuity-integrity` (AUR-001/002/003), seguida
-das workstreams de recovery/runtime por risco e de context/observability depois
-de medir. O track Multi-SDK só é reavaliado depois dessa remediação; a Phase A
-(`project-work-state`) é histórica e não deve ser reimplementada.
+A remediação de novembro está registrada nas entregas de referência. A próxima etapa é preservar os arquivos do usuário e corrigir a corrida no Telegram.
 
 ## Backlog futuro
 
@@ -678,10 +630,10 @@ de medir. O track Multi-SDK só é reavaliado depois dessa remediação; a Phase
 
 ## Notas de visão
 
-Aurelia é **personal agent persistente** via Telegram (primário) e TUI (terminal). Não é IDE, SaaS multi-tenant, nem harness universal tipo dotcontext.
+Aurelia é **personal agent persistente** via Telegram e Desktop Rune, com TUI opcional. Não é IDE, SaaS multi-tenant, nem harness universal tipo dotcontext.
 
 - **Go / Aurelia:** produto — persona, memória operacional, continuidade cross-surface, UX, cron, guard-rails.
-- **engine.Engine:** costura para um ou mais SDKs; PI é o motor hoje.
+- **PI SDK:** motor atual. A abstração `engine.Engine` permanece proposta.
 - **ai-memory MCP:** wiki e handoffs cross-harness (via tools do motor, não daemon Go).
 - **Repo:** regras de execução (`AGENTS.md`, `.specs/`).
 

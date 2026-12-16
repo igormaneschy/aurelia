@@ -1,6 +1,8 @@
 ## Context
 
-Ver `proposal.md` para a motivação. O estado atual que condiciona o desenho:
+**Revisão de 15/12/2026.** A base para validação é o Rune em v0.65.2. O daemon já disponibiliza execução por sessão; o suporte no cliente deve ser demonstrado de ponta a ponta. Ver a change desktop-rune-session-reliability para fila, parada e reconexão. As decisões 1–5 registram o desenho inicial do daemon e do cliente legado.
+
+Contexto anterior ao PR #107:
 
 - O daemon fala JSON lines por Unix socket (`internal/ipc`); cada pedido do
   cliente abre uma conexão própria.
@@ -142,34 +144,12 @@ continua a poder completar nome/bio mais tarde.
 
 ### 6. Notificações e não lidos
 
-- Adicionar `tauri-plugin-notification`; pedir permissão na primeira execução.
-- O Rust traduz o `run_state` terminal e o `stream_end` nos eventos
-  existentes do stream; o frontend usa os eventos terminais para notificar e
-  marcar não lido. Clicar na notificação foca a sessão.
-- O estado de não lido é guardado no cliente (`localStorage` por socket e
-  `chat_id`, com o último `run_id`/timestamp visto). Ao abrir a sessão, o
-  marcador é limpo.
-- Ao arrancar, o Desktop pede `run_list`; runs activos são reatados e runs
-  terminais recentes do runlog marcam não lido.
-- Com o app fechado não há push; o run continua no daemon e o resultado aparece
-  como não lido na próxima abertura.
-
-Alternativa rejeitada: guardar o “seen” no daemon. É mais robusto entre
-dispositivos, mas adiciona estado e mensagens; o app é single-Mac e o runlog já
-dá a lista de runs recentes.
+- Usar notificações nativas do macOS com permissão do usuário. Associar cada conclusão ao ID da execução e conversa, evitando duplicidade na reconexão. Ao clicar, focar a sessão correta.
+- Persistir no cliente o último resultado visto por conexão e conversa. Ao abrir, reconciliar com a lista de execuções. Sem permissão, manter o indicador de não lidos; com o app fechado, atualizar o indicador na reabertura.
 
 ### 7. Assinatura e notarização condicionadas
 
-- `make desktop-build` continua a gerar o bundle; um novo
-  `scripts/desktop-sign.sh` assina com Developer ID se existir, senão ad-hoc,
-  e imprime o modo usado.
-- `make desktop-notarize` usa `xcrun notarytool submit --wait` e
-  `xcrun stapler staple`. Credenciais vêm do keychain/ambiente
-  (`APPLE_TEAM_ID`, `APPLE_ID`, app-specific password ou API key).
-- Sem credenciais, o alvo falha com uma mensagem accionável e não publica
-  artefacto; o build normal continua a funcionar.
-- `tauri.conf.json` ganha `hardenedRuntime` e entitlements mínimos; não são
-  gravados segredos no repositório.
+O instalador do Rune usa assinatura ad-hoc. Manter esse caminho local, indicando o modo usado. Revalidar o pacote Rune com Developer ID, notarização e verificação em Mac limpo quando houver credenciais. A validação anterior do Tauri não comprova distribuição do Rune. A espera pelo certificado não impede a aceitação funcional.
 
 ## Risks / Trade-offs
 
@@ -204,7 +184,7 @@ dá a lista de runs recentes.
    `run_cancel`, `run_list`, `run_attach`; Desktop com estado por sessão e
    cancelamento explícito. Deploy no NAS e validação com duas sessões.
 3. **Slice B — background/notificações:** buffer, reattach, TTL, eventos
-   `run_state`/`run_gap`, plugin de notificação e não lidos.
+   `run_state`/`run_gap`, notificação nativa e não lidos.
 4. **Slice C — anexos:** upload chunked, validação/quota, consumo no `send`,
    conversão de imagens e documentos; teste Mac→NAS com imagem e PDF.
 5. **Slice D — comandos/perfil:** `/usage`, `/cron`, `/stop`, payloads
