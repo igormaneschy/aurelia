@@ -489,7 +489,7 @@ func TestCmdStatus(t *testing.T) {
 		sessions:    sessions,
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus() error = %v", err)
 	}
@@ -533,7 +533,7 @@ func TestCmdStatus_NoActiveSession(t *testing.T) {
 		sessions: session.NewStore(),
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus() error = %v", err)
 	}
@@ -550,7 +550,7 @@ func TestCmdStatus_ShowsPIDefaultInAutoMode(t *testing.T) {
 		sessions: session.NewStore(),
 	}
 
-	reply, err := bc.cmdStatus(42, 0, 123)
+	reply, err := bc.cmdStatus(42, 0, 123, true)
 	if err != nil {
 		t.Fatalf("cmdStatus() error = %v", err)
 	}
@@ -574,7 +574,7 @@ func TestCmdStatus_UsesTopicCwd(t *testing.T) {
 		sessions: sessions,
 	}
 
-	reply, err := bc.cmdStatus(42, 99, 123)
+	reply, err := bc.cmdStatus(42, 99, 123, false)
 	if err != nil {
 		t.Fatalf("cmdStatus() error = %v", err)
 	}
@@ -600,7 +600,7 @@ func TestCmdStatus_FallsBackToGroupCwd(t *testing.T) {
 		sessions: sessions,
 	}
 
-	reply, err := bc.cmdStatus(42, 99, 123)
+	reply, err := bc.cmdStatus(42, 99, 123, false)
 	if err != nil {
 		t.Fatalf("cmdStatus() error = %v", err)
 	}

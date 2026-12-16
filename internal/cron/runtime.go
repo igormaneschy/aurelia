@@ -34,7 +34,6 @@ type BridgeCronRuntime struct {
 	deliver         DeliveryFunc
 	agents          AgentRegistry
 	persona         PersonaBuilder
-	memoryDir       string
 	defaultProvider string
 	defaultModel    string
 	exePath         string // path to the aurelia binary for CLI instructions
@@ -61,14 +60,12 @@ func NewBridgeCronRuntime(
 	b *bridge.Bridge,
 	ag AgentRegistry,
 	p PersonaBuilder,
-	memoryDir string,
 	defaultProvider string,
 	defaultModel string,
 ) *BridgeCronRuntime {
 	r := &BridgeCronRuntime{
 		agents:          ag,
 		persona:         p,
-		memoryDir:       memoryDir,
 		defaultProvider: defaultProvider,
 		defaultModel:    defaultModel,
 	}
@@ -205,8 +202,8 @@ func validateCronCwd(raw string) (string, error) {
 	return abs, nil
 }
 
-// ExecuteJob builds the system prompt with persona, agent, scheduling
-// instructions and global memory, then executes via Bridge.
+// ExecuteJob builds the system prompt with persona, agent and scheduling
+// instructions, then executes via Bridge.
 //
 // The returned error describes only the agent run (including
 // ErrApprovalRequired). The delivery outcome is reported through
@@ -331,13 +328,6 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	}
 	if mcp := buildMCPInstructions(job); mcp != "" {
 		sections = append(sections, mcp)
-	}
-
-	// Inject global memory so the agent has continuity across runs. Per-project
-	// memory layers are intentionally skipped — cron jobs are not tied to a
-	// working directory.
-	if mem := r.loadGlobalMemory(); mem != "" {
-		sections = append(sections, mem)
 	}
 
 	opts := bridge.RequestOptions{
@@ -578,58 +568,8 @@ Cron prompts are ACTION instructions (not content). They run in isolated session
 	)
 }
 
-// loadGlobalMemory reads MEMORY.md (if present) plus the first ~16KB of every
-// .md file in the global memory directory. Heavier per-project layers are
-// intentionally omitted — keeps the prompt bounded for cron jobs.
-func (r *BridgeCronRuntime) loadGlobalMemory() string {
-	if r.memoryDir == "" {
-		return ""
-	}
-	entries, err := os.ReadDir(r.memoryDir)
-	if err != nil {
-		return ""
-	}
-
-	var sb strings.Builder
-	sb.WriteString("## Persistent Memory\n\nYou have memory across cron runs. Below is what you remember:\n")
-
-	const perFileCap = 8000
-	wrote := 0
-
-	if data, err := os.ReadFile(filepath.Join(r.memoryDir, "MEMORY.md")); err == nil && len(data) > 0 {
-		sb.WriteString("\n**MEMORY.md (index):**\n")
-		sb.WriteString(cap8k(pipelinepkg.RedactSecrets(string(data)), perFileCap))
-		wrote++
-	}
-
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || name == "MEMORY.md" || !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(r.memoryDir, name))
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		fmt.Fprintf(&sb, "\n**%s:**\n%s", name, cap8k(pipelinepkg.RedactSecrets(strings.TrimSpace(string(data))), perFileCap))
-		wrote++
-	}
-
-	if wrote == 0 {
-		return ""
-	}
-	return sb.String()
-}
-
 func parseInt64(s string) (int64, error) {
 	return strconv.ParseInt(s, 10, 64)
-}
-
-func cap8k(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "\n\n[...truncado]"
 }
 
 // DeliveryFunc is called after a job completes to deliver its output.

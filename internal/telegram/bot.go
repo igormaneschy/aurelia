@@ -64,6 +64,7 @@ type BotController struct {
 	memoryProvider     memorycontext.Provider
 	continuityMu       sync.Mutex
 	continuityStates   map[continuityNoticeKey]*continuityNoticeState
+	continuityTurnSeq  uint64
 	runLog             runlog.Store
 	pipeline           *pipelinepkg.Service
 	tokenGuard         *session.TokenGuard // shared across Telegram + TUI pipeline instances

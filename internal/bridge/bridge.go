@@ -20,9 +20,12 @@ import (
 )
 
 const (
-	eventChannelBuffer    = 128
-	maxNDJSONLineSize     = 10 * 1024 * 1024 // 10 MB safety limit per NDJSON line
-	maxBridgeRequestBytes = 256 * 1024
+	eventChannelBuffer       = 128
+	maxNDJSONLineSize        = 10 * 1024 * 1024 // 10 MB safety limit per NDJSON line
+	maxBridgeRequestBytes    = 256 * 1024
+	stopReaderWait           = 10 * time.Second
+	cleanupReaderWait        = 1 * time.Second
+	processRetirementTimeout = 5 * time.Second
 )
 
 var errTooManyStreams = errors.New("bridge: too many active request streams")
@@ -55,6 +58,11 @@ type Bridge struct {
 
 	started  bool
 	stopping bool
+
+	// retiring marks the single owner currently retiring cmd; retireDone is
+	// closed once that transition reaps the child and publishes clean state.
+	retiring   bool
+	retireDone chan struct{}
 
 	// reqCounter generates unique request IDs.
 	reqCounter atomic.Uint64
@@ -233,81 +241,49 @@ func (b *Bridge) sendTerminalEvent(stream *requestStream, ev Event, rid string) 
 
 // Stop kills the bridge process. Safe to call multiple times.
 func (b *Bridge) Stop() {
-	b.mu.Lock()
-	if !b.started || b.stopping {
-		b.mu.Unlock()
-		return
-	}
-	b.stopping = true
-	stdin := b.stdin
-	cmd := b.cmd
-	done := b.done
-	b.mu.Unlock()
-
-	// Close stdin — the TS bridge exits on stdin close.
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-
-	// Wait for reader goroutine to finish (it will close all pending channels).
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			log.Printf("bridge: timeout waiting for reader goroutine, forcing kill")
-		}
-	}
-
-	// Ensure process is reaped.
-	if cmd != nil {
-		if cmd.Process != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
-			if err := cmd.Process.Kill(); err != nil {
-				slog.Error("bridge: failed to kill process", "error", err)
-			}
-		}
-		doneWait := make(chan struct{})
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("bridge: panic in Stop process wait", "error", r)
-				}
-			}()
-			_ = cmd.Wait()
-			close(doneWait)
-		}()
-		select {
-		case <-doneWait:
-		case <-time.After(5 * time.Second):
-			slog.Error("bridge: timeout waiting for process exit after kill")
-		}
-	}
-
-	// Reset state so the bridge can be restarted.
-	b.mu.Lock()
-	b.started = false
-	b.stopping = false
-	b.cmd = nil
-	b.stdin = nil
-	b.resetStreams()
-	b.mu.Unlock()
+	b.retireCurrentChild(false, stopReaderWait)
 }
 
-// finishReader retires only its own child. During Stop, the caller of Stop
-// owns process cleanup even if it timed out waiting for this reader.
+// finishReader retires only its own current child. A child already claimed by
+// Stop/forced cleanup, or replaced by a new process, is left to its owner.
 func (b *Bridge) finishReader(child *exec.Cmd) {
 	b.mu.Lock()
-	if b.cmd != child || b.stopping {
+	if !b.started || b.cmd != child || b.retiring {
 		b.mu.Unlock()
 		return
 	}
+	stdin := b.stdin
 	cb := b.onDeath
-	b.resetStreams()
-	b.started = false
-	b.cmd = nil
-	b.stdin = nil
+	retireDone := b.beginRetirementLocked()
 	b.mu.Unlock()
-	notifyBridgeDeath(cb)
-	reapReaderChild(child)
+
+	b.finishChildRetirement(processRetirement{
+		child:      child,
+		stdin:      stdin,
+		retireDone: retireDone,
+		onDeath:    cb,
+	})
+}
+
+func waitBridgeProcess(child *exec.Cmd) {
+	if child == nil {
+		return
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		defer close(waitDone)
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("bridge: panic in process wait", "error", r)
+			}
+		}()
+		_ = child.Wait()
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(processRetirementTimeout):
+		slog.Error("bridge: timeout waiting for process exit after kill")
+	}
 }
 
 func notifyBridgeDeath(cb func()) {
@@ -324,25 +300,15 @@ func notifyBridgeDeath(cb func()) {
 	}()
 }
 
-func reapReaderChild(child *exec.Cmd) {
-	// EOF or a scanner error does not guarantee that the child has exited.
-	if err := child.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		slog.Error("bridge: failed to kill process after reader exit", "error", err)
+func waitReaderDone(done <-chan struct{}, timeout time.Duration) bool {
+	if done == nil || timeout <= 0 {
+		return true
 	}
-	doneWait := make(chan struct{})
-	go func() {
-		defer close(doneWait)
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("bridge: panic in reader child wait", "error", r)
-			}
-		}()
-		_ = child.Wait()
-	}()
 	select {
-	case <-doneWait:
-	case <-time.After(5 * time.Second):
-		slog.Error("bridge: timeout waiting for process after reader exit")
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
@@ -356,6 +322,64 @@ func (b *Bridge) DroppedEvents() uint64 {
 // request completes.
 func (b *Bridge) Execute(ctx context.Context, req Request) (<-chan Event, error) {
 	return b.execute(ctx, req, nil)
+}
+
+// ExecuteSync sends a request and blocks until a terminal event (result or error)
+// is received. It returns that event. Intermediate events are discarded.
+func (b *Bridge) ExecuteSync(ctx context.Context, req Request) (*Event, error) {
+	return b.executeSync(ctx, req, nil)
+}
+
+func (b *Bridge) executeSync(ctx context.Context, req Request, process *exec.Cmd) (*Event, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch, err := b.execute(ctx, req, process)
+	if err != nil {
+		return nil, err
+	}
+
+	var last *Event
+	for ev := range ch {
+		ev := ev
+		last = &ev
+		if ev.IsTerminal() {
+			// Drain remaining events (shouldn't be any, but be safe).
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("bridge: panic in ExecuteSync drain", "error", r)
+					}
+				}()
+				timer := time.NewTimer(30 * time.Second)
+				defer timer.Stop()
+				for {
+					select {
+					case _, ok := <-ch:
+						if !ok {
+							return
+						}
+					case <-timer.C:
+						slog.Warn("bridge: ExecuteSync drain timed out after 30s",
+							"request_id", req.RequestID)
+						return
+					}
+				}
+			}()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return last, nil
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if last != nil {
+		return last, nil
+	}
+	return nil, fmt.Errorf("bridge: process exited without producing any events")
 }
 
 // A non-nil process restricts automatic cancellation to the original child.
@@ -586,64 +610,6 @@ func (b *Bridge) cancelRequest(ctx context.Context, requestID string, process *e
 		return fmt.Errorf("bridge: cancel request %s: expected result, got %q", requestID, ev.Type)
 	}
 	return nil
-}
-
-// ExecuteSync sends a request and blocks until a terminal event (result or error)
-// is received. It returns that event. Intermediate events are discarded.
-func (b *Bridge) ExecuteSync(ctx context.Context, req Request) (*Event, error) {
-	return b.executeSync(ctx, req, nil)
-}
-
-func (b *Bridge) executeSync(ctx context.Context, req Request, process *exec.Cmd) (*Event, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ch, err := b.execute(ctx, req, process)
-	if err != nil {
-		return nil, err
-	}
-
-	var last *Event
-	for ev := range ch {
-		ev := ev
-		last = &ev
-		if ev.IsTerminal() {
-			// Drain remaining events (shouldn't be any, but be safe).
-			go func() {
-				defer func() {
-					if r := recover(); r != nil {
-						slog.Error("bridge: panic in ExecuteSync drain", "error", r)
-					}
-				}()
-				timer := time.NewTimer(30 * time.Second)
-				defer timer.Stop()
-				for {
-					select {
-					case _, ok := <-ch:
-						if !ok {
-							return
-						}
-					case <-timer.C:
-						slog.Warn("bridge: ExecuteSync drain timed out after 30s",
-							"request_id", req.RequestID)
-						return
-					}
-				}
-			}()
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return last, nil
-		}
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if last != nil {
-		return last, nil
-	}
-	return nil, fmt.Errorf("bridge: process exited without producing any events")
 }
 
 // Ping verifies the bridge process can start and respond to a ping command.

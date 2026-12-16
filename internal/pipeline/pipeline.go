@@ -280,11 +280,11 @@ func bridgeCooldownMessage(remaining time.Duration) string {
 }
 
 // Process handles a user message after transport-level bootstrap and command checks.
-func (s *Service) Process(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool) error {
-	return s.process(chatID, threadID, messageID, text, images, userID, isPrivateChat, "")
+func (s *Service) Process(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool, turnCorrelation string) error {
+	return s.process(chatID, threadID, messageID, text, images, userID, isPrivateChat, "", turnCorrelation)
 }
 
-func (s *Service) process(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool, documentCWD string) error {
+func (s *Service) process(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool, documentCWD string, turnCorrelation string) error {
 	if s == nil {
 		return errors.New("pipeline service is nil")
 	}
@@ -303,7 +303,7 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 	// Store an *activeRun that carries both the cancel func and an ownership token.
 	// All cancel/supersede paths extract the cancel func from *activeRun.
 	run := newActiveRun()
-	reservedCtx, reservedCancel := context.WithCancel(context.Background())
+	reservedCtx, reservedCancel := context.WithCancel(contextWithTurnCorrelation(context.Background(), turnCorrelation))
 	run.cancel = reservedCancel
 
 	activeRunSlotMu.Lock()
@@ -384,7 +384,7 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 			}
 		}
 		supersedeRun := newActiveRun()
-		supersedeCtx, supersedeCancel := context.WithCancel(context.Background())
+		supersedeCtx, supersedeCancel := context.WithCancel(contextWithTurnCorrelation(context.Background(), turnCorrelation))
 		supersedeRun.cancel = supersedeCancel
 		if _, loaded := s.activeSessions.LoadOrStore(key, supersedeRun); loaded {
 			activeRunSlotMu.Unlock()

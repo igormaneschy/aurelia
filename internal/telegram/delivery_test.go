@@ -487,7 +487,7 @@ func TestDeliveryRecovery_ScopeRefusalExpiryRestartResetAndStatus(t *testing.T) 
 	statusNow := time.Unix(1_700_000_000, 0)
 	statusStore.now = func() time.Time { return statusNow }
 	statusStore.put(scope, &pendingDelivery{Parts: []string{"<b>dois</b>"}, NextPart: 2, TotalParts: 3})
-	status, err := statusBC.cmdStatus(42, 7, 100)
+	status, err := statusBC.cmdStatus(42, 7, 100, false)
 	if err != nil {
 		t.Fatalf("cmdStatus error = %v", err)
 	}
@@ -495,7 +495,7 @@ func TestDeliveryRecovery_ScopeRefusalExpiryRestartResetAndStatus(t *testing.T) 
 		t.Fatalf("status = %q, want recovery hint", status)
 	}
 	statusNow = statusNow.Add(pendingDeliveryTTL + time.Second)
-	status, err = statusBC.cmdStatus(42, 7, 100)
+	status, err = statusBC.cmdStatus(42, 7, 100, false)
 	if err != nil {
 		t.Fatalf("cmdStatus expired error = %v", err)
 	}

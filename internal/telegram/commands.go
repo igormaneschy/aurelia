@@ -316,7 +316,7 @@ func (bc *BotController) handleCommand(c telebot.Context, cmd *MatchedCommand) e
 	case CmdCronCreate:
 		reply, err = bc.cmdCronCreate(c, cmd.Text)
 	case CmdStatus:
-		reply, err = bc.cmdStatus(chatID, threadID, userID)
+		reply, err = bc.cmdStatus(chatID, threadID, userID, c.Chat().Type == telebot.ChatPrivate)
 	case CmdListAgents:
 		reply, err = bc.cmdListAgents(c)
 	case CmdListModels:
@@ -673,7 +673,7 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 	}
 }
 
-func (bc *BotController) cmdStatus(chatID int64, threadID int, userID int64) (string, error) {
+func (bc *BotController) cmdStatus(chatID int64, threadID int, userID int64, isPrivateChat bool) (string, error) {
 	var lines []string
 	lines = append(lines, "**Status da Aurelia**\n")
 
@@ -720,7 +720,7 @@ func (bc *BotController) cmdStatus(chatID int64, threadID int, userID int64) (st
 	}
 
 	if bc.sessions != nil {
-		cwd := bc.currentCwd(chatID, threadID)
+		cwd := bc.currentCwdForContext(chatID, threadID, userID, isPrivateChat)
 		if cwd != "" {
 			lines = append(lines, fmt.Sprintf("📂 Diretório: `%s`", cwd))
 		}
