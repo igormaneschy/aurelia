@@ -59,7 +59,7 @@ for await (const line of input) {
 			run.cancel = func() { cancelled.Store(true) }
 			s.activeSessions.Store(sessionKey(12, 0, 15), run)
 			prompt := fmt.Sprintf("original_name: %q\npath: %q", test.filename, filepath.Join(cwd, "uploads", "document.xlsx"))
-			if err := s.ProcessDocument(12, 0, 1, prompt, cwd, 15, true); (err != nil) != test.wantErr {
+			if err := s.ProcessDocument(12, 0, 1, prompt, cwd, 15, true, ""); (err != nil) != test.wantErr {
 				t.Fatalf("delivery error = %v, wantErr = %v", err, test.wantErr)
 			}
 			payload, err := os.ReadFile(capture)
@@ -82,14 +82,14 @@ func TestProcessDocumentRejectsChangedOrDifferentActiveProject(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
 	s := &Service{bridge: &bridge.Bridge{}, output: &fakeOutput{}, sessions: session.NewStore()}
 	s.sessions.SetCwd(12, 0, other)
-	if err := s.ProcessDocument(12, 0, 1, "document", cwd, 15, true); !errors.Is(err, ErrDocumentProjectChanged) {
+	if err := s.ProcessDocument(12, 0, 1, "document", cwd, 15, true, ""); !errors.Is(err, ErrDocumentProjectChanged) {
 		t.Fatalf("changed project error = %v", err)
 	}
 	s.sessions.SetCwd(12, 0, cwd)
 	run := newActiveRun()
 	run.cwd = other
 	s.activeSessions.Store(sessionKey(12, 0, 15), run)
-	if err := s.ProcessDocument(12, 0, 1, "document", cwd, 15, true); !errors.Is(err, ErrDocumentProjectChanged) {
+	if err := s.ProcessDocument(12, 0, 1, "document", cwd, 15, true, ""); !errors.Is(err, ErrDocumentProjectChanged) {
 		t.Fatalf("different active project error = %v", err)
 	}
 }

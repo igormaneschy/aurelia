@@ -46,10 +46,19 @@ type sessionEntry struct {
 	} `json:"message"`
 }
 
-type handoffCandidate struct {
-	id     string
-	origin string
-	order  int
+type handoffEntry struct {
+	id        string
+	parentID  string
+	order     int
+	assistant bool
+	candidate bool
+	origin    string
+}
+
+type handoffWindow struct {
+	projectMatches bool
+	truncated      bool
+	entries        []handoffEntry
 }
 
 // ReadHandoffConfirmation reads only the bounded start window of the PI
@@ -66,68 +75,53 @@ func ReadHandoffConfirmation(sessionFile string, scope Scope) (HandoffConfirmati
 		return HandoffConfirmation{}, false, fmt.Errorf("open pi session: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+	window, err := readHandoffWindow(file, scope)
+	if err != nil {
+		return HandoffConfirmation{}, false, err
+	}
+	if !window.projectMatches {
+		return HandoffConfirmation{}, false, nil
+	}
+	return evaluateHandoffWindow(window, scope)
+}
 
+func readHandoffWindow(file io.Reader, scope Scope) (handoffWindow, error) {
 	limited := &io.LimitedReader{R: file, N: continuityScanMaxBytes + 1}
 	reader := bufio.NewReader(limited)
-	headerSeen := false
-	entryCount := 0
+	window := handoffWindow{projectMatches: true}
 	totalBytes := 0
-	truncated := false
-	firstAssistantOrder := -1
-	parents := make(map[string]string)
-	candidates := make([]handoffCandidate, 0, 1)
-	lastEntryID := ""
+	headerSeen := false
 
 	for {
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
 			totalBytes += len(line)
 			if totalBytes > continuityScanMaxBytes {
-				truncated = true
+				window.truncated = true
 				break
 			}
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
 				if !headerSeen {
-					var header sessionHeader
-					if err := json.Unmarshal([]byte(trimmed), &header); err != nil {
-						return HandoffConfirmation{}, false, fmt.Errorf("decode pi session header: %w", err)
+					matches, err := parseHandoffHeader(trimmed, scope)
+					if err != nil {
+						return handoffWindow{}, err
 					}
-					if header.Type != "session" || strings.TrimSpace(header.CWD) == "" {
-						return HandoffConfirmation{}, false, errors.New("pi session header missing cwd")
-					}
-					if ProjectRefFor(header.CWD) != scope.ProjectRef() {
-						return HandoffConfirmation{}, false, nil
+					window.projectMatches = matches
+					if !matches {
+						return window, nil
 					}
 					headerSeen = true
 				} else {
-					if entryCount >= continuityScanMaxEntries {
-						truncated = true
+					if len(window.entries) >= continuityScanMaxEntries {
+						window.truncated = true
 						break
 					}
-					var entry sessionEntry
-					if err := json.Unmarshal([]byte(trimmed), &entry); err != nil {
-						return HandoffConfirmation{}, false, fmt.Errorf("decode pi session entry: %w", err)
+					entry, err := decodeHandoffEntry(trimmed, len(window.entries)+1)
+					if err != nil {
+						return handoffWindow{}, err
 					}
-					entryCount++
-					order := entryCount
-					if entry.ID != "" {
-						parents[entry.ID] = entry.ParentID
-						lastEntryID = entry.ID
-					}
-					if entry.Type == "message" {
-						role := entry.Message.Role
-						if (role == "assistant" || role == "toolResult") && firstAssistantOrder == -1 {
-							firstAssistantOrder = order
-						}
-					}
-					if entry.Type == "custom_message" && entry.CustomType == "ai-memory-handoff" {
-						candidates = append(candidates, handoffCandidate{
-							id:     entry.ID,
-							origin: extractHandoffOrigin(sessionContentText(entry.Content)),
-							order:  order,
-						})
-					}
+					window.entries = append(window.entries, entry)
 				}
 			}
 		}
@@ -135,15 +129,69 @@ func ReadHandoffConfirmation(sessionFile string, scope Scope) (HandoffConfirmati
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return HandoffConfirmation{}, false, fmt.Errorf("read pi session: %w", readErr)
+			return handoffWindow{}, fmt.Errorf("read pi session: %w", readErr)
 		}
 	}
 	if !headerSeen {
-		return HandoffConfirmation{}, false, errors.New("pi session file has no header")
+		return handoffWindow{}, errors.New("pi session file has no header")
 	}
+	return window, nil
+}
 
+func parseHandoffHeader(line string, scope Scope) (bool, error) {
+	var header sessionHeader
+	if err := json.Unmarshal([]byte(line), &header); err != nil {
+		return false, fmt.Errorf("decode pi session header: %w", err)
+	}
+	if header.Type != "session" || strings.TrimSpace(header.CWD) == "" {
+		return false, errors.New("pi session header missing cwd")
+	}
+	return ProjectRefFor(header.CWD) == scope.ProjectRef(), nil
+}
+
+func decodeHandoffEntry(line string, order int) (handoffEntry, error) {
+	var raw sessionEntry
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		return handoffEntry{}, fmt.Errorf("decode pi session entry: %w", err)
+	}
+	entry := handoffEntry{id: raw.ID, parentID: raw.ParentID, order: order}
+	if raw.Type == "message" && (raw.Message.Role == "assistant" || raw.Message.Role == "toolResult") {
+		entry.assistant = true
+	}
+	if raw.Type == "custom_message" && raw.CustomType == "ai-memory-handoff" {
+		entry.candidate = true
+		entry.origin = extractHandoffOrigin(sessionContentText(raw.Content))
+	}
+	return entry, nil
+}
+
+func evaluateHandoffWindow(window handoffWindow, scope Scope) (HandoffConfirmation, bool, error) {
+	if window.truncated {
+		return HandoffConfirmation{}, false, errors.New("pi session start window truncated before evidence was conclusive")
+	}
+	active := activeHandoffBranch(window.entries)
+	firstAssistant := firstActiveAssistantOrder(window.entries, active)
+	chosen, found := activeHandoffCandidate(window.entries, active, firstAssistant)
+	if found {
+		return HandoffConfirmation{Project: scope.ProjectRef(), Origin: chosen.origin}, true, nil
+	}
+	if firstAssistant < 0 {
+		return HandoffConfirmation{}, false, errors.New("pi session start window has no conclusive turn evidence")
+	}
+	return HandoffConfirmation{}, false, nil
+}
+
+func activeHandoffBranch(entries []handoffEntry) map[string]bool {
+	parents := make(map[string]string, len(entries))
+	lastID := ""
+	for _, entry := range entries {
+		if entry.id != "" {
+			parents[entry.id] = entry.parentID
+			lastID = entry.id
+		}
+	}
 	active := make(map[string]bool)
-	for current := lastEntryID; current != ""; {
+	for current := lastID; current != ""; {
 		if active[current] {
 			break
 		}
@@ -154,28 +202,36 @@ func ReadHandoffConfirmation(sessionFile string, scope Scope) (HandoffConfirmati
 		}
 		current = parent
 	}
-	chosen := handoffCandidate{}
+	return active
+}
+
+func firstActiveAssistantOrder(entries []handoffEntry, active map[string]bool) int {
+	first := -1
+	for _, entry := range entries {
+		if !entry.assistant || !active[entry.id] {
+			continue
+		}
+		if first < 0 || entry.order < first {
+			first = entry.order
+		}
+	}
+	return first
+}
+
+func activeHandoffCandidate(entries []handoffEntry, active map[string]bool, firstAssistant int) (handoffEntry, bool) {
+	chosen := handoffEntry{}
 	found := false
-	for _, candidate := range candidates {
-		if firstAssistantOrder >= 0 && candidate.order > firstAssistantOrder {
+	for _, entry := range entries {
+		if !entry.candidate || !active[entry.id] {
 			continue
 		}
-		if candidate.id != "" && len(active) > 0 && !active[candidate.id] {
+		if firstAssistant >= 0 && entry.order > firstAssistant {
 			continue
 		}
-		chosen = candidate
+		chosen = entry
 		found = true
 	}
-	if found {
-		return HandoffConfirmation{Project: scope.ProjectRef(), Origin: chosen.origin}, true, nil
-	}
-	if firstAssistantOrder < 0 {
-		if truncated {
-			return HandoffConfirmation{}, false, errors.New("pi session start window truncated before evidence")
-		}
-		return HandoffConfirmation{}, false, errors.New("pi session start window has no conclusive turn evidence")
-	}
-	return HandoffConfirmation{}, false, nil
+	return chosen, found
 }
 
 func sessionContentText(raw json.RawMessage) string {

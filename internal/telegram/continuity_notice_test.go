@@ -129,10 +129,10 @@ func TestContinuityNoticeFirstTurnOutageEvenWithoutEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			project := writeTelegramContinuityProject(t)
 			bc, sessions, _, notices := newContinuityNoticeController(t, tc.provider, project, 77, 3)
-			bc.rememberContinuityBeforeTurn(77, 3, 123, true)
+			turn := bc.rememberContinuityBeforeTurn(77, 3, 123, true)
 			sessions.SetSession(77, 3, 123, writeTelegramContinuitySession(t, project, ""))
 
-			bc.onTelegramTurnComplete(77, 3, 123, true)
+			bc.onTelegramTurnComplete(77, 3, 123, true, turn)
 			call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 			for _, want := range []string{"Contexto de memória indisponível", "sem retomada", "personal/aurelia"} {
 				if !strings.Contains(call.payload, want) {
@@ -160,11 +160,11 @@ func TestContinuityNoticeTimeoutWarnsWithoutBlockingReply(t *testing.T) {
 	defer unblock()
 	provider := &continuityNoticeTestProvider{wait: release, ignoreCtx: true}
 	bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 78, 0)
-	bc.rememberContinuityBeforeTurn(78, 0, 123, true)
+	turn := bc.rememberContinuityBeforeTurn(78, 0, 123, true)
 	sessions.SetSession(78, 0, 123, writeTelegramContinuitySession(t, project, ""))
 
 	start := time.Now()
-	bc.onTelegramTurnComplete(78, 0, 123, true)
+	bc.onTelegramTurnComplete(78, 0, 123, true, turn)
 	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
 		t.Fatalf("turn completion blocked for %v", elapsed)
 	}
@@ -182,10 +182,10 @@ func TestContinuityNoticeRecoversFromProviderPanic(t *testing.T) {
 	project := writeTelegramContinuityProject(t)
 	provider := &continuityNoticeTestProvider{panicValue: "boom"}
 	bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 79, 0)
-	bc.rememberContinuityBeforeTurn(79, 0, 123, true)
+	turn := bc.rememberContinuityBeforeTurn(79, 0, 123, true)
 	sessions.SetSession(79, 0, 123, writeTelegramContinuitySession(t, project, ""))
 
-	bc.onTelegramTurnComplete(79, 0, 123, true)
+	bc.onTelegramTurnComplete(79, 0, 123, true, turn)
 	call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if !strings.Contains(call.payload, "Contexto de memória indisponível") || strings.Contains(call.payload, "Retomada confirmada") {
 		t.Fatalf("panic notice = %q, want unavailable without resume", call.payload)
@@ -198,20 +198,20 @@ func TestContinuityNoticeDistinguishesNoneUnknownAndConfirmed(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 80, 0)
-		bc.rememberContinuityBeforeTurn(80, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(80, 0, 123, true)
 		sessions.SetSession(80, 0, 123, writeTelegramContinuitySession(t, project, ""))
 
-		bc.onTelegramTurnComplete(80, 0, 123, true)
+		bc.onTelegramTurnComplete(80, 0, 123, true, turn)
 		assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 	})
 
 	t.Run("unknown", func(t *testing.T) {
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true, PendingHandoffs: 2}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 81, 0)
-		bc.rememberContinuityBeforeTurn(81, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(81, 0, 123, true)
 		sessions.SetSession(81, 0, 123, writeTelegramContinuitySession(t, project, ""))
 
-		bc.onTelegramTurnComplete(81, 0, 123, true)
+		bc.onTelegramTurnComplete(81, 0, 123, true, turn)
 		call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 		for _, want := range []string{"Retomada sem confirmação", "handoffs pendentes: 2", "personal/aurelia"} {
 			if !strings.Contains(call.payload, want) {
@@ -226,10 +226,10 @@ func TestContinuityNoticeDistinguishesNoneUnknownAndConfirmed(t *testing.T) {
 	t.Run("confirmed", func(t *testing.T) {
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 82, 0)
-		bc.rememberContinuityBeforeTurn(82, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(82, 0, 123, true)
 		sessions.SetSession(82, 0, 123, writeTelegramContinuitySession(t, project, "open-code"))
 
-		bc.onTelegramTurnComplete(82, 0, 123, true)
+		bc.onTelegramTurnComplete(82, 0, 123, true, turn)
 		call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 		for _, want := range []string{"Retomada confirmada", "personal/aurelia", "origem", "open-code"} {
 			if !strings.Contains(call.payload, want) {
@@ -246,19 +246,19 @@ func TestContinuityNoticeNoDuplicateAcrossTurnsOrConcurrentCallbacks(t *testing.
 	project := writeTelegramContinuityProject(t)
 	provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 	bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 83, 0)
-	bc.rememberContinuityBeforeTurn(83, 0, 123, true)
+	turn := bc.rememberContinuityBeforeTurn(83, 0, 123, true)
 	sessions.SetSession(83, 0, 123, writeTelegramContinuitySession(t, project, "pi"))
 
-	bc.onTelegramTurnComplete(83, 0, 123, true)
-	bc.onTelegramTurnComplete(83, 0, 123, true)
+	bc.onTelegramTurnComplete(83, 0, 123, true, turn)
+	bc.onTelegramTurnComplete(83, 0, 123, true, turn)
 	call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if !strings.Contains(call.payload, "Retomada confirmada") {
 		t.Fatalf("notice = %q, want confirmation", call.payload)
 	}
 	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 
-	bc.rememberContinuityBeforeTurn(83, 0, 123, true)
-	bc.onTelegramTurnComplete(83, 0, 123, true)
+	turn = bc.rememberContinuityBeforeTurn(83, 0, 123, true)
+	bc.onTelegramTurnComplete(83, 0, 123, true, turn)
 	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 }
 
@@ -268,9 +268,9 @@ func TestContinuityNoticeDoesNotNotifyHistoricalCrossScopeOrUnlinked(t *testing.
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 84, 0)
 		sessions.SetSession(84, 0, 123, writeTelegramContinuitySession(t, project, "pi"))
-		bc.rememberContinuityBeforeTurn(84, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(84, 0, 123, true)
 
-		bc.onTelegramTurnComplete(84, 0, 123, true)
+		bc.onTelegramTurnComplete(84, 0, 123, true, turn)
 		assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 	})
 
@@ -280,9 +280,9 @@ func TestContinuityNoticeDoesNotNotifyHistoricalCrossScopeOrUnlinked(t *testing.
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, otherProject, 85, 0)
 		sessions.SetSession(85, 0, 123, writeTelegramContinuitySession(t, project, "open-code"))
-		bc.rememberContinuityBeforeTurn(85, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(85, 0, 123, true)
 
-		bc.onTelegramTurnComplete(85, 0, 123, true)
+		bc.onTelegramTurnComplete(85, 0, 123, true, turn)
 		assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 		if scopes := provider.recordedScopes(); len(scopes) != 1 || scopes[0].ProjectRef() != "personal/other" {
 			t.Fatalf("provider scopes = %+v, want only personal/other", scopes)
@@ -294,9 +294,9 @@ func TestContinuityNoticeDoesNotNotifyHistoricalCrossScopeOrUnlinked(t *testing.
 		provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
 		bc, sessions, _, notices := newContinuityNoticeController(t, provider, "", 86, 0)
 		sessions.SetSession(86, 0, 123, writeTelegramContinuitySession(t, project, "pi"))
-		bc.rememberContinuityBeforeTurn(86, 0, 123, true)
+		turn := bc.rememberContinuityBeforeTurn(86, 0, 123, true)
 
-		bc.onTelegramTurnComplete(86, 0, 123, true)
+		bc.onTelegramTurnComplete(86, 0, 123, true, turn)
 		assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 		if provider.callCount() != 0 {
 			t.Fatalf("provider status called %d times without a project binding", provider.callCount())
@@ -313,25 +313,25 @@ func TestContinuityNoticeStateIsPerConversationAndResetClearsIt(t *testing.T) {
 	sessions.SetCwd(88, 0, projectA)
 
 	sessionA := writeTelegramContinuitySession(t, projectA, "pi")
-	bc.rememberContinuityBeforeTurn(87, 0, 123, true)
+	turn := bc.rememberContinuityBeforeTurn(87, 0, 123, true)
 	sessions.SetSession(87, 0, 123, sessionA)
-	bc.onTelegramTurnComplete(87, 0, 123, true)
+	bc.onTelegramTurnComplete(87, 0, 123, true, turn)
 	first := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if !strings.Contains(first.payload, "personal/aurelia") {
 		t.Fatalf("first notice = %q, want personal/aurelia", first.payload)
 	}
 
 	// Another thread and user must not inherit the first conversation's state.
-	bc.rememberContinuityBeforeTurn(87, 7, 123, true)
+	turn = bc.rememberContinuityBeforeTurn(87, 7, 123, true)
 	sessions.SetSession(87, 7, 123, sessionA)
-	bc.onTelegramTurnComplete(87, 7, 123, true)
+	bc.onTelegramTurnComplete(87, 7, 123, true, turn)
 	thread := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if thread.threadID != 7 || !strings.Contains(thread.payload, "personal/aurelia") {
 		t.Fatalf("thread notice = %+v, want thread 7 personal/aurelia", thread)
 	}
-	bc.rememberContinuityBeforeTurn(87, 0, 999, true)
+	turn = bc.rememberContinuityBeforeTurn(87, 0, 999, true)
 	sessions.SetSession(87, 0, 999, sessionA)
-	bc.onTelegramTurnComplete(87, 0, 999, true)
+	bc.onTelegramTurnComplete(87, 0, 999, true, turn)
 	user := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if !strings.Contains(user.payload, "personal/aurelia") {
 		t.Fatalf("user notice = %q, want personal/aurelia", user.payload)
@@ -340,23 +340,23 @@ func TestContinuityNoticeStateIsPerConversationAndResetClearsIt(t *testing.T) {
 	// Reset clears only the target conversation; the same session file can
 	// notify again for that conversation, while other conversations remain deduped.
 	bc.ResetSession(87, 0, 123, true, true)
-	bc.rememberContinuityBeforeTurn(87, 0, 123, true)
+	turn = bc.rememberContinuityBeforeTurn(87, 0, 123, true)
 	sessions.SetSession(87, 0, 123, sessionA)
-	bc.onTelegramTurnComplete(87, 0, 123, true)
+	bc.onTelegramTurnComplete(87, 0, 123, true, turn)
 	resetNotice := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	if !strings.Contains(resetNotice.payload, "Retomada confirmada") {
 		t.Fatalf("notice after reset = %q, want confirmation", resetNotice.payload)
 	}
-	bc.onTelegramTurnComplete(87, 7, 123, true)
+	bc.onTelegramTurnComplete(87, 7, 123, true, turn)
 	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
 
 	// Project change/reset clears the notice state and switches scope.
 	bc.ResetSessionForProjectChange(87, 0, 123)
 	sessions.SetCwd(87, 0, projectB)
-	bc.rememberContinuityBeforeTurn(87, 0, 123, true)
+	turn = bc.rememberContinuityBeforeTurn(87, 0, 123, true)
 	sessionB := writeTelegramContinuitySession(t, projectB, "open-code")
 	sessions.SetSession(87, 0, 123, sessionB)
-	bc.onTelegramTurnComplete(87, 0, 123, true)
+	bc.onTelegramTurnComplete(87, 0, 123, true, turn)
 	projectNotice := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
 	for _, want := range []string{"Retomada confirmada", "personal/other", "origem", "open-code"} {
 		if !strings.Contains(projectNotice.payload, want) {
@@ -365,5 +365,77 @@ func TestContinuityNoticeStateIsPerConversationAndResetClearsIt(t *testing.T) {
 	}
 	if strings.Contains(projectNotice.payload, "personal/aurelia") {
 		t.Fatalf("project change leaked previous project: %q", projectNotice.payload)
+	}
+}
+
+func TestContinuityNoticeConcurrentTurnsKeepPerTurnBeforeSnapshot(t *testing.T) {
+	project := writeTelegramContinuityProject(t)
+	provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
+	bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 91, 0)
+
+	firstTurn := bc.rememberContinuityBeforeTurn(91, 0, 123, true)
+	sessionFile := writeTelegramContinuitySession(t, project, "open-code")
+	sessions.SetSession(91, 0, 123, sessionFile)
+	secondTurn := bc.rememberContinuityBeforeTurn(91, 0, 123, true)
+	if firstTurn == secondTurn || firstTurn == "" || secondTurn == "" {
+		t.Fatalf("turn correlations = %q/%q, want distinct non-empty tokens", firstTurn, secondTurn)
+	}
+
+	// The later turn already saw the accepted handoff before it started: its
+	// own snapshot suppresses the notice even though it completes first.
+	bc.onTelegramTurnComplete(91, 0, 123, true, secondTurn)
+	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
+
+	// The earlier turn captured no session/evidence before it started: its own
+	// snapshot must still produce the confirmation notice out of order.
+	bc.onTelegramTurnComplete(91, 0, 123, true, firstTurn)
+	call := waitForContinuityNoticeWithin(t, notices, 2*time.Second)
+	for _, want := range []string{"Retomada confirmada", "personal/aurelia", "open-code"} {
+		if !strings.Contains(call.payload, want) {
+			t.Fatalf("confirmed notice missing %q: %q", want, call.payload)
+		}
+	}
+
+	bc.onTelegramTurnComplete(91, 0, 123, true, firstTurn)
+	bc.onTelegramTurnComplete(91, 0, 123, true, secondTurn)
+	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
+}
+
+func TestContinuityNoticeResetDiscardsPendingTurnSnapshots(t *testing.T) {
+	project := writeTelegramContinuityProject(t)
+	provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
+	bc, sessions, _, notices := newContinuityNoticeController(t, provider, project, 92, 0)
+
+	turn := bc.rememberContinuityBeforeTurn(92, 0, 123, true)
+	sessions.SetSession(92, 0, 123, writeTelegramContinuitySession(t, project, "pi"))
+	bc.ResetSession(92, 0, 123, true, false)
+	bc.onTelegramTurnComplete(92, 0, 123, true, turn)
+	assertNoContinuityNotice(t, notices, 200*time.Millisecond)
+}
+
+func TestContinuityNoticeUnfinishedTurnsDoNotAccumulateStoredSnapshots(t *testing.T) {
+	project := writeTelegramContinuityProject(t)
+	provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
+	bc, _, _, _ := newContinuityNoticeController(t, provider, project, 93, 0)
+	seen := make(map[string]bool)
+	for i := 0; i < 100; i++ {
+		turn := bc.rememberContinuityBeforeTurn(93, 0, 123, true)
+		if turn == "" || seen[turn] {
+			t.Fatalf("turn %d correlation = %q, want distinct non-empty token", i, turn)
+		}
+		seen[turn] = true
+	}
+	if len(bc.continuityStates) != 1 {
+		t.Fatalf("continuity states = %d, want one bounded per-conversation state", len(bc.continuityStates))
+	}
+}
+
+func TestContinuityNoticeNilProviderLeavesNoStateOrToken(t *testing.T) {
+	bc := &BotController{sessions: session.NewStore()}
+	if turn := bc.rememberContinuityBeforeTurn(94, 0, 123, true); turn != "" {
+		t.Fatalf("rememberContinuityBeforeTurn() = %q without provider, want empty", turn)
+	}
+	if len(bc.continuityStates) != 0 {
+		t.Fatalf("continuity states = %d without provider, want 0", len(bc.continuityStates))
 	}
 }

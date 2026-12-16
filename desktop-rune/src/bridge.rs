@@ -636,6 +636,7 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEvent {
     Conn {
+        epoch: u64,
         online: bool,
         socket: String,
         nas: bool,
@@ -645,20 +646,23 @@ pub enum UiEvent {
     SessionsLoaded(Vec<SessionRow>),
     /// Latest terminal run per chat, used to restore unread state after reopening the app.
     LatestRuns { runs: Vec<(i64, String)> },
-    HistoryLoaded { chat_id: i64, rows: Vec<HistoryRow> },
+    HistoryLoaded { epoch: u64, chat_id: i64, rows: Vec<HistoryRow> },
     StreamStarted {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
         text: String,
     },
     StreamResumed {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
         seq: u64,
     },
     StreamChunk {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
@@ -667,6 +671,7 @@ pub enum UiEvent {
     },
     /// Full (non-streamed) reply; replaces whatever was streamed so far.
     StreamMessage {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
@@ -674,6 +679,7 @@ pub enum UiEvent {
         text: String,
     },
     StreamProgress {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
@@ -681,23 +687,27 @@ pub enum UiEvent {
         label: String,
     },
     StreamGap {
+        epoch: u64,
         chat_id: i64,
         run_id: String,
         seq: u64,
         dropped: u64,
     },
     StreamDone {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
         seq: u64,
     },
     StreamCancelled {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
     },
     StreamFailed {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         run_id: String,
@@ -710,19 +720,21 @@ pub enum UiEvent {
         message: String,
     },
     ProjectLoaded {
+        epoch: u64,
         chat_id: i64,
         cwd: String,
         model: String,
         continuity: Option<ProjectStateContinuity>,
     },
     FileGenerated { chat_id: i64, file: FileEntry },
-    FilesLoaded { chat_id: i64, files: Vec<FileEntry> },
+    FilesLoaded { epoch: u64, chat_id: i64, files: Vec<FileEntry> },
     ModelsLoaded(Vec<ModelEntry>),
     SessionCreated { chat_id: i64, name: String },
     SessionDeleted { chat_id: i64 },
     SessionRenamed { chat_id: i64, name: String },
     /// One slash command finished: `kind` mirrors the daemon's structured result.
     CommandDone {
+        epoch: u64,
         chat_id: i64,
         item_id: Option<u64>,
         text: String,
@@ -734,6 +746,9 @@ pub enum UiEvent {
     DownloadFailed { path: String, message: String },
     Failed { message: String },
 }
+
+mod reconnect;
+use reconnect::*;
 
 /// Handle held by the UI state: a job queue plus the resolved socket for display.
 #[derive(Clone)]
@@ -782,26 +797,14 @@ impl Bridge {
                         if outcome.is_err() {
                             let message = "worker de IPC caiu — Reconectar".to_owned();
                             post_for_error(UiEvent::Failed { message: message.clone() });
-                            post_for_error(UiEvent::Conn {
-                                online: false,
-                                socket: socket_for_panic,
-                                nas,
-                                latency_ms: None,
-                                error: Some(message),
-                            });
+                            post_for_error(disconnected_event(0, socket_for_panic, nas, message));
                         }
                     }
                     Err(error) => {
                         // Socket resolution failed: footer must flip to offline too.
                         let message = short_error(&error.to_string());
                         post_for_error(UiEvent::Failed { message: message.clone() });
-                        post_for_error(UiEvent::Conn {
-                            online: false,
-                            socket: socket_for_panic,
-                            nas,
-                            latency_ms: None,
-                            error: Some(message),
-                        });
+                        post_for_error(disconnected_event(0, socket_for_panic, nas, message));
                     }
                 }
             });
@@ -809,13 +812,7 @@ impl Bridge {
             eprintln!("[aurelia-rune] falha ao criar a thread do IPC: {error}");
             let message = short_error(&format!("falha ao criar a thread do IPC: {error}"));
             post_for_spawn(UiEvent::Failed { message: message.clone() });
-            post_for_spawn(UiEvent::Conn {
-                online: false,
-                socket: socket_for_spawn,
-                nas: false,
-                latency_ms: None,
-                error: Some(message),
-            });
+            post_for_spawn(disconnected_event(0, socket_for_spawn, false, message));
         }
         Bridge { jobs, socket }
     }
@@ -999,6 +996,7 @@ fn next_request_id() -> String {
 
 #[derive(Clone, Debug)]
 struct ActiveStreamSnapshot {
+    epoch: u64,
     generation: u64,
     item_id: Option<u64>,
     run_id: String,
@@ -1006,6 +1004,7 @@ struct ActiveStreamSnapshot {
 }
 
 struct ActiveStream {
+    epoch: u64,
     generation: u64,
     item_id: Option<u64>,
     run_id: String,
@@ -1016,6 +1015,7 @@ struct ActiveStream {
 #[derive(Default)]
 struct RegistryInner {
     next_generation: u64,
+    connection_epoch: u64,
     active: HashMap<i64, ActiveStream>,
     last_seq_by_run: HashMap<String, u64>,
 }
@@ -1031,25 +1031,36 @@ impl RunRegistry {
         Self { inner: Arc::new(Mutex::new(RegistryInner::default())), notify: Arc::new(Notify::new()) }
     }
 
-    fn register(&self, chat_id: i64, item_id: Option<u64>, run_id: Option<String>) -> u64 {
+    fn register(
+        &self,
+        epoch: u64,
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: Option<String>,
+        last_seq: u64,
+    ) -> Option<u64> {
         let generation = {
             let mut inner = self.inner.lock().unwrap();
+            if inner.connection_epoch != epoch {
+                return None;
+            }
             inner.next_generation += 1;
             let generation = inner.next_generation;
             inner.active.insert(
                 chat_id,
                 ActiveStream {
+                    epoch,
                     generation,
                     item_id,
                     run_id: run_id.unwrap_or_default(),
-                    last_seq: 0,
+                    last_seq,
                     cancel_requested: false,
                 },
             );
             generation
         };
         self.notify.notify_waiters();
-        generation
+        Some(generation)
     }
 
     fn has_active(&self, chat_id: i64) -> bool {
@@ -1057,7 +1068,9 @@ impl RunRegistry {
     }
 
     fn snapshot(&self, chat_id: i64) -> Option<ActiveStreamSnapshot> {
-        self.inner.lock().unwrap().active.get(&chat_id).map(|stream| ActiveStreamSnapshot {
+        let inner = self.inner.lock().unwrap();
+        inner.active.get(&chat_id).map(|stream| ActiveStreamSnapshot {
+            epoch: stream.epoch,
             generation: stream.generation,
             item_id: stream.item_id,
             run_id: stream.run_id.clone(),
@@ -1066,12 +1079,11 @@ impl RunRegistry {
     }
 
     fn is_current(&self, chat_id: i64, generation: u64) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
+        let inner = self.inner.lock().unwrap();
+        inner
             .active
             .get(&chat_id)
-            .is_some_and(|stream| stream.generation == generation)
+            .is_some_and(|stream| stream.generation == generation && stream.epoch == inner.connection_epoch)
     }
 
     fn update_run_id(&self, chat_id: i64, generation: u64, run_id: &str) -> bool {
@@ -1079,8 +1091,9 @@ impl RunRegistry {
             return false;
         }
         let mut inner = self.inner.lock().unwrap();
+        let epoch = inner.connection_epoch;
         let Some(stream) = inner.active.get_mut(&chat_id) else { return false };
-        if stream.generation != generation {
+        if stream.generation != generation || stream.epoch != epoch {
             return false;
         }
         if stream.run_id.is_empty() {
@@ -1091,8 +1104,9 @@ impl RunRegistry {
 
     fn update_seq(&self, chat_id: i64, generation: u64, seq: u64) -> bool {
         let mut inner = self.inner.lock().unwrap();
+        let epoch = inner.connection_epoch;
         let Some(stream) = inner.active.get_mut(&chat_id) else { return false };
-        if stream.generation != generation {
+        if stream.generation != generation || stream.epoch != epoch {
             return false;
         }
         if seq > stream.last_seq {
@@ -1101,7 +1115,7 @@ impl RunRegistry {
         if !stream.run_id.is_empty() {
             let run_id = stream.run_id.clone();
             let last_seq = stream.last_seq;
-            inner.last_seq_by_run.insert(run_id, last_seq);
+            record_last_seq(&mut inner, &run_id, last_seq);
         }
         true
     }
@@ -1110,13 +1124,31 @@ impl RunRegistry {
         self.inner.lock().unwrap().last_seq_by_run.get(run_id).copied()
     }
 
-    fn mark_cancel_requested(&self, chat_id: i64, run_id: Option<&str>) {
+    fn mark_cancel_requested(
+        &self,
+        chat_id: i64,
+        epoch: u64,
+        generation: Option<u64>,
+        run_id: Option<&str>,
+        item_id: Option<u64>,
+    ) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(stream) = inner.active.get_mut(&chat_id)
-            && run_id.is_none_or(|id| id.is_empty() || stream.run_id.is_empty() || stream.run_id == id)
-        {
-            stream.cancel_requested = true;
+        if inner.connection_epoch != epoch {
+            return;
         }
+        let Some(stream) = inner.active.get_mut(&chat_id) else { return };
+        if stream.epoch != epoch {
+            return;
+        }
+        if let Some(generation) = generation
+            && stream.generation != generation
+        {
+            return;
+        }
+        if !stream_correlates(stream, run_id.unwrap_or(""), item_id) {
+            return;
+        }
+        stream.cancel_requested = true;
     }
 
     fn claim_terminal(&self, chat_id: i64, generation: u64) -> Option<ActiveStreamSnapshot> {
@@ -1127,29 +1159,10 @@ impl RunRegistry {
         }
         let stream = inner.active.remove(&chat_id)?;
         if !stream.run_id.is_empty() {
-            inner.last_seq_by_run.insert(stream.run_id.clone(), stream.last_seq);
+            record_last_seq(&mut inner, &stream.run_id, stream.last_seq);
         }
         Some(ActiveStreamSnapshot {
-            generation: stream.generation,
-            item_id: stream.item_id,
-            run_id: stream.run_id,
-            cancel_requested: stream.cancel_requested,
-        })
-    }
-
-    fn claim_terminal_for_run(&self, chat_id: i64, run_id: &str) -> Option<ActiveStreamSnapshot> {
-        let mut inner = self.inner.lock().unwrap();
-        let matches = inner.active.get(&chat_id).is_some_and(|stream| {
-            stream.run_id.is_empty() || run_id.is_empty() || stream.run_id == run_id
-        });
-        if !matches {
-            return None;
-        }
-        let stream = inner.active.remove(&chat_id)?;
-        if !stream.run_id.is_empty() {
-            inner.last_seq_by_run.insert(stream.run_id.clone(), stream.last_seq);
-        }
-        Some(ActiveStreamSnapshot {
+            epoch: stream.epoch,
             generation: stream.generation,
             item_id: stream.item_id,
             run_id: stream.run_id,
@@ -1207,8 +1220,9 @@ where
         Endpoint { socket: self.socket.clone(), nas: self.client.uses_nas_socket() }
     }
 
-    fn online(&self, latency_ms: Option<u64>) -> UiEvent {
+    fn online(&self, epoch: u64, latency_ms: Option<u64>) -> UiEvent {
         UiEvent::Conn {
+            epoch,
             online: true,
             socket: self.socket.clone(),
             nas: self.client.uses_nas_socket(),
@@ -1217,8 +1231,9 @@ where
         }
     }
 
-    fn offline(&self, error: String) -> UiEvent {
+    fn offline(&self, epoch: u64, error: String) -> UiEvent {
         UiEvent::Conn {
+            epoch,
             online: false,
             socket: self.socket.clone(),
             nas: self.client.uses_nas_socket(),
@@ -1230,7 +1245,7 @@ where
     fn report(&self, context: &str, error: &IpcError) {
         eprintln!("[aurelia-rune] {context}: {error}");
         if is_connection_error(error) {
-            self.emit(self.offline(error.to_string()));
+            self.emit(self.offline(self.registry.current_epoch(), error.to_string()));
         }
         self.emit(UiEvent::Failed {
             message: short_error(&error.to_string()),
@@ -1251,7 +1266,8 @@ where
         attachments: Vec<PathBuf>,
         item_id: Option<u64>,
     ) {
-        let generation = self.registry.register(chat_id, item_id, None);
+        let epoch = self.registry.current_epoch();
+        let Some(generation) = self.registry.register(epoch, chat_id, item_id, None, 0) else { return };
         let client = self.client.clone();
         let post = self.post.clone();
         let endpoint = self.endpoint();
@@ -1265,6 +1281,7 @@ where
             registry,
             semaphore,
             timeouts,
+            epoch,
             chat_id,
             item_id,
             generation,
@@ -1273,8 +1290,10 @@ where
         ));
     }
 
-    fn spawn_attach(&self, chat_id: i64, run_id: String, after_seq: u64) {
-        let generation = self.registry.register(chat_id, None, Some(run_id.clone()));
+    fn spawn_attach(&self, epoch: u64, chat_id: i64, run_id: String, after_seq: u64) {
+        let Some(generation) = self.registry.register(epoch, chat_id, None, Some(run_id.clone()), after_seq) else {
+            return;
+        };
         let client = self.client.clone();
         let post = self.post.clone();
         let endpoint = self.endpoint();
@@ -1288,6 +1307,7 @@ where
             registry,
             semaphore,
             timeouts,
+            epoch,
             chat_id,
             run_id,
             after_seq,
@@ -1296,6 +1316,11 @@ where
     }
 
     fn spawn_cancel(&self, chat_id: i64, requested_run_id: Option<String>, item_id: Option<u64>) {
+        let snapshot = self.registry.snapshot(chat_id);
+        let epoch = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.epoch)
+            .unwrap_or_else(|| self.registry.current_epoch());
         let client = self.client.clone();
         let post = self.post.clone();
         let registry = self.registry.clone();
@@ -1305,6 +1330,8 @@ where
             post,
             registry,
             timeouts,
+            epoch,
+            snapshot,
             chat_id,
             requested_run_id,
             item_id,
@@ -1346,88 +1373,30 @@ where
     }
 
     async fn boot(&mut self) {
-        match self.client.ping().await {
-            Ok(latency) => {
-                let millis = latency.as_millis() as u64;
-                eprintln!("[aurelia-rune] ping {} ms", millis);
-                self.emit(self.online(Some(millis)));
-            }
-            Err(error) => {
-                self.report("ping", &error);
-                return;
-            }
+        let epoch = self.registry.advance_connection_epoch();
+        match self.ping_boot(epoch).await {
+            true => {}
+            false => return,
         }
-
-        let request_id = next_request_id();
-        let events = match self.request(IpcMessage::sessions(request_id)).await {
-            Ok(events) => events,
-            Err(error) => return self.report("sessions", &error),
+        let sessions = match self.fetch_boot_sessions().await {
+            Some(sessions) => sessions,
+            None => return,
         };
-        let sessions: Vec<SessionInfo> = match parse_event(&events, EVENT_SESSIONS) {
-            Ok(sessions) => sessions,
-            Err(message) => return self.emit(UiEvent::Failed { message }),
-        };
-
-        let mut busy = HashSet::new();
-        let mut running = Vec::new();
-        let mut latest_terminal = Vec::new();
-        for session in &sessions {
-            let request_id = next_request_id();
-            let runs = match tokio::time::timeout(
-                self.timeouts.request,
-                self.client.request(&IpcMessage::run_list(session.chat_id, user_id(), request_id)),
-            )
-            .await
-            {
-                Ok(Ok(events)) => parse_event::<Vec<RunInfo>>(&events, EVENT_RUN_LIST).unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            if let Some(run) = runs.iter().find(|run| run.state == "running" || run.state == "starting") {
-                busy.insert(session.chat_id);
-                if !self.registry.has_active(session.chat_id) {
-                    let after_seq = self.registry.last_seen_seq(&run.run_id).unwrap_or(0);
-                    running.push((session.chat_id, run.run_id.clone(), after_seq));
-                }
-            }
-            if let Some(run) = runs
-                .iter()
-                .filter(|run| run.state != "running" && run.state != "starting")
-                .max_by_key(|run| run.completed_at.clone().unwrap_or_else(|| run.started_at.clone()))
-            {
-                latest_terminal.push((session.chat_id, run.run_id.clone()));
-            }
-        }
-
+        let (busy, running, latest_terminal) = self.session_runs(&sessions).await;
         eprintln!("[aurelia-rune] sessions={}", sessions.len());
-        let rows = sessions
-            .into_iter()
-            .map(|session| SessionRow {
-                busy: busy.contains(&session.chat_id),
-                chat_id: session.chat_id,
-                title: if session.name.is_empty() {
-                    format!("Sessão {}", session.chat_id)
-                } else {
-                    session.name
-                },
-                subtitle: match session.message_count {
-                    1 => "1 mensagem".to_owned(),
-                    count => format!("{count} mensagens"),
-                },
-            })
-            .collect();
-        self.emit(UiEvent::SessionsLoaded(rows));
+        self.emit(UiEvent::SessionsLoaded(session_rows(&sessions, &busy)));
         if !latest_terminal.is_empty() {
             self.emit(UiEvent::LatestRuns { runs: latest_terminal });
         }
         for (chat_id, run_id, after_seq) in running {
-            if self.registry.has_active(chat_id) {
-                continue;
+            if !self.registry.has_active(chat_id) {
+                self.spawn_attach(epoch, chat_id, run_id, after_seq);
             }
-            self.spawn_attach(chat_id, run_id, after_seq);
         }
     }
 
     async fn open(&mut self, chat_id: i64) {
+        let epoch = self.registry.current_epoch();
         let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::history(chat_id, user_id(), request_id))
@@ -1447,13 +1416,14 @@ where
                         timestamp: parse_rfc3339_seconds(&message.timestamp),
                     })
                     .collect();
-                self.emit(UiEvent::HistoryLoaded { chat_id, rows });
+                self.emit(UiEvent::HistoryLoaded { epoch, chat_id, rows });
             }
             Err(message) => self.emit(UiEvent::Failed { message }),
         }
     }
 
     async fn project_state(&mut self, chat_id: i64) {
+        let epoch = self.registry.current_epoch();
         let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::project_state(chat_id, user_id(), request_id))
@@ -1464,6 +1434,7 @@ where
         };
         match parse_event::<ProjectStatePayload>(&events, EVENT_PROJECT_STATE) {
             Ok(state) => self.emit(UiEvent::ProjectLoaded {
+                epoch,
                 chat_id,
                 cwd: state.cwd,
                 model: state.model,
@@ -1474,6 +1445,7 @@ where
     }
 
     async fn file_list(&mut self, chat_id: i64) {
+        let epoch = self.registry.current_epoch();
         let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::file_list(chat_id, user_id(), request_id))
@@ -1484,6 +1456,7 @@ where
         };
         match parse_event::<Vec<GeneratedFile>>(&events, EVENT_FILE_LIST) {
             Ok(files) => self.emit(UiEvent::FilesLoaded {
+                epoch,
                 chat_id,
                 files: generated_file_entries(files),
             }),
@@ -1560,6 +1533,7 @@ where
     }
 
     async fn command(&mut self, chat_id: i64, text: String, item_id: Option<u64>) {
+        let epoch = self.registry.current_epoch();
         let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::command(chat_id, user_id(), text, request_id))
@@ -1569,6 +1543,7 @@ where
             Err(error) => {
                 self.report("command", &error);
                 self.emit(UiEvent::CommandDone {
+                    epoch,
                     chat_id,
                     item_id,
                     text: short_error(&error.to_string()),
@@ -1601,6 +1576,7 @@ where
         });
         let kind = if payload.kind.is_empty() { "text".to_owned() } else { payload.kind };
         self.emit(UiEvent::CommandDone {
+            epoch,
             chat_id,
             item_id,
             text: payload.text,
@@ -1670,14 +1646,20 @@ where
     }
 }
 
-fn report_task_error<P>(post: &P, endpoint: &Endpoint, context: &str, error: &IpcError)
-where
+fn report_task_error<P>(
+    post: &P,
+    endpoint: &Endpoint,
+    epoch: u64,
+    context: &str,
+    error: &IpcError,
+) where
     P: Fn(UiEvent) + Sync,
 {
     eprintln!("[aurelia-rune] {context}: {error}");
     let message = short_error(&error.to_string());
     if is_connection_error(error) {
         post(UiEvent::Conn {
+            epoch,
             online: false,
             socket: endpoint.socket.clone(),
             nas: endpoint.nas,
@@ -1777,12 +1759,21 @@ async fn fetch_history_rows(
         .collect())
 }
 
-async fn refresh_history<P>(client: &IpcClient, post: &P, chat_id: i64, timeout: Duration)
-where
+async fn refresh_history<P>(
+    client: &IpcClient,
+    post: &P,
+    registry: &RunRegistry,
+    epoch: u64,
+    chat_id: i64,
+    timeout: Duration,
+) where
     P: Fn(UiEvent) + Sync,
 {
     match fetch_history_rows(client, chat_id, timeout).await {
-        Ok(rows) => post(UiEvent::HistoryLoaded { chat_id, rows }),
+        Ok(rows) if registry.is_epoch_current(epoch) => {
+            post(UiEvent::HistoryLoaded { epoch, chat_id, rows });
+        }
+        Ok(_) => {}
         Err(error) => eprintln!("[aurelia-rune] atualização de histórico falhou: {error}"),
     }
 }
@@ -1832,45 +1823,35 @@ async fn confirm_cancel<P>(
     post: &P,
     registry: &RunRegistry,
     timeout: Duration,
+    epoch: u64,
+    snapshot_generation: Option<u64>,
     chat_id: i64,
     run_id: &str,
     item_id: Option<u64>,
 ) where
     P: Fn(UiEvent) + Sync,
 {
-    match query_run_state(client, chat_id, run_id, timeout).await {
+    if !registry.is_epoch_current(epoch) {
+        return;
+    }
+    let state = query_run_state(client, chat_id, run_id, timeout).await;
+    if !registry.is_epoch_current(epoch) {
+        return;
+    }
+    match state {
         CancelState::Cancelled => {
-            let snapshot = registry.claim_terminal_for_run(chat_id, run_id);
-            let (event_item_id, event_run_id) = match snapshot {
-                Some(snapshot) => (
-                    snapshot.item_id.or(item_id),
-                    if snapshot.run_id.is_empty() { run_id.to_owned() } else { snapshot.run_id },
-                ),
-                None => (item_id, run_id.to_owned()),
-            };
-            post(UiEvent::StreamCancelled {
+            if let Some(snapshot) = registry.claim_terminal_for_cancel(
                 chat_id,
-                item_id: event_item_id,
-                run_id: event_run_id,
-            });
-            registry.notify_waiters();
+                epoch,
+                snapshot_generation,
+                run_id,
+                item_id,
+            ) {
+                post_stream_cancelled(post, epoch, chat_id, &snapshot, item_id, run_id);
+                registry.notify_waiters();
+            }
         }
-        CancelState::Running => post(UiEvent::CancelUnconfirmed {
-            chat_id,
-            run_id: run_id.to_owned(),
-            message: "Cancelamento não confirmado: a execução continua.".to_owned(),
-        }),
-        CancelState::Other(state) => post(UiEvent::CancelUnconfirmed {
-            chat_id,
-            run_id: run_id.to_owned(),
-            message: format!("Cancelamento não confirmado: a execução já terminou ({state})."),
-        }),
-        CancelState::Unknown => post(UiEvent::CancelUnconfirmed {
-            chat_id,
-            run_id: run_id.to_owned(),
-            message: "Cancelamento não confirmado: não foi possível consultar o estado da execução."
-                .to_owned(),
-        }),
+        other => post_cancel_unconfirmed(post, chat_id, run_id, other),
     }
 }
 
@@ -1879,24 +1860,32 @@ async fn cancel_task<P>(
     post: P,
     registry: RunRegistry,
     timeouts: Timeouts,
+    epoch: u64,
+    snapshot: Option<ActiveStreamSnapshot>,
     chat_id: i64,
     requested_run_id: Option<String>,
     item_id: Option<u64>,
 ) where
     P: Fn(UiEvent) + Sync,
 {
-    let snapshot = registry.snapshot(chat_id);
     let run_id = requested_run_id
         .filter(|run_id| !run_id.is_empty())
         .or_else(|| snapshot.as_ref().map(|s| s.run_id.clone()).filter(|id| !id.is_empty()))
         .unwrap_or_default();
-    if let Some(snapshot) = &snapshot
-        && snapshot.run_id.is_empty()
-        && !run_id.is_empty()
-    {
-        registry.update_run_id(chat_id, snapshot.generation, &run_id);
+    let active = snapshot.as_ref().filter(|snapshot| snapshot.epoch == epoch);
+    if let Some(snapshot) = active {
+        if snapshot.run_id.is_empty() && !run_id.is_empty() {
+            registry.update_run_id(chat_id, snapshot.generation, &run_id);
+        }
+        let requested_item = item_id.or(snapshot.item_id);
+        registry.mark_cancel_requested(
+            chat_id,
+            epoch,
+            Some(snapshot.generation),
+            if run_id.is_empty() { None } else { Some(run_id.as_str()) },
+            requested_item,
+        );
     }
-    registry.mark_cancel_requested(chat_id, if run_id.is_empty() { None } else { Some(run_id.as_str()) });
     eprintln!("[aurelia-rune] run_cancel chat={chat_id} run={run_id}");
     let message = IpcMessage::run_cancel(
         chat_id,
@@ -1904,42 +1893,17 @@ async fn cancel_task<P>(
         if run_id.is_empty() { None } else { Some(run_id.clone()) },
         next_request_id(),
     );
-    let mut accepted = false;
-    match tokio::time::timeout(timeouts.cancel, client.request(&message)).await {
-        Ok(Ok(events)) => {
-            let text = events
-                .iter()
-                .filter(|event| event.msg_type == EVENT_MESSAGE)
-                .map(|event| event.body.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase();
-            if text.contains("nenhuma execução ativa") || text.contains("nenhuma execucao ativa") {
-                eprintln!("[aurelia-rune] run_cancel: nenhuma execução ativa");
-            } else {
-                accepted = true;
-            }
-        }
-        Ok(Err(error)) => eprintln!("[aurelia-rune] run_cancel falhou: {error}"),
-        Err(_) => eprintln!("[aurelia-rune] run_cancel sem resposta a tempo"),
-    }
-    if accepted {
-        let deadline = Instant::now() + timeouts.cancel;
-        loop {
-            if registry.snapshot(chat_id).is_none() {
-                return;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let accepted = cancel_request(&client, timeouts.cancel, message).await;
+    if accepted && wait_for_cancel_terminal(&registry, chat_id, timeouts.cancel).await {
+        return;
     }
     confirm_cancel(
         &client,
         &post,
         &registry,
         timeouts.request,
+        epoch,
+        active.map(|snapshot| snapshot.generation),
         chat_id,
         &run_id,
         item_id,
@@ -1949,6 +1913,7 @@ async fn cancel_task<P>(
 
 fn flush_pending<P>(
     post: &P,
+    epoch: u64,
     chat_id: i64,
     item_id: Option<u64>,
     run_id: &str,
@@ -1962,6 +1927,7 @@ fn flush_pending<P>(
     }
     let text = std::mem::take(pending);
     post(UiEvent::StreamChunk {
+        epoch,
         chat_id,
         item_id,
         run_id: run_id.to_owned(),
@@ -1975,6 +1941,7 @@ async fn finish_disconnected<P>(
     post: &P,
     registry: &RunRegistry,
     timeout: Duration,
+    epoch: u64,
     chat_id: i64,
     item_id: Option<u64>,
     generation: u64,
@@ -1984,48 +1951,32 @@ async fn finish_disconnected<P>(
 ) where
     P: Fn(UiEvent) + Sync,
 {
+    if !registry.is_current(chat_id, generation) || !registry.is_epoch_current(epoch) {
+        return;
+    }
     let cancel_requested = registry
         .snapshot(chat_id)
-        .is_some_and(|snapshot| snapshot.cancel_requested);
+        .is_some_and(|s| s.generation == generation && s.cancel_requested);
     if cancel_requested && !run_id.is_empty() {
-        match query_run_state(client, chat_id, &run_id, timeout).await {
+        let state = query_run_state(client, chat_id, &run_id, timeout).await;
+        if !registry.is_current(chat_id, generation) || !registry.is_epoch_current(epoch) {
+            return;
+        }
+        match state {
             CancelState::Cancelled => {
                 if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                    post(UiEvent::StreamCancelled {
-                        chat_id,
-                        item_id: snapshot.item_id.or(item_id),
-                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                    });
+                    post_stream_cancelled(post, epoch, chat_id, &snapshot, item_id, &run_id);
                 }
                 registry.notify_waiters();
                 return;
             }
-            CancelState::Running => post(UiEvent::CancelUnconfirmed {
-                chat_id,
-                run_id: run_id.clone(),
-                message: "Cancelamento não confirmado: a execução continua.".to_owned(),
-            }),
-            CancelState::Other(state) => post(UiEvent::CancelUnconfirmed {
-                chat_id,
-                run_id: run_id.clone(),
-                message: format!("Cancelamento não confirmado: a execução já terminou ({state})."),
-            }),
-            CancelState::Unknown => post(UiEvent::CancelUnconfirmed {
-                chat_id,
-                run_id: run_id.clone(),
-                message: "Cancelamento não confirmado: não foi possível consultar o estado da execução."
-                    .to_owned(),
-            }),
+            other => post_cancel_unconfirmed(post, chat_id, &run_id, other),
         }
     }
     if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-        post(UiEvent::StreamFailed {
-            chat_id,
-            item_id: snapshot.item_id.or(item_id),
-            run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-            message: fallback_message,
-            retry,
-        });
+        let event_item = snapshot.item_id.or(item_id);
+        let event_run = resolve_run_id(&snapshot, &run_id);
+        post_stream_failed(post, epoch, chat_id, event_item, event_run, fallback_message, retry);
     }
     registry.notify_waiters();
 }
@@ -2037,6 +1988,7 @@ async fn stream_send_task<P>(
     registry: RunRegistry,
     semaphore: Arc<Semaphore>,
     timeouts: Timeouts,
+    epoch: u64,
     chat_id: i64,
     item_id: Option<u64>,
     generation: u64,
@@ -2056,16 +2008,7 @@ async fn stream_send_task<P>(
     let (images, attachments) = match prepare_attachments(&client, &attachment_paths).await {
         Ok(parts) => parts,
         Err(message) => {
-            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                post(UiEvent::StreamFailed {
-                    chat_id,
-                    item_id: snapshot.item_id.or(item_id),
-                    run_id: snapshot.run_id,
-                    message,
-                    retry,
-                });
-            }
-            registry.notify_waiters();
+            post_send_failure(&post, &registry, epoch, chat_id, item_id, generation, message, retry);
             return;
         }
     };
@@ -2073,17 +2016,10 @@ async fn stream_send_task<P>(
     let stream = match client.send(&message).await {
         Ok(stream) => stream,
         Err(error) => {
-            report_task_error(&post, &endpoint, "send", &error);
-            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                post(UiEvent::StreamFailed {
-                    chat_id,
-                    item_id: snapshot.item_id.or(item_id),
-                    run_id: snapshot.run_id,
-                    message: short_error(&error.to_string()),
-                    retry,
-                });
+            if registry.is_epoch_current(epoch) {
+                report_task_error(&post, &endpoint, epoch, "send", &error);
             }
-            registry.notify_waiters();
+            post_send_failure(&post, &registry, epoch, chat_id, item_id, generation, short_error(&error.to_string()), retry);
             return;
         }
     };
@@ -2092,25 +2028,11 @@ async fn stream_send_task<P>(
     }
     eprintln!("[aurelia-rune] send chat={} bytes={}", chat_id, text.len());
     post(UiEvent::StreamStarted {
-        chat_id,
-        item_id,
-        run_id: String::new(),
-        text,
+        epoch, chat_id, item_id, run_id: String::new(), text,
     });
     stream_loop(
-        client,
-        post,
-        endpoint,
-        registry,
-        timeouts,
-        stream,
-        chat_id,
-        item_id,
-        generation,
-        String::new(),
-        0,
-        retry,
-        false,
+        client, post, endpoint, registry, timeouts, stream, epoch, chat_id, item_id,
+        generation, String::new(), 0, retry, false,
     )
     .await;
 }
@@ -2122,6 +2044,7 @@ async fn stream_attach_task<P>(
     registry: RunRegistry,
     semaphore: Arc<Semaphore>,
     timeouts: Timeouts,
+    epoch: u64,
     chat_id: i64,
     run_id: String,
     after_seq: u64,
@@ -2140,15 +2063,15 @@ async fn stream_attach_task<P>(
     let stream = match client.send(&message).await {
         Ok(stream) => stream,
         Err(error) => {
-            report_task_error(&post, &endpoint, "run_attach", &error);
-            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                post(UiEvent::StreamFailed {
-                    chat_id,
-                    item_id: snapshot.item_id,
-                    run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                    message: short_error(&error.to_string()),
-                    retry: String::new(),
-                });
+            if registry.is_epoch_current(epoch) {
+                report_task_error(&post, &endpoint, epoch, "run_attach", &error);
+                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                    let event_run = resolve_run_id(&snapshot, &run_id);
+                    let message = short_error(&error.to_string());
+                    post_stream_failed(
+                        &post, epoch, chat_id, snapshot.item_id, event_run, message, String::new(),
+                    );
+                }
             }
             registry.notify_waiters();
             return;
@@ -2159,25 +2082,11 @@ async fn stream_attach_task<P>(
     }
     eprintln!("[aurelia-rune] run_attach chat={chat_id} run={run_id} after_seq={after_seq}");
     post(UiEvent::StreamResumed {
-        chat_id,
-        item_id: None,
-        run_id: run_id.clone(),
-        seq: after_seq,
+        epoch, chat_id, item_id: None, run_id: run_id.clone(), seq: after_seq,
     });
     stream_loop(
-        client,
-        post,
-        endpoint,
-        registry,
-        timeouts,
-        stream,
-        chat_id,
-        None,
-        generation,
-        run_id,
-        after_seq,
-        String::new(),
-        true,
+        client, post, endpoint, registry, timeouts, stream, epoch, chat_id, None,
+        generation, run_id, after_seq, String::new(), true,
     )
     .await;
 }
@@ -2190,6 +2099,7 @@ async fn stream_loop<P>(
     registry: RunRegistry,
     timeouts: Timeouts,
     mut stream: aurelia_ipc::EventStream,
+    epoch: u64,
     chat_id: i64,
     item_id: Option<u64>,
     generation: u64,
@@ -2217,18 +2127,26 @@ async fn stream_loop<P>(
                 }
             } => {
                 timer = None;
-                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                if !registry.is_current(chat_id, generation) {
+                    pending.clear();
+                    return;
+                }
+                flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
             }
             next = stream.next() => {
                 let event = match next {
                     Ok(Some(event)) => event,
                     Ok(None) => {
-                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        if !registry.is_current(chat_id, generation) {
+                            return;
+                        }
+                        flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                         finish_disconnected(
                             &client,
                             &post,
                             &registry,
                             timeouts.request,
+                            epoch,
                             chat_id,
                             item_id,
                             generation,
@@ -2240,13 +2158,17 @@ async fn stream_loop<P>(
                         return;
                     }
                     Err(error) => {
-                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
-                        report_task_error(&post, &endpoint, "stream", &error);
+                        if !registry.is_current(chat_id, generation) {
+                            return;
+                        }
+                        flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        report_task_error(&post, &endpoint, epoch, "stream", &error);
                         finish_disconnected(
                             &client,
                             &post,
                             &registry,
                             timeouts.request,
+                            epoch,
                             chat_id,
                             item_id,
                             generation,
@@ -2270,6 +2192,7 @@ async fn stream_loop<P>(
                     }
                     let dropped = payload.dropped;
                     post(UiEvent::StreamGap {
+                        epoch,
                         chat_id,
                         run_id: run_id.clone(),
                         seq: event.seq,
@@ -2277,7 +2200,7 @@ async fn stream_loop<P>(
                     });
                     last_seq = last_seq.saturating_add(dropped);
                     registry.update_seq(chat_id, generation, last_seq);
-                    refresh_history(&client, &post, chat_id, timeouts.request).await;
+                    refresh_history(&client, &post, &registry, epoch, chat_id, timeouts.request).await;
                     continue;
                 }
                 if !event.run_id.is_empty() {
@@ -2296,12 +2219,13 @@ async fn stream_loop<P>(
                     if seq > last_seq + 1 {
                         let dropped = seq - last_seq - 1;
                         post(UiEvent::StreamGap {
+                            epoch,
                             chat_id,
                             run_id: run_id.clone(),
                             seq,
                             dropped,
                         });
-                        refresh_history(&client, &post, chat_id, timeouts.request).await;
+                        refresh_history(&client, &post, &registry, epoch, chat_id, timeouts.request).await;
                     }
                     last_seq = seq;
                     registry.update_seq(chat_id, generation, last_seq);
@@ -2321,6 +2245,7 @@ async fn stream_loop<P>(
                         timer = None;
                         if !event.body.is_empty() {
                             post(UiEvent::StreamMessage {
+                                epoch,
                                 chat_id,
                                 item_id,
                                 run_id: run_id.clone(),
@@ -2332,6 +2257,7 @@ async fn stream_loop<P>(
                     EVENT_PROGRESS => {
                         if let Ok(progress) = serde_json::from_str::<ProgressPayload>(&event.body) {
                             post(UiEvent::StreamProgress {
+                                epoch,
                                 chat_id,
                                 item_id,
                                 run_id: run_id.clone(),
@@ -2360,45 +2286,31 @@ async fn stream_loop<P>(
                         }
                         match state.state.as_str() {
                             "cancelled" | "canceled" => {
-                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                                 if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                                    post(UiEvent::StreamCancelled {
-                                        chat_id,
-                                        item_id: snapshot.item_id.or(item_id),
-                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                                    });
+                                    post_stream_cancelled(&post, epoch, chat_id, &snapshot, item_id, &run_id);
                                 }
                                 registry.notify_waiters();
                                 return;
                             }
                             "failed" => {
-                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                                 let message = if state.error.is_empty() {
                                     "erro desconhecido do daemon".to_owned()
                                 } else {
                                     short_error(&state.error)
                                 };
-                                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                                    post(UiEvent::StreamFailed {
-                                        chat_id,
-                                        item_id: snapshot.item_id.or(item_id),
-                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                                        message,
-                                        retry,
-                                    });
-                                }
+                                claim_terminal_failed(
+                                    &post, &registry, epoch, chat_id, item_id, generation, &run_id,
+                                    message, retry,
+                                );
                                 registry.notify_waiters();
                                 return;
                             }
                             "completed" => {
-                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                                 if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                                    post(UiEvent::StreamDone {
-                                        chat_id,
-                                        item_id: snapshot.item_id.or(item_id),
-                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                                        seq: last_seq,
-                                    });
+                                    post_stream_done(&post, epoch, chat_id, &snapshot, item_id, &run_id, last_seq);
                                 }
                                 registry.notify_waiters();
                                 return;
@@ -2407,35 +2319,24 @@ async fn stream_loop<P>(
                         }
                     }
                     EVENT_STREAM_END => {
-                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                         if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                            post(UiEvent::StreamDone {
-                                chat_id,
-                                item_id: snapshot.item_id.or(item_id),
-                                run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                                seq: last_seq,
-                            });
+                            post_stream_done(&post, epoch, chat_id, &snapshot, item_id, &run_id, last_seq);
                         }
                         registry.notify_waiters();
                         return;
                     }
                     EVENT_ERROR => {
-                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        flush_pending(&post, epoch, chat_id, item_id, &run_id, last_seq, &mut pending);
                         let message = if event.error.is_empty() {
                             "erro desconhecido do daemon".to_owned()
                         } else {
                             short_error(&event.error)
                         };
-                        if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
-                            post(UiEvent::StreamFailed {
-                                chat_id,
-                                item_id: snapshot.item_id.or(item_id),
-                                run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
-                                message,
-                                retry,
-                            });
-                        }
-                        registry.notify_waiters();
+                        claim_terminal_failed(
+                            &post, &registry, epoch, chat_id, item_id, generation, &run_id,
+                            message, retry,
+                        );
                         return;
                     }
                     _ => {}
@@ -2444,6 +2345,7 @@ async fn stream_loop<P>(
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3247,7 +3149,7 @@ mod tests {
         assert_eq!(
             started,
             UiEvent::StreamStarted {
-                chat_id: -9_000_001,
+                epoch: 0, chat_id: -9_000_001,
                 item_id: None,
                 run_id: String::new(),
                 text: "oi".into(),
@@ -3839,7 +3741,7 @@ mod tests {
             )));
             assert!(collected.iter().any(|event| matches!(
                 event,
-                UiEvent::HistoryLoaded { chat_id, rows } if *chat_id == A && rows.len() == 2
+                UiEvent::HistoryLoaded { chat_id, rows, .. } if *chat_id == A && rows.len() == 2
             )));
             let text = stream_chunk_text(&collected, A);
             assert!(text.contains("depois"), "{text}");
@@ -3910,7 +3812,7 @@ mod tests {
             drop(hold_tx);
             drop(jobs);
         }
-
+        mod reconnect_cases;
     }
 
     #[test]

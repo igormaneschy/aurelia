@@ -19,7 +19,7 @@ func (s *Service) ResolveDocumentCWD(chatID int64, threadID int, userID int64, i
 
 // ProcessDocument sends an opaque document reference as input, never as a
 // cancellation/status command. For example: ProcessDocument(chatID, 0, messageID, prompt, cwd, userID, true).
-func (s *Service) ProcessDocument(chatID int64, threadID, messageID int, text, cwd string, userID int64, isPrivateChat bool) error {
+func (s *Service) ProcessDocument(chatID int64, threadID, messageID int, text, cwd string, userID int64, isPrivateChat bool, turnCorrelation string) error {
 	if cwd == "" {
 		return ErrDocumentProjectChanged
 	}
@@ -30,7 +30,7 @@ func (s *Service) ProcessDocument(chatID int64, threadID, messageID int, text, c
 	if currentCWD != cwd {
 		return ErrDocumentProjectChanged
 	}
-	return s.process(chatID, threadID, messageID, text, nil, userID, isPrivateChat, cwd)
+	return s.process(chatID, threadID, messageID, text, nil, userID, isPrivateChat, cwd, turnCorrelation)
 }
 
 func (s *Service) documentRunTarget(key, cwd string) string {

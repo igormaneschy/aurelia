@@ -380,3 +380,87 @@ func TestReadHandoffConfirmationUsesOriginOnlyFromHandoffHeader(t *testing.T) {
 		t.Fatalf("confirmation = %+v found=%v err=%v, want origin open-code", confirmation, found, err)
 	}
 }
+
+func continuityHandoffEntryJSON(t *testing.T, id, parentID, origin string) string {
+	t.Helper()
+	content := "> 📥 **ai-memory: pending handoff from previous session**\n> from `" + origin + "` · created 2026-12-15T12:00:00Z"
+	entry, err := json.Marshal(map[string]any{
+		"type": "custom_message", "id": id, "parentId": parentID,
+		"customType": "ai-memory-handoff", "content": content,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(entry)
+}
+
+func continuityEntriesExceedingWindow(t *testing.T, header, handoff, assistant string) string {
+	t.Helper()
+	lines := []string{header,
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user"}}`,
+		handoff, assistant,
+	}
+	parent := "a1"
+	for i := 0; i < 62; i++ {
+		id := fmt.Sprintf("f%d", i)
+		lines = append(lines, fmt.Sprintf(`{"type":"message","id":"%s","parentId":"%s","message":{"role":"user"}}`, id, parent))
+		parent = id
+	}
+	return writeRawContinuitySession(t, lines...)
+}
+
+func TestResolveContinuityUsesActiveBranchAssistantOrder(t *testing.T) {
+	project := t.TempDir()
+	writeProjectMarker(t, project, "personal", "aurelia")
+	scope, err := ResolveScope(project, 7, 42, 0, "")
+	if err != nil {
+		t.Fatalf("ResolveScope: %v", err)
+	}
+	header := fmt.Sprintf(`{"type":"session","id":"s1","cwd":%q}`, project)
+	confirmedSession := writeRawContinuitySession(t, header,
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user"}}`,
+		`{"type":"message","id":"a-old","parentId":"u1","message":{"role":"assistant"}}`,
+		continuityHandoffEntryJSON(t, "h-active", "u1", "active-origin"),
+		`{"type":"message","id":"a-new","parentId":"h-active","message":{"role":"assistant"}}`,
+	)
+	confirmed := ResolveContinuity(scope, confirmedSession, Status{Available: true})
+	if confirmed.State != ContinuityConfirmed || confirmed.Origin != "active-origin" {
+		t.Fatalf("active branch confirmation = %+v, want confirmed origin active-origin", confirmed)
+	}
+	lateSession := writeRawContinuitySession(t, header,
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user"}}`,
+		`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant"}}`,
+		continuityHandoffEntryJSON(t, "h-late", "a1", "late-origin"),
+	)
+	late := ResolveContinuity(scope, lateSession, Status{Available: true})
+	if late.State == ContinuityConfirmed || late.Origin != "" {
+		t.Fatalf("handoff after active assistant confirmed: %+v", late)
+	}
+}
+
+func TestResolveContinuityTruncatedWindowIsInconclusive(t *testing.T) {
+	project := t.TempDir()
+	writeProjectMarker(t, project, "personal", "aurelia")
+	scope, err := ResolveScope(project, 7, 42, 0, "")
+	if err != nil {
+		t.Fatalf("ResolveScope: %v", err)
+	}
+	header := fmt.Sprintf(`{"type":"session","id":"s1","cwd":%q}`, project)
+	handoff := continuityHandoffEntryJSON(t, "h1", "u1", "pi")
+	assistant := `{"type":"message","id":"a1","parentId":"h1","message":{"role":"assistant"}}`
+	byEntries := continuityEntriesExceedingWindow(t, header, handoff, assistant)
+	byBytes := writeRawContinuitySession(t, header,
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user"}}`,
+		handoff, assistant,
+		fmt.Sprintf(`{"type":"message","id":"big","parentId":"a1","message":{"role":"user","content":"%s"}}`, strings.Repeat("x", continuityScanMaxBytes)),
+	)
+	for name, sessionFile := range map[string]string{"entries": byEntries, "bytes": byBytes} {
+		confirmation, found, err := ReadHandoffConfirmation(sessionFile, scope)
+		if err == nil || found {
+			t.Fatalf("%s: ReadHandoffConfirmation = %+v found=%v err=%v, want inconclusive error", name, confirmation, found, err)
+		}
+		if got := ResolveContinuity(scope, sessionFile, Status{Available: true}); got.State != ContinuityUnknown {
+			t.Fatalf("%s: state = %q, want unknown", name, got.State)
+		}
+	}
+}
