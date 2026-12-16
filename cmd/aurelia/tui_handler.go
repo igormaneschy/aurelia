@@ -160,7 +160,7 @@ func handleTUICommand(ctx context.Context, a *app, msg ipc.IPCMessage, emit func
 		}
 		kind, data = "stop", commandresult.Stop{Cancelled: canceled}
 	case text == "/reset" || text == "/new":
-		response = handleTUIReset(a, chatID, threadID, userID)
+		response, kind = handleTUIReset(a, chatID, threadID, userID), "reset"
 	case strings.HasPrefix(text, "/status"):
 		response, kind = handleTUIStatus(ctx, a, chatID, threadID, userID), "status"
 	default:
@@ -693,7 +693,7 @@ func handleTUIProjectState(ctx context.Context, a *app, msg ipc.IPCMessage, emit
 	fillTUIProjectAgent(a, userID, &payload)
 
 	// Memory status via the ai-memory adapter.
-	fillTUIProjectMemory(ctx, a, chatID, threadID, payload.CWD, &payload)
+	fillTUIProjectMemory(ctx, a, chatID, threadID, userID, payload.CWD, &payload)
 
 	// Latest run log entry (user-scoped: makeTUIHandler already forced msg.UserID
 	// to the persona-resolved user for MsgTypeProjectState).
@@ -780,17 +780,26 @@ func fillTUIProjectAgent(a *app, userID int64, payload *ipc.ProjectStatePayload)
 }
 
 // fillTUIProjectMemory populates payload memory layers and checkpoint layer.
-func fillTUIProjectMemory(ctx context.Context, a *app, chatID int64, threadID int, cwd string, payload *ipc.ProjectStatePayload) {
-	if a.memoryProvider == nil || cwd == "" {
+func fillTUIProjectMemory(ctx context.Context, a *app, chatID int64, threadID int, userID int64, cwd string, payload *ipc.ProjectStatePayload) {
+	if a.memoryProvider == nil {
 		return
 	}
-	scope, err := memorycontext.ResolveScope(cwd, 0, chatID, threadID, "")
+	if cwd == "" {
+		payload.Continuity = continuityPayload(memorycontext.Continuity{State: memorycontext.ContinuityNone})
+		return
+	}
+	scope, err := memorycontext.ResolveScope(cwd, userID, chatID, threadID, "")
 	if err != nil || !scope.HasProject() {
+		payload.Continuity = continuityPayload(memorycontext.Continuity{State: memorycontext.ContinuityNone})
 		return
 	}
 	status, err := a.memoryProvider.Status(ctx, scope)
 	if err != nil {
 		log.Printf("tui: project state ai-memory status error: %v", err)
+		payload.Continuity = continuityPayload(memorycontext.Continuity{
+			State:   memorycontext.ContinuityUnavailable,
+			Project: scope.ProjectRef(),
+		})
 		return
 	}
 	payload.CheckpointLayer = "ai-memory"
@@ -802,6 +811,20 @@ func fillTUIProjectMemory(ctx context.Context, a *app, chatID int64, threadID in
 		payload.MemoryLayers = append(payload.MemoryLayers, ipc.ProjectStateMemoryLayer{
 			Name: "ai-memory degraded", Scope: "degraded", Exists: false,
 		})
+	}
+	sessionFile := ""
+	if a.sessions != nil {
+		sessionFile = a.sessions.GetSession(chatID, threadID, userID)
+	}
+	payload.Continuity = continuityPayload(memorycontext.ResolveContinuity(scope, sessionFile, status))
+}
+
+func continuityPayload(c memorycontext.Continuity) *ipc.ProjectStateContinuity {
+	return &ipc.ProjectStateContinuity{
+		State:           string(c.State),
+		Project:         c.Project,
+		Origin:          c.Origin,
+		PendingHandoffs: c.PendingHandoffs,
 	}
 }
 

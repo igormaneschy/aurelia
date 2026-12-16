@@ -105,10 +105,14 @@ func (bc *BotController) clearCurrentCwd(chatID int64, threadID int) error {
 // ai-memory session row is fixed at session start, so reusing it across
 // projects would attribute observations and handoffs to the old project.
 func (bc *BotController) resetSessionOnProjectChange(chatID int64, threadID int, userID int64, oldCwd, newCwd string) {
-	if bc == nil || bc.memoryProvider == nil {
+	if bc == nil {
 		return
 	}
 	if memorycontext.ProjectRefFor(oldCwd) == memorycontext.ProjectRefFor(newCwd) {
+		return
+	}
+	bc.clearContinuityNoticeState(chatID, threadID, userID)
+	if bc.memoryProvider == nil {
 		return
 	}
 	bc.ResetSessionForProjectChange(chatID, threadID, userID)

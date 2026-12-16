@@ -458,12 +458,25 @@ pub struct ProjectStatePayload {
     pub memory_layers: Vec<ProjectStateMemoryLayer>,
     pub checkpoint_layer: String,
     pub latest_run: Option<ProjectStateRun>,
+    /// Presentation-only resume evidence; absent from older daemons.
+    pub continuity: Option<ProjectStateContinuity>,
     pub session_input_tokens: i64,
     pub session_output_tokens: i64,
     pub session_cost_usd: f64,
     pub session_context_pct: f64,
     pub session_context_tokens: i64,
     pub session_context_window: i64,
+}
+
+/// Presentation-only resume state for one conversation. `pending_handoffs`
+/// is a count and never proof that a handoff was accepted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProjectStateContinuity {
+    pub state: String,
+    pub project: String,
+    pub origin: String,
+    pub pending_handoffs: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -584,6 +597,22 @@ mod tests {
         let cancel = IpcMessage::run_cancel(RESERVED_TUI_CHAT_ID, 501, None, "req-cancel");
         assert_eq!(cancel.msg_type, MSG_RUN_CANCEL);
         assert!(cancel.run_id.is_none());
+    }
+
+    #[test]
+    fn project_state_continuity_is_optional_and_scoped_metadata() {
+        let old: ProjectStatePayload = serde_json::from_value(serde_json::json!({"cwd": "/repo"})).unwrap();
+        assert!(old.continuity.is_none());
+        let current: ProjectStatePayload = serde_json::from_value(serde_json::json!({
+            "cwd": "/repo",
+            "continuity": {"state": "confirmed", "project": "personal/aurelia", "origin": "pi", "pending_handoffs": 0}
+        }))
+        .unwrap();
+        let continuity = current.continuity.expect("continuity payload");
+        assert_eq!(continuity.state, "confirmed");
+        assert_eq!(continuity.project, "personal/aurelia");
+        assert_eq!(continuity.origin, "pi");
+        assert_eq!(continuity.pending_handoffs, 0);
     }
 
     #[test]

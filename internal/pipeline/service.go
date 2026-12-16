@@ -116,6 +116,9 @@ type Config struct {
 	// RunID optionally links this pipeline instance to a caller-owned run id.
 	// Empty means startRunLog generates a new id.
 	RunID string
+	// OnTurnComplete, when set, is called once after a successful turn is
+	// delivered. It must be best-effort and must not block or change the reply.
+	OnTurnComplete func(chatID int64, threadID int, userID int64, isPrivateChat bool)
 }
 
 // Service owns the LLM/message pipeline independent from Telegram routing.
@@ -139,26 +142,27 @@ type Service struct {
 	// testBridgeExecuteSync overrides bridge.ExecuteSync in tests when set
 	// (follow-up/abort/get-state synchronous commands).
 	testBridgeExecuteSync func(ctx context.Context, req bridge.Request) (*bridge.Event, error)
-	agents             *agents.Registry
-	profiles           *profiles.Resolver // Phase 1: canonical profile resolver
-	persona            *persona.CanonicalIdentityService
-	sessions           *session.Store
-	resolver           *runtime.PathResolver
-	exePath            string
-	botCwd             string
-	output             Output
-	projectIndex       *runtime.ProjectIndex
-	bindings           projectbinding.Store
-	bridgeFailures     FailureTracker
-	activeSessions     sync.Map // "chatID:threadID:userID" → context.CancelFunc
-	runLog             runlog.Store
-	runLogMu           sync.Mutex
-	runLogStates       map[string]*runLogState
-	memoryProvider     memorycontext.Provider
-	tokenGuard         *session.TokenGuard
-	usersStore         *users.Store
-	userResolver       *users.Resolver
-	entryPoint         string
+	agents                *agents.Registry
+	profiles              *profiles.Resolver // Phase 1: canonical profile resolver
+	persona               *persona.CanonicalIdentityService
+	sessions              *session.Store
+	resolver              *runtime.PathResolver
+	exePath               string
+	botCwd                string
+	output                Output
+	projectIndex          *runtime.ProjectIndex
+	bindings              projectbinding.Store
+	bridgeFailures        FailureTracker
+	activeSessions        sync.Map // "chatID:threadID:userID" → context.CancelFunc
+	runLog                runlog.Store
+	runLogMu              sync.Mutex
+	runLogStates          map[string]*runLogState
+	memoryProvider        memorycontext.Provider
+	onTurnComplete        func(chatID int64, threadID int, userID int64, isPrivateChat bool)
+	tokenGuard            *session.TokenGuard
+	usersStore            *users.Store
+	userResolver          *users.Resolver
+	entryPoint            string
 	// active tool monitoring state — set/cleared per-run for /status.
 	toolStateMu      sync.Mutex
 	activeToolStates map[string]activeToolState
@@ -193,6 +197,7 @@ func NewService(cfg Config) *Service {
 		runLog:           cfg.RunLog,
 		runLogStates:     make(map[string]*runLogState),
 		memoryProvider:   cfg.MemoryProvider,
+		onTurnComplete:   cfg.OnTurnComplete,
 		tokenGuard:       cfg.TokenGuard,
 		usersStore:       cfg.UsersStore,
 		userResolver:     cfg.UserResolver,

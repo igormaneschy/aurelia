@@ -293,6 +293,9 @@ type ProjectStatePayload struct {
 	MemoryLayers    []ProjectStateMemoryLayer `json:"memory_layers"`
 	CheckpointLayer string                    `json:"checkpoint_layer"`
 	LatestRun       *ProjectStateRun          `json:"latest_run,omitempty"`
+	// Continuity is optional presentation-only resume evidence. Older daemons
+	// omit it and clients must treat absence as unknown, never as confirmed.
+	Continuity *ProjectStateContinuity `json:"continuity,omitempty"`
 
 	// Session usage from get-session-stats. Zero/absent when no session file
 	// exists or the stats call failed; the panel hides the section then.
@@ -306,6 +309,15 @@ type ProjectStatePayload struct {
 	SessionContextWindow int     `json:"session_context_window,omitempty"`
 	// CompactAfterTokens is deprecated (absolute billing threshold).
 	CompactAfterTokens int `json:"compact_after_tokens,omitempty"`
+}
+
+// ProjectStateContinuity carries the presentation-only resume state for one
+// conversation. PendingHandoffs is a count, not confirmation of acceptance.
+type ProjectStateContinuity struct {
+	State           string `json:"state"`
+	Project         string `json:"project,omitempty"`
+	Origin          string `json:"origin,omitempty"`
+	PendingHandoffs int    `json:"pending_handoffs,omitempty"`
 }
 
 // ProjectStateMemoryLayer describes one memory layer in the project state.

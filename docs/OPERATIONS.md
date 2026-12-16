@@ -151,3 +151,35 @@ the plist, the launchd service targets and the local deploy target were removed
 from the Makefile. Do not recreate a local daemon — it would not answer
 Telegram and would conflict with the NAS consumer. Use `make deploy` for every
 code change and [NAS_OPERATIONS.md](NAS_OPERATIONS.md) for operations.
+
+## Cross-surface continuity validation (Telegram ↔ Rune)
+
+Procedure for the live validation of ai-memory handoffs between Telegram and
+Rune through the NAS daemon. The PI extension owns single-use acceptance;
+Aurelia only projects evidence persisted in the conversation's PI session file.
+
+Run this on an isolated test project on the NAS before marking task 2.4
+complete. Use a dedicated project marker and a dedicated Telegram chat/topic
+bound to it; do not reuse production projects, handoffs, or sessions, and do
+not stop or restart the production ai-memory or aurelia services for this test.
+
+1. Bind a Telegram conversation and a Rune session to the same test project cwd.
+2. Telegram -> Rune: save a handoff in Telegram, then open the Rune session for
+   the same project. The PI extension consumes the handoff in Rune and the Rune
+   session shows one state banner (not transient) identifying the project and
+   origin when available, without copying transcript; another session must not
+   present the same handoff as new.
+3. Rune -> Telegram: repeat in reverse. The first Telegram turn may emit one
+   best-effort notice (confirmed resume with project/origin, unconfirmed state,
+   or unavailable warning; absence of context stays silent); /status and
+   /memory show the same state; another session must not present the consumed
+   handoff again.
+4. Concurrent: open two clients for the same project and attempt the same
+   handoff. Only the session whose PI session file records the accepted
+   handoff reports confirmation; a pending handoff count is never confirmation.
+5. Isolation/outage: a conversation for another project or without a binding
+   shows no external context and consumes nothing. Validate unavailable,
+   degraded, error, and timeout branches with unit tests or a separate/blocked
+   test instance without stopping production; the conversation continues with
+   a context-unavailable warning, never declares a resume, and the reply does
+   not wait for the provider timeout.

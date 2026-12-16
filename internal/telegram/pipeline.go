@@ -91,6 +91,7 @@ func (bc *BotController) processInputWithDocument(c telebot.Context, text string
 			return bc.handleCommand(c, cmd)
 		}
 	} else {
+		bc.rememberContinuityBeforeTurn(chatID, threadID, senderID, c.Chat().Type == telebot.ChatPrivate)
 		return bc.ensurePipeline().ProcessDocument(chatID, threadID, c.Message().ID, text, documentCWD, senderID, c.Chat().Type == telebot.ChatPrivate)
 	}
 
@@ -98,6 +99,7 @@ func (bc *BotController) processInputWithDocument(c telebot.Context, text string
 }
 
 func (bc *BotController) runPipeline(chatID int64, threadID int, messageID int, text string, images []bridge.ImageAttachment, userID int64, isPrivateChat bool) error {
+	bc.rememberContinuityBeforeTurn(chatID, threadID, userID, isPrivateChat)
 	return bc.ensurePipeline().Process(chatID, threadID, messageID, text, images, userID, isPrivateChat)
 }
 
@@ -144,6 +146,7 @@ func (bc *BotController) ensurePipeline() *pipelinepkg.Service {
 		UserResolver:   userResolver,
 		TokenGuard:     bc.TokenGuard(),
 		EntryPoint:     observability.EntryPointTelegram,
+		OnTurnComplete: bc.onTelegramTurnComplete,
 	})
 	return bc.pipeline
 }
