@@ -3,6 +3,7 @@ package onboarding
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,8 @@ import (
 
 func init() {
 	// Override token validation to avoid real HTTP calls in tests.
-	validateToken = func(token string) (string, error) {
-		return "@testbot", nil
+	validateToken = func(ctx context.Context, token string) (string, error) {
+		return "testbot", nil
 	}
 }
 

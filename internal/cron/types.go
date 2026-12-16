@@ -47,7 +47,14 @@ const (
 	DeliveryStatusSuccess = "success"
 	DeliveryStatusFailed  = "failed"
 	DeliveryStatusSkipped = "skipped"
+	// DeliveryStatusIgnored means a delivery target exists but the run
+	// produced no content to send (empty successful output).
+	DeliveryStatusIgnored = "ignored"
 )
+
+// ExecutionMetricsVersion is the only per-execution metrics schema this
+// package records. Rows with any other version are treated as unknown.
+const ExecutionMetricsVersion = 1
 
 // Execution status values recorded in CronExecution.Status and CronJob.LastStatus.
 const (
@@ -70,7 +77,26 @@ type CronExecution struct {
 	DeliveryError  string
 	SessionID      string
 	CostUSD        float64
-	TokensUsed     int
+	MetricsVersion int
+	Turns          int
+	InputTokens    int
+	OutputTokens   int
+}
+
+// UsageKnown reports whether this execution has verified per-execution
+// consumption metrics. Legacy rows (and runs without a verified delta) have
+// MetricsVersion 0 and must be reported as unknown, never estimated.
+func (e CronExecution) UsageKnown() bool {
+	return e.MetricsVersion == ExecutionMetricsVersion
+}
+
+// TotalTokens returns input+output tokens (excluding cache) only when the
+// execution's usage is known.
+func (e CronExecution) TotalTokens() (int, bool) {
+	if !e.UsageKnown() {
+		return 0, false
+	}
+	return e.InputTokens + e.OutputTokens, true
 }
 
 // ExecutionResult holds the output and metadata from a job execution.
@@ -78,7 +104,10 @@ type ExecutionResult struct {
 	Output         string
 	SessionID      string
 	CostUSD        float64
-	NumTurns       int
+	MetricsVersion int
+	Turns          int
+	InputTokens    int
+	OutputTokens   int
 	DeliveryStatus string
 	DeliveryError  string
 }

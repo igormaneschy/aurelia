@@ -243,15 +243,19 @@ func (f *fakeCronStore) ResumeJobByOwnerAndID(ctx context.Context, ownerUserID, 
 }
 
 type fakeCronRuntime struct {
-	results map[string]string
-	errors  map[string]error
-	seen    []string
+	results       map[string]string
+	resultDetails map[string]ExecutionResult
+	errors        map[string]error
+	seen          []string
 }
 
 func (f *fakeCronRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
 	f.seen = append(f.seen, job.ID)
 	if err := f.errors[job.ID]; err != nil {
 		return nil, err
+	}
+	if detail, ok := f.resultDetails[job.ID]; ok {
+		return &detail, nil
 	}
 	return &ExecutionResult{Output: f.results[job.ID]}, nil
 }
@@ -406,6 +410,156 @@ func TestScheduler_RunDueJobs_DeactivatesOnceJobAfterSuccess(t *testing.T) {
 	}
 	if job.NextRunAt != nil {
 		t.Fatalf("expected once job next run to be cleared, got %#v", job.NextRunAt)
+	}
+}
+
+func TestScheduler_PersistsMetricsSeparatelyFromTurns(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
+	store := &fakeCronStore{
+		jobs: map[string]CronJob{},
+		dueJobs: []CronJob{{
+			ID:           "job-known-metrics",
+			OwnerUserID:  "user-1",
+			TargetChatID: 100,
+			ScheduleType: "once",
+			RunAt:        &now,
+			Prompt:       "report",
+			Active:       true,
+			LastStatus:   "idle",
+		}},
+	}
+	runtime := &fakeCronRuntime{
+		resultDetails: map[string]ExecutionResult{
+			"job-known-metrics": {
+				Output:         "report ready",
+				MetricsVersion: ExecutionMetricsVersion,
+				Turns:          2,
+				InputTokens:    900,
+				OutputTokens:   100,
+			},
+		},
+	}
+
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{PollInterval: time.Minute})
+	if err != nil {
+		t.Fatalf("NewScheduler() error = %v", err)
+	}
+	if _, err := scheduler.RunDueJobs(context.Background()); err != nil {
+		t.Fatalf("RunDueJobs() error = %v", err)
+	}
+	if len(store.executions) != 1 {
+		t.Fatalf("expected one execution, got %#v", store.executions)
+	}
+	exec := store.executions[0]
+	if exec.Turns != 2 {
+		t.Fatalf("Turns = %d, want 2", exec.Turns)
+	}
+	if exec.InputTokens != 900 || exec.OutputTokens != 100 {
+		t.Fatalf("tokens = (%d, %d), want (900, 100)", exec.InputTokens, exec.OutputTokens)
+	}
+	if !exec.UsageKnown() {
+		t.Fatal("UsageKnown() = false, want true")
+	}
+	total, ok := exec.TotalTokens()
+	if !ok || total != 1000 {
+		t.Fatalf("TotalTokens() = (%d, %v), want (1000, true)", total, ok)
+	}
+	if total == exec.Turns {
+		t.Fatalf("token total %d must not be derived from turns %d", total, exec.Turns)
+	}
+}
+
+func TestScheduler_PersistsOnlyVerifiedIncrementForResumedSession(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
+	store := &fakeCronStore{
+		jobs: map[string]CronJob{},
+		dueJobs: []CronJob{{
+			ID:           "job-resumed",
+			OwnerUserID:  "user-1",
+			TargetChatID: 100,
+			ScheduleType: "once",
+			RunAt:        &now,
+			Prompt:       "continue",
+			Active:       true,
+			LastStatus:   "idle",
+		}},
+	}
+	// The runtime already subtracted the resumed baseline and reported only
+	// the verified increment; persistence must store it verbatim.
+	runtime := &fakeCronRuntime{
+		resultDetails: map[string]ExecutionResult{
+			"job-resumed": {
+				Output:         "continued",
+				MetricsVersion: ExecutionMetricsVersion,
+				Turns:          1,
+				InputTokens:    120,
+				OutputTokens:   30,
+			},
+		},
+	}
+
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{PollInterval: time.Minute})
+	if err != nil {
+		t.Fatalf("NewScheduler() error = %v", err)
+	}
+	if _, err := scheduler.RunDueJobs(context.Background()); err != nil {
+		t.Fatalf("RunDueJobs() error = %v", err)
+	}
+	exec := store.executions[0]
+	if exec.InputTokens != 120 || exec.OutputTokens != 30 || exec.Turns != 1 {
+		t.Fatalf("metrics = input:%d output:%d turns:%d, want 120/30/1", exec.InputTokens, exec.OutputTokens, exec.Turns)
+	}
+	if total, ok := exec.TotalTokens(); !ok || total != 150 {
+		t.Fatalf("TotalTokens() = (%d, %v), want (150, true)", total, ok)
+	}
+}
+
+func TestScheduler_StoresUnknownMetricsWithoutEstimation(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 3, 12, 10, 0, 0, 0, time.UTC)
+	store := &fakeCronStore{
+		jobs: map[string]CronJob{},
+		dueJobs: []CronJob{{
+			ID:           "job-unknown-metrics",
+			OwnerUserID:  "user-1",
+			TargetChatID: 100,
+			ScheduleType: "once",
+			RunAt:        &now,
+			Prompt:       "report",
+			Active:       true,
+			LastStatus:   "idle",
+		}},
+	}
+	runtime := &fakeCronRuntime{
+		resultDetails: map[string]ExecutionResult{
+			"job-unknown-metrics": {
+				Output: "legacy runtime result",
+				Turns:  3,
+			},
+		},
+	}
+
+	scheduler, err := NewScheduler(store, runtime, staticClock{now: now}, SchedulerConfig{PollInterval: time.Minute})
+	if err != nil {
+		t.Fatalf("NewScheduler() error = %v", err)
+	}
+	if _, err := scheduler.RunDueJobs(context.Background()); err != nil {
+		t.Fatalf("RunDueJobs() error = %v", err)
+	}
+	exec := store.executions[0]
+	if exec.MetricsVersion != 0 || exec.UsageKnown() {
+		t.Fatalf("MetricsVersion=%d UsageKnown=%v, want unknown", exec.MetricsVersion, exec.UsageKnown())
+	}
+	if total, ok := exec.TotalTokens(); ok || total != 0 {
+		t.Fatalf("TotalTokens() = (%d, %v), want (0, false)", total, ok)
+	}
+	if exec.Turns != 0 || exec.InputTokens != 0 || exec.OutputTokens != 0 {
+		t.Fatalf("unversioned metrics were persisted: turns=%d input=%d output=%d", exec.Turns, exec.InputTokens, exec.OutputTokens)
 	}
 }
 

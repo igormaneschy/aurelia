@@ -1,6 +1,7 @@
 package onboarding
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -85,7 +86,14 @@ func (u *onboardingUI) View(resolver *runtime.PathResolver) string {
 	case stepSTTKey:
 		b.WriteString(u.renderInputStep("Groq API key", "Used for speech transcription.", true))
 	case stepTelegramToken:
-		b.WriteString(u.renderInputStep("Telegram bot token", "Used by the Telegram bot interface.", true))
+		if u.activeValidation != nil {
+			b.WriteString("Telegram bot token\n")
+			b.WriteString("Validating token with Telegram...\n\n")
+			_, _ = fmt.Fprintf(&b, "> %s\n\n", maskForInput(u.input))
+			b.WriteString("Press Ctrl+C to cancel validation.\n")
+		} else {
+			b.WriteString(u.renderInputStep("Telegram bot token", "Used by the Telegram bot interface.", true))
+		}
 	case stepTelegramUsers:
 		b.WriteString(u.renderInputStep("Telegram allowed user IDs", "Comma-separated list, e.g. 123,456.", false))
 	case stepRuntimeMaxIterations:
@@ -143,6 +151,9 @@ func (u *onboardingUI) renderInputStep(label, help string, secret bool) string {
 }
 
 func (u *onboardingUI) HandleKey(ev keyEvent) (saved bool, cancelled bool, err error) {
+	if u.activeValidation != nil {
+		return u.handleActiveValidationKey(ev)
+	}
 	u.message = ""
 
 	switch u.step {
@@ -281,6 +292,10 @@ func (u *onboardingUI) handleInputKey(ev keyEvent) (bool, bool, error) {
 	case keyLeft:
 		u.setStep(previousOnboardStep(u.cfg, u.step))
 	case keyEnter:
+		if u.step == stepTelegramToken {
+			u.startTelegramTokenValidation()
+			return false, false, nil
+		}
 		if err := u.commitInput(); err != nil {
 			u.message = err.Error()
 			return false, false, nil
@@ -290,6 +305,71 @@ func (u *onboardingUI) handleInputKey(ev keyEvent) (bool, bool, error) {
 		return false, true, nil
 	}
 	return false, false, nil
+}
+
+func (u *onboardingUI) handleActiveValidationKey(ev keyEvent) (bool, bool, error) {
+	if ev.code != keyQuit {
+		return false, false, nil
+	}
+	u.cancelActiveValidation()
+	return false, false, nil
+}
+
+func (u *onboardingUI) startTelegramTokenValidation() {
+	token := strings.TrimSpace(u.input)
+	if token == "" {
+		u.message = "token is required"
+		return
+	}
+	validator := u.validator
+	if validator == nil {
+		validator = validateToken
+	}
+	u.nextValidationAttempt++
+	attempt := startTokenValidation(context.Background(), u.nextValidationAttempt, token, validator, telegramValidationTimeout)
+	u.activeValidation = attempt
+	u.message = ""
+}
+
+func (u *onboardingUI) cancelActiveValidation() {
+	if u.activeValidation != nil {
+		u.activeValidation.cancel()
+		u.activeValidation = nil
+	}
+	u.nextValidationAttempt++
+	u.message = validationUserMessage(context.Canceled)
+}
+
+func (u *onboardingUI) handleTokenValidationResult(res tokenValidationResult) {
+	if u.activeValidation == nil || res.attemptID != u.activeValidation.id {
+		return
+	}
+	attempt := u.activeValidation
+	attempt.cancel()
+	u.activeValidation = nil
+	if res.err != nil {
+		u.message = validationUserMessage(res.err)
+		return
+	}
+	u.cfg.TelegramBotToken = attempt.token
+	u.message = fmt.Sprintf("Token valid! Bot: @%s", res.username)
+	u.setStep(nextOnboardStep(u.cfg, stepTelegramToken))
+}
+
+func (u *onboardingUI) handleTokenValidationTimeout(attemptID int) {
+	if u.activeValidation == nil || u.activeValidation.id != attemptID {
+		return
+	}
+	u.activeValidation.cancel()
+	u.activeValidation = nil
+	u.message = validationUserMessage(context.DeadlineExceeded)
+}
+
+func (u *onboardingUI) validationChannels() (<-chan tokenValidationResult, <-chan struct{}) {
+	if u.activeValidation == nil {
+		return nil, nil
+	}
+	return u.activeValidation.result, u.activeValidation.ctx.Done()
 }
 
 func (u *onboardingUI) handleReviewKey(ev keyEvent) (bool, bool, error) {
@@ -321,17 +401,6 @@ func (u *onboardingUI) commitInput() error {
 		setCurrentLLMKey(&u.cfg, strings.TrimSpace(u.input))
 	case stepSTTKey:
 		u.cfg.GroqAPIKey = strings.TrimSpace(u.input)
-	case stepTelegramToken:
-		token := strings.TrimSpace(u.input)
-		if token == "" {
-			return fmt.Errorf("token is required")
-		}
-		username, err := validateToken(token)
-		if err != nil {
-			return fmt.Errorf("invalid token: %v", err)
-		}
-		u.cfg.TelegramBotToken = token
-		u.message = fmt.Sprintf("Token valid! Bot: @%s", username)
 	case stepTelegramUsers:
 		values, err := parseInt64List(u.input)
 		if err != nil {

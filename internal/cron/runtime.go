@@ -233,6 +233,11 @@ func (r *BridgeCronRuntime) deliverResult(ctx context.Context, job CronJob, resu
 	if job.TargetChatID == 0 {
 		return DeliveryStatusSkipped, ""
 	}
+	// A successful run with nothing to say is classified before delivery so
+	// no send is attempted and the outcome stays separate from the run.
+	if runErr == nil && (result == nil || strings.TrimSpace(result.Output) == "") {
+		return DeliveryStatusIgnored, "empty output"
+	}
 	if r.deliver == nil {
 		return "", ""
 	}
@@ -276,9 +281,19 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 	if ev.Type == "error" {
 		return nil, fmt.Errorf("bridge error: %s", ev.Message)
 	}
-	return &ExecutionResult{
-		Output: ev.Content, SessionID: ev.SessionID, CostUSD: ev.CostUSD, NumTurns: ev.NumTurns,
-	}, nil
+	result := &ExecutionResult{
+		Output: ev.Content, SessionID: ev.SessionID, CostUSD: ev.CostUSD,
+	}
+	// Only verified per-execution metrics are recorded. The cumulative
+	// ev.InputTokens/ev.OutputTokens/ev.NumTurns fields are never a fallback:
+	// resumed sessions include prior consumption, so absence stays unknown.
+	if ev.ExecutionMetrics != nil && ev.ExecutionMetrics.Version == bridge.ExecutionMetricsVersion {
+		result.MetricsVersion = ev.ExecutionMetrics.Version
+		result.Turns = ev.ExecutionMetrics.Turns
+		result.InputTokens = ev.ExecutionMetrics.InputTokens
+		result.OutputTokens = ev.ExecutionMetrics.OutputTokens
+	}
+	return result, nil
 }
 
 func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) (bridge.Request, error) {

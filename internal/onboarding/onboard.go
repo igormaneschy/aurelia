@@ -2,12 +2,13 @@ package onboarding
 
 import (
 	"bufio"
-	"encoding/json"
+	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
 
 	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/deps"
@@ -59,21 +60,24 @@ type keyEvent struct {
 }
 
 type onboardingUI struct {
-	cfg             config.EditableConfig
-	step            onboardStep
-	menuIndex       int
-	scrollOffset    int
-	termHeight      int
-	input           string
-	message         string
-	modelSource     string
-	allModelOptions []ModelOption
-	modelOptions    []ModelOption
-	modelFilter     string
-	modelCapability modelCapabilityFilter
-	reviewOptions   []string
-	pendingAction   string
-	depsResult      *deps.CheckResult
+	cfg                   config.EditableConfig
+	step                  onboardStep
+	menuIndex             int
+	scrollOffset          int
+	termHeight            int
+	input                 string
+	message               string
+	modelSource           string
+	allModelOptions       []ModelOption
+	modelOptions          []ModelOption
+	modelFilter           string
+	modelCapability       modelCapabilityFilter
+	reviewOptions         []string
+	pendingAction         string
+	depsResult            *deps.CheckResult
+	validator             func(context.Context, string) (string, error)
+	activeValidation      *tokenValidationAttempt
+	nextValidationAttempt int
 }
 
 type modelCapabilityFilter int
@@ -86,7 +90,7 @@ const (
 )
 
 var llmModelCatalog = listModels
-var validateToken = validateTelegramToken
+var validateToken func(context.Context, string) (string, error) = validateTelegramToken
 
 func RunOnboard(stdin io.Reader, stdout io.Writer) error {
 	resolver, err := runtime.New()
@@ -167,28 +171,8 @@ func RunOnboardPrompt(stdin io.Reader, stdout io.Writer, resolver *runtime.PathR
 	}
 	current.LLMModel, _ = promptLLMModel(reader, stdout, current)
 	current.GroqAPIKey, _ = promptString(reader, stdout, "Groq API key", current.GroqAPIKey, true)
-	for {
-		current.TelegramBotToken, _ = promptString(reader, stdout, "Telegram bot token", current.TelegramBotToken, true)
-		if current.TelegramBotToken == "" {
-			if err := writeln(stdout, "Token is required."); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := writeln(stdout, "Validating token with Telegram..."); err != nil {
-			return err
-		}
-		username, err := validateToken(current.TelegramBotToken)
-		if err != nil {
-			if err := writef(stdout, "Invalid token: %v\nPlease try again.\n\n", err); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := writef(stdout, "Token valid! Bot: @%s\n\n", username); err != nil {
-			return err
-		}
-		break
+	if err := promptTelegramToken(reader, stdout, current); err != nil {
+		return err
 	}
 	current.TelegramAllowedUserIDs, _ = promptInt64List(reader, stdout, "Telegram allowed user IDs (comma-separated)", current.TelegramAllowedUserIDs)
 	current.MaxIterations, _ = promptInt(reader, stdout, "Max iterations", current.MaxIterations)
@@ -221,6 +205,44 @@ func RunOnboardPrompt(stdin io.Reader, stdout io.Writer, resolver *runtime.PathR
 	return renderSavedSummary(stdout, resolver, current)
 }
 
+func promptTelegramToken(reader *bufio.Reader, stdout io.Writer, current *config.EditableConfig) error {
+	defaultToken := current.TelegramBotToken
+	attemptID := 0
+	for {
+		token, _ := promptString(reader, stdout, "Telegram bot token", defaultToken, true)
+		if token == "" {
+			if err := writeln(stdout, "Token is required."); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := writeln(stdout, "Validating token with Telegram..."); err != nil {
+			return err
+		}
+		attemptID++
+		result := validateTelegramTokenInteractive(attemptID, token)
+		if result.err != nil {
+			defaultToken = token
+			if err := writef(stdout, "%s\n\n", validationUserMessage(result.err)); err != nil {
+				return err
+			}
+			continue
+		}
+		current.TelegramBotToken = token
+		if err := writef(stdout, "Token valid! Bot: @%s\n\n", result.username); err != nil {
+			return err
+		}
+		return nil
+	}
+}
+
+func validateTelegramTokenInteractive(attemptID int, token string) tokenValidationResult {
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
+	attempt := startTokenValidation(signalCtx, attemptID, token, validateToken, telegramValidationTimeout)
+	return awaitTokenValidation(attempt)
+}
+
 func runOnboardTUI(stdin *os.File, stdout *os.File, resolver *runtime.PathResolver, current *config.EditableConfig) error {
 	oldState, err := term.MakeRaw(int(stdin.Fd()))
 	if err != nil {
@@ -230,44 +252,104 @@ func runOnboardTUI(stdin *os.File, stdout *os.File, resolver *runtime.PathResolv
 
 	ui := newOnboardingUI(*current)
 	reader := bufio.NewReader(stdin)
+	keyEvents, stopKeyReader := startKeyReader(reader)
+	defer stopKeyReader()
 
-	for {
+	render := func() error {
 		_, h, _ := term.GetSize(int(stdout.Fd()))
 		if h <= 0 {
 			h = 24
 		}
 		ui.termHeight = h
-		if _, err := io.WriteString(stdout, rawTerminalFrame(ui.View(resolver))); err != nil {
+		_, err := io.WriteString(stdout, rawTerminalFrame(ui.View(resolver)))
+		return err
+	}
+
+	for {
+		if err := render(); err != nil {
 			return err
 		}
 
-		ev, err := readKey(reader)
-		if err != nil {
-			return err
+		resultCh, doneCh := ui.validationChannels()
+		timeoutAttemptID := 0
+		if ui.activeValidation != nil {
+			timeoutAttemptID = ui.activeValidation.id
 		}
 
-		saved, cancelled, err := ui.HandleKey(ev)
-		if err != nil {
-			return err
-		}
-		if cancelled {
-			clearScreen(stdout)
-			if err := writeln(stdout, "Onboarding canceled."); err != nil {
+		select {
+		case keyRes := <-keyEvents:
+			if keyRes.err != nil {
+				return keyRes.err
+			}
+			saved, cancelled, err := ui.HandleKey(keyRes.ev)
+			if err != nil {
 				return err
 			}
-			return nil
-		}
-		if saved {
-			if err := config.SaveEditable(resolver, ui.cfg); err != nil {
-				return fmt.Errorf("save app config: %w", err)
+			if cancelled {
+				clearScreen(stdout)
+				if err := writeln(stdout, "Onboarding canceled."); err != nil {
+					return err
+				}
+				return nil
 			}
-			clearScreen(stdout)
-			return renderSavedSummary(stdout, resolver, &ui.cfg)
-		}
-		if action := ui.consumePendingAction(); action != "" {
-			_ = action
+			if saved {
+				if err := config.SaveEditable(resolver, ui.cfg); err != nil {
+					return fmt.Errorf("save app config: %w", err)
+				}
+				clearScreen(stdout)
+				return renderSavedSummary(stdout, resolver, &ui.cfg)
+			}
+			if action := ui.consumePendingAction(); action != "" {
+				_ = action
+			}
+		case res := <-resultCh:
+			ui.handleTokenValidationResult(res)
+		case <-doneCh:
+			ui.handleTokenValidationTimeout(timeoutAttemptID)
 		}
 	}
+}
+
+type keyReadResult struct {
+	ev  keyEvent
+	err error
+}
+
+func startKeyReader(reader *bufio.Reader) (<-chan keyReadResult, func()) {
+	events := make(chan keyReadResult)
+	stop := make(chan struct{})
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				select {
+				case events <- keyReadResult{err: fmt.Errorf("key reader failed: %v", recovered)}:
+				case <-stop:
+				}
+			}
+		}()
+		for {
+			ev, err := readKey(reader)
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			result := keyReadResult{ev: ev, err: err}
+			select {
+			case events <- result:
+			case <-stop:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	stopReader := func() {
+		once.Do(func() { close(stop) })
+	}
+	return events, stopReader
 }
 
 func newOnboardingUI(cfg config.EditableConfig) *onboardingUI {
@@ -292,35 +374,6 @@ func newOnboardingUI(cfg config.EditableConfig) *onboardingUI {
 		step:            stepDependencies,
 		reviewOptions:   []string{"Save config", "Back", "Cancel"},
 	}
-}
-
-// validateTelegramToken calls Telegram's getMe API to verify a bot token.
-// Returns the bot's username on success, or an error if the token is invalid.
-func validateTelegramToken(token string) (string, error) {
-	if token == "" {
-		return "", fmt.Errorf("token is empty")
-	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/getMe", token)
-	resp, err := http.Get(url)
-	if err != nil {
-		return "", fmt.Errorf("failed to reach Telegram API: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	var result struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			Username string `json:"username"`
-		} `json:"result"`
-		Description string `json:"description"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode Telegram response: %w", err)
-	}
-	if !result.OK {
-		return "", fmt.Errorf("invalid token: %s", result.Description)
-	}
-	return result.Result.Username, nil
 }
 
 // termFd returns the file descriptor of a terminal, or -1 if not a terminal.

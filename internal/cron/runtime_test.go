@@ -897,3 +897,61 @@ func TestCronRuntimeLivenessPingRunsBeforeApprovalAndExecute(t *testing.T) {
 		t.Fatalf("order = %#v, want ping, approval, execute", order)
 	}
 }
+
+func TestBridgeCronRuntime_MapsVerifiedExecutionMetrics(t *testing.T) {
+	t.Parallel()
+
+	executor := &fakeBridgeExecutor{result: &bridge.Event{
+		Type:    "result",
+		Content: "done",
+		ExecutionMetrics: &bridge.ExecutionMetrics{
+			Version:      bridge.ExecutionMetricsVersion,
+			InputTokens:  900,
+			OutputTokens: 100,
+			Turns:        2,
+		},
+	}}
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "", "")
+
+	result, err := runtime.ExecuteJob(context.Background(), CronJob{ID: "job-metrics", Prompt: "report"})
+	if err != nil {
+		t.Fatalf("ExecuteJob() error = %v", err)
+	}
+	if result.MetricsVersion != 1 {
+		t.Fatalf("MetricsVersion = %d, want 1", result.MetricsVersion)
+	}
+	if result.Turns != 2 {
+		t.Fatalf("Turns = %d, want 2", result.Turns)
+	}
+	if result.InputTokens != 900 || result.OutputTokens != 100 {
+		t.Fatalf("tokens = (%d, %d), want (900, 100)", result.InputTokens, result.OutputTokens)
+	}
+	if total := result.InputTokens + result.OutputTokens; total != 1000 {
+		t.Fatalf("total tokens = %d, want 1000", total)
+	}
+}
+
+func TestBridgeCronRuntime_DoesNotFallBackToCumulativeEventStats(t *testing.T) {
+	t.Parallel()
+
+	// Cumulative session counters from a resumed session are present, but no
+	// verified per-execution delta was attached: cron must keep usage unknown
+	// instead of recording cumulative consumption or estimating turns.
+	executor := &fakeBridgeExecutor{result: &bridge.Event{
+		Type:         "result",
+		Content:      "done",
+		NumTurns:     12,
+		InputTokens:  50000,
+		OutputTokens: 4000,
+	}}
+	runtime := testBridgeCronRuntime(executor, &fakeRegistry{}, &fakePersona{prompt: "base"}, "", "", "")
+
+	result, err := runtime.ExecuteJob(context.Background(), CronJob{ID: "job-resumed-unknown", Prompt: "report"})
+	if err != nil {
+		t.Fatalf("ExecuteJob() error = %v", err)
+	}
+	if result.MetricsVersion != 0 || result.Turns != 0 || result.InputTokens != 0 || result.OutputTokens != 0 {
+		t.Fatalf("metrics = version:%d turns:%d input:%d output:%d, want all unknown zero",
+			result.MetricsVersion, result.Turns, result.InputTokens, result.OutputTokens)
+	}
+}
