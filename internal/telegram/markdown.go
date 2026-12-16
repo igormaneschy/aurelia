@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"sync"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -11,10 +12,8 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-var telegramMarkdown goldmark.Markdown
-
-func init() {
-	telegramMarkdown = goldmark.New(
+func newTelegramMarkdown() goldmark.Markdown {
+	return goldmark.New(
 		goldmark.WithExtensions(extension.GFM),
 		goldmark.WithRenderer(
 			renderer.NewRenderer(
@@ -60,13 +59,21 @@ func (r *telegramRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer
 	reg.Register(extast.KindTaskCheckBox, r.renderTaskCheckBox)
 }
 
+// One converter instance is checked out per document; renderer state is reset when
+// each document enters, so concurrent chats never share list or numbering state.
+var telegramMarkdownPool = sync.Pool{
+	New: func() any { return newTelegramMarkdown() },
+}
+
 func MarkdownToHTML(markdown string) string {
 	if markdown == "" {
 		return ""
 	}
 
+	converter := telegramMarkdownPool.Get().(goldmark.Markdown)
+	defer telegramMarkdownPool.Put(converter)
 	var buf bytes.Buffer
-	if err := telegramMarkdown.Convert([]byte(markdown), &buf); err != nil {
+	if err := converter.Convert([]byte(markdown), &buf); err != nil {
 		return EscapeHTML(markdown)
 	}
 	return buf.String()

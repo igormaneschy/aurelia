@@ -1,6 +1,129 @@
 package telegram
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	nestedListDoc  = "- **Item A**\n  - **Sub A1**\n  - **Sub A2**\n- **Item B**\n"
+	orderedListDoc = "1. Primeiro\n   1. Sub primeiro\n   2. Sub segundo\n2. Segundo\n3. Terceiro\n"
+	paragraphsDoc  = "Primeiro parágrafo com **destaque**.\n\nSegundo parágrafo com *ênfase*.\n"
+)
+
+func fixedMarkdownExamples() []struct{ name, input, want string } {
+	return []struct{ name, input, want string }{
+		{
+			name:  "nested list",
+			input: nestedListDoc,
+			want:  "• <b>Item A</b>\n\n  • <b>Sub A1</b>\n  • <b>Sub A2</b>\n• <b>Item B</b>",
+		},
+		{
+			name:  "ordered nested list",
+			input: orderedListDoc,
+			want:  "1. Primeiro\n\n  1. Sub primeiro\n  2. Sub segundo\n3. Segundo\n4. Terceiro",
+		},
+		{
+			name:  "paragraphs",
+			input: paragraphsDoc,
+			want:  "Primeiro parágrafo com <b>destaque</b>.\n\nSegundo parágrafo com <i>ênfase</i>.",
+		},
+	}
+}
+
+func TestMarkdownToHTML_FixedExamples(t *testing.T) {
+	for _, example := range fixedMarkdownExamples() {
+		if got := MarkdownToHTML(example.input); got != example.want {
+			t.Fatalf("%s: got %q, want %q", example.name, got, example.want)
+		}
+	}
+}
+
+func TestMarkdownToHTML_ParallelConversionsStayIsolated(t *testing.T) {
+	examples := fixedMarkdownExamples()
+	const workers = 8
+	const iterations = 100
+	var wg sync.WaitGroup
+	failures := make(chan string, workers)
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for iteration := 0; iteration < iterations; iteration++ {
+				example := examples[(worker+iteration)%len(examples)]
+				got := MarkdownToHTML(example.input)
+				if got != example.want {
+					failures <- fmt.Sprintf("%s: got %q, want %q", example.name, got, example.want)
+					return
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
+	close(failures)
+	for failure := range failures {
+		t.Error(failure)
+	}
+}
+
+func TestMarkdownToHTML_ParallelOutputMatchesSequential(t *testing.T) {
+	docs := []string{
+		"## Seção\n\nIntro.\n\n- A\n  1. um\n  2. dois\n- B\n\nFim com **negrito**.\n",
+		"1. Um\n   1. Sub\n2. Dois\n\nParágrafo final.\n",
+	}
+	expected := make([]string, len(docs))
+	for i, doc := range docs {
+		expected[i] = MarkdownToHTML(doc)
+	}
+	const workers = 8
+	var wg sync.WaitGroup
+	failures := make(chan string, workers)
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for iteration := 0; iteration < 50; iteration++ {
+				index := (worker + iteration) % len(expected)
+				if got := MarkdownToHTML(docs[index]); got != expected[index] {
+					failures <- fmt.Sprintf("doc %d: got %q, want %q", index, got, expected[index])
+					return
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
+	close(failures)
+	for failure := range failures {
+		t.Error(failure)
+	}
+}
+
+var markdownBenchmarkSink string
+
+func benchmarkMarkdown(b *testing.B, input string) {
+	b.ReportAllocs()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		markdownBenchmarkSink = MarkdownToHTML(input)
+	}
+}
+
+func BenchmarkMarkdownShort(b *testing.B) {
+	benchmarkMarkdown(b, "## Resumo\n\n- **Item um**\n- *Item dois*\n\nFim.")
+}
+
+func BenchmarkMarkdownLong(b *testing.B) {
+	var builder strings.Builder
+	builder.WriteString("## Relatório longo\n\n")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&builder, "Parágrafo %d com **destaque**, *ênfase* e `código`.\n\n", i)
+		fmt.Fprintf(&builder, "1. Primeiro item %d\n   1. Subitem a\n   2. Subitem b\n2. Segundo item %d\n\n", i, i)
+	}
+	benchmarkMarkdown(b, builder.String())
+}
 
 func TestMarkdownToHTML_ConvertsCommonFormatting(t *testing.T) {
 	md := `## Plano
