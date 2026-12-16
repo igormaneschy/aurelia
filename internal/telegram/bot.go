@@ -70,6 +70,10 @@ type BotController struct {
 	userGate        *UserGate
 	userStore       *users.Store
 	userResolver    *users.Resolver
+
+	deliveryMu        sync.Mutex
+	pendingDeliveries *pendingDeliveryStore
+	deliverySender    messageSender
 }
 
 type modelLister interface {

@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -266,5 +268,159 @@ func TestHandleResultEvent_DeliversResultTextAsIs(t *testing.T) {
 	}
 	if !fo.confirmCalled {
 		t.Fatal("expected ConfirmMessage to be called")
+	}
+}
+
+// deliveryFakeOutput extends fakeOutput with the context-aware delivery
+// capability used by the delivery reliability path. Existing tests keep using
+// the legacy SendReply path; these helpers exercise partial outcomes.
+type deliveryFakeOutput struct {
+	*fakeOutput
+	mu     sync.Mutex
+	result DeliveryResult
+	err    error
+	calls  []DeliveryRequest
+}
+
+func (d *deliveryFakeOutput) SendReplyWithContext(_ context.Context, req DeliveryRequest) (DeliveryResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, req)
+	return d.result, d.err
+}
+
+func (d *deliveryFakeOutput) deliveryCalls() []DeliveryRequest {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]DeliveryRequest, len(d.calls))
+	copy(out, d.calls)
+	return out
+}
+
+func newOwnedDeliveryResultService(t *testing.T, output Output) (*Service, *spyRunLogStore, runOwnership) {
+	t.Helper()
+	spy := &spyRunLogStore{}
+	s := &Service{output: output, runLog: spy, runLogStates: make(map[string]*runLogState), sessions: session.NewStore()}
+	owner := newActiveRun()
+	runID := idgen.New()
+	key := runLogKey(1, 0, 100)
+	state := &runLogState{runID: runID, owner: owner}
+	owner.runLogState = state
+	s.runLogStates[key] = state
+	s.activeSessions.Store(sessionKey(1, 0, 100), owner)
+	return s, spy, runOwnership{runID: runID, owner: owner}
+}
+
+func TestHandleResultEvent_FirstPartFailureDoesNotConfirmAndRecordsFailedDelivery(t *testing.T) {
+	fo := &deliveryFakeOutput{
+		fakeOutput: &fakeOutput{},
+		result: DeliveryResult{
+			State:          DeliveryStateFailed,
+			TotalParts:     1,
+			ConfirmedParts: 0,
+			Reason:         "format_rejected",
+		},
+		err: errors.New("telegram rejected message"),
+	}
+	s, spy, ownership := newOwnedDeliveryResultService(t, fo)
+	var assistant strings.Builder
+
+	outcome := s.handleResultEvent(1, 0, 7, bridge.Event{Type: "result", Content: "answer"}, &assistant, "hello", 100, false, nil, ownership)
+
+	if outcome == OutcomeSuccess {
+		t.Fatalf("outcome = %v, want non-success for a failed first part", outcome)
+	}
+	if fo.confirmCalled {
+		t.Fatal("ConfirmMessage must not be called when delivery fails before any confirmation")
+	}
+	reqs := fo.deliveryCalls()
+	if len(reqs) != 1 {
+		t.Fatalf("delivery calls = %d, want 1 (no agent re-execution)", len(reqs))
+	}
+	if reqs[0].ChatID != 1 || reqs[0].ThreadID != 0 || reqs[0].UserID != 100 || reqs[0].RunID != ownership.runID {
+		t.Fatalf("delivery request = %+v, want scoped request with run %q", reqs[0], ownership.runID)
+	}
+	comps := spy.recordedCompletions()
+	if len(comps) != 1 {
+		t.Fatalf("completions = %+v, want one completion", comps)
+	}
+	if comps[0].status != runlog.RunCompleted {
+		t.Fatalf("generation status = %q, want completed (history must distinguish generation from delivery)", comps[0].status)
+	}
+	if comps[0].agg.DeliveryState != runlog.DeliveryStateFailed || comps[0].agg.DeliveryConfirmed != 0 || comps[0].agg.DeliveryReason == "" {
+		t.Fatalf("delivery aggregate = state=%q confirmed=%d reason=%q, want failed/0/non-empty",
+			comps[0].agg.DeliveryState, comps[0].agg.DeliveryConfirmed, comps[0].agg.DeliveryReason)
+	}
+}
+
+func TestHandleResultEvent_SecondOfThreePartsFailureIsPartialWithoutConfirmOrAgentRepeat(t *testing.T) {
+	fo := &deliveryFakeOutput{
+		fakeOutput: &fakeOutput{},
+		result: DeliveryResult{
+			State:          DeliveryStatePartial,
+			TotalParts:     3,
+			ConfirmedParts: 1,
+			Reason:         "network_error",
+		},
+		err: errors.New("connection reset on part 2"),
+	}
+	s, spy, ownership := newOwnedDeliveryResultService(t, fo)
+	var assistant strings.Builder
+
+	outcome := s.handleResultEvent(1, 0, 7, bridge.Event{Type: "result", Content: "full answer split in three parts"}, &assistant, "hello", 100, false, nil, ownership)
+
+	if outcome == OutcomeSuccess {
+		t.Fatalf("outcome = %v, want non-success for partial delivery", outcome)
+	}
+	if fo.confirmCalled {
+		t.Fatal("ConfirmMessage must not be called for partial delivery")
+	}
+	if got := fo.lastReply; got != "" {
+		t.Fatalf("legacy SendReply called with %q; partial delivery must use one attempt only", got)
+	}
+	if reqs := fo.deliveryCalls(); len(reqs) != 1 {
+		t.Fatalf("delivery calls = %d, want 1 (agent must not be repeated automatically)", len(reqs))
+	}
+	comps := spy.recordedCompletions()
+	if len(comps) != 1 {
+		t.Fatalf("completions = %+v, want one completion", comps)
+	}
+	agg := comps[0].agg
+	if agg.DeliveryState != runlog.DeliveryStatePartial || agg.DeliveryConfirmed != 1 || agg.DeliveryReason != "network_error" {
+		t.Fatalf("delivery aggregate = state=%q confirmed=%d reason=%q, want partial/1/network_error",
+			agg.DeliveryState, agg.DeliveryConfirmed, agg.DeliveryReason)
+	}
+}
+
+func TestHandleResultEvent_UncertainDeliveryRecordsUncertainAndDoesNotConfirm(t *testing.T) {
+	fo := &deliveryFakeOutput{
+		fakeOutput: &fakeOutput{},
+		result: DeliveryResult{
+			State:          DeliveryStateUncertain,
+			TotalParts:     3,
+			ConfirmedParts: 1,
+			Uncertain:      true,
+			Reason:         "network_error",
+		},
+		err: errors.New("timeout after request was sent"),
+	}
+	s, spy, ownership := newOwnedDeliveryResultService(t, fo)
+	var assistant strings.Builder
+
+	outcome := s.handleResultEvent(1, 0, 7, bridge.Event{Type: "result", Content: "full answer"}, &assistant, "hello", 100, false, nil, ownership)
+
+	if outcome == OutcomeSuccess {
+		t.Fatalf("outcome = %v, want non-success for uncertain delivery", outcome)
+	}
+	if fo.confirmCalled {
+		t.Fatal("ConfirmMessage must not be called when acceptance is uncertain")
+	}
+	comps := spy.recordedCompletions()
+	if len(comps) != 1 {
+		t.Fatalf("completions = %+v, want one completion", comps)
+	}
+	agg := comps[0].agg
+	if agg.DeliveryState != runlog.DeliveryStateUncertain || agg.DeliveryConfirmed != 1 {
+		t.Fatalf("delivery aggregate = state=%q confirmed=%d, want uncertain/1", agg.DeliveryState, agg.DeliveryConfirmed)
 	}
 }

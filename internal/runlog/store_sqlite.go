@@ -47,6 +47,9 @@ var observabilityColumns = []columnDef{
 	{name: "max_silence_ms", typ: "INTEGER", def: "0"},
 	{name: "stall_count", typ: "INTEGER", def: "0"},
 	{name: "steer_count", typ: "INTEGER", def: "0"},
+	{name: "delivery_state", typ: "TEXT", def: "''"},
+	{name: "delivery_confirmed", typ: "INTEGER", def: "0"},
+	{name: "delivery_reason", typ: "TEXT", def: "''"},
 }
 
 // SQLiteStore implements Store backed by a SQLite database.
@@ -190,6 +193,10 @@ func (s *SQLiteStore) Start(ctx context.Context, record RunRecord) error {
 	record.CapabilityProfile = sanitizeRunlogText(record.CapabilityProfile, 128)
 	record.SessionFile = sanitizeRunlogText(record.SessionFile, 512)
 	record.ParentRunID = sanitizeRunlogText(record.ParentRunID, 128)
+	record.DeliveryReason = sanitizeRunlogText(record.DeliveryReason, 256)
+	if record.DeliveryState == "" {
+		record.DeliveryState = DeliveryStatePending
+	}
 	now := unix(time.Now())
 	startedAt := now
 	if !record.StartedAt.IsZero() {
@@ -202,18 +209,21 @@ func (s *SQLiteStore) Start(ctx context.Context, record RunRecord) error {
 			 started_at, updated_at, completed_at,
 			 user_id, entrypoint, agent_name, provider, model,
 			 capability_profile, session_file, parent_run_id,
-			 inbound_message_id, outbound_message_id)
+			 inbound_message_id, outbound_message_id,
+			 delivery_state, delivery_confirmed, delivery_reason)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 		        ?, ?, ?, ?, ?,
 		        ?, ?, ?,
-		        ?, ?)`,
+		        ?, ?,
+		        ?, ?, ?)`,
 		record.RunID, record.ChatID, record.ThreadID,
 		record.RequestID, record.SessionID, record.CWD, record.Prompt,
 		RunRunning, record.Checkpoint, record.ToolSummary, record.Error,
 		startedAt, now, 0,
 		record.UserID, record.EntryPoint, record.AgentName, record.Provider, record.Model,
 		record.CapabilityProfile, record.SessionFile, record.ParentRunID,
-		record.InboundMessageID, record.OutboundMessageID)
+		record.InboundMessageID, record.OutboundMessageID,
+		string(record.DeliveryState), record.DeliveryConfirmed, record.DeliveryReason)
 	if err != nil {
 		return fmt.Errorf("runlog start %s: %w", record.RunID, err)
 	}
@@ -243,6 +253,7 @@ func (s *SQLiteStore) Update(ctx context.Context, update RunUpdate) error {
 	update.TimeoutOrigin = sanitizePtr(update.TimeoutOrigin, 128)
 	update.SessionFile = sanitizePtr(update.SessionFile, 512)
 	update.ParentRunID = sanitizePtr(update.ParentRunID, 128)
+	update.DeliveryReason = sanitizePtr(update.DeliveryReason, 256)
 	now := unix(time.Now())
 
 	sets := "updated_at = ?"
@@ -351,6 +362,18 @@ func (s *SQLiteStore) Update(ctx context.Context, update RunUpdate) error {
 	if update.OutboundMessageID != nil {
 		sets += ", outbound_message_id = ?"
 		args = append(args, *update.OutboundMessageID)
+	}
+	if update.DeliveryState != nil {
+		sets += ", delivery_state = ?"
+		args = append(args, string(*update.DeliveryState))
+	}
+	if update.DeliveryConfirmed != nil {
+		sets += ", delivery_confirmed = ?"
+		args = append(args, *update.DeliveryConfirmed)
+	}
+	if update.DeliveryReason != nil {
+		sets += ", delivery_reason = ?"
+		args = append(args, *update.DeliveryReason)
 	}
 
 	// Long-session aggregates.
@@ -476,12 +499,14 @@ func (s *SQLiteStore) CompleteWithEvents(ctx context.Context, runID string, stat
 		    first_feedback_ms = ?, max_silence_ms = ?,
 		    stall_count = ?, steer_count = ?,
 		    duration_ms = ?,
-		    input_tokens = ?, output_tokens = ?, cost_usd = ?, tool_count = ?
+		    input_tokens = ?, output_tokens = ?, cost_usd = ?, tool_count = ?,
+		    delivery_state = ?, delivery_confirmed = ?, delivery_reason = ?
 		WHERE run_id = ? AND status = 'running'`,
 		string(status), checkpoint, errMsg, toolSummary, now, now,
 		agg.FirstFeedbackMs, agg.MaxSilenceMs, agg.StallCount, agg.SteerCount,
 		agg.DurationMs,
 		agg.InputTokens, agg.OutputTokens, agg.CostUSD, agg.ToolCount,
+		string(agg.DeliveryState), agg.DeliveryConfirmed, sanitizeRunlogText(agg.DeliveryReason, 256),
 		runID)
 	if err != nil {
 		return fmt.Errorf("runlog complete terminal %s: %w", runID, err)
@@ -513,13 +538,24 @@ func (s *SQLiteStore) Latest(ctx context.Context, chatID int64, threadID int) (*
 	row := s.db.QueryRowContext(ctx, `
 		SELECT run_id, chat_id, thread_id, request_id, session_id, cwd, prompt,
 		       status, checkpoint, tool_summary, error,
-		       started_at, updated_at, completed_at
+		       started_at, updated_at, completed_at,
+		       COALESCE(user_id, 0), COALESCE(entrypoint, ''), COALESCE(agent_name, ''),
+		       COALESCE(provider, ''), COALESCE(model, ''), COALESCE(capability_profile, ''),
+		       COALESCE(duration_ms, 0), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0),
+		       COALESCE(cost_usd, 0), COALESCE(tool_count, 0),
+		       COALESCE(error_class, ''), COALESCE(timeout_origin, ''),
+		       COALESCE(used_fallback, 0), COALESCE(session_file, ''),
+		       COALESCE(parent_run_id, ''),
+		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
+		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0),
+		       COALESCE(delivery_state, ''), COALESCE(delivery_confirmed, 0), COALESCE(delivery_reason, '')
 		FROM run_journal
 		WHERE chat_id = ? AND thread_id = ?
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 1`, chatID, threadID)
 
-	rec, err := scanRecord(row)
+	rec, err := scanRecordFull(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -550,7 +586,8 @@ func (s *SQLiteStore) LatestForUser(ctx context.Context, chatID int64, threadID 
 		       COALESCE(parent_run_id, ''),
 		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
 		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
-		       COALESCE(stall_count, 0), COALESCE(steer_count, 0)
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0),
+		       COALESCE(delivery_state, ''), COALESCE(delivery_confirmed, 0), COALESCE(delivery_reason, '')
 		FROM run_journal
 		WHERE chat_id = ? AND thread_id = ? AND user_id = ?
 		ORDER BY started_at DESC, rowid DESC
@@ -840,7 +877,8 @@ func (s *SQLiteStore) GetRun(ctx context.Context, runID string) (*RunRecord, err
 		       COALESCE(parent_run_id, ''),
 		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
 		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
-		       COALESCE(stall_count, 0), COALESCE(steer_count, 0)
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0),
+		       COALESCE(delivery_state, ''), COALESCE(delivery_confirmed, 0), COALESCE(delivery_reason, '')
 		FROM run_journal
 		WHERE run_id = ?`, runID)
 
@@ -882,7 +920,8 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, chatID int64, limit int) ([]
 		       COALESCE(parent_run_id, ''),
 		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
 		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
-		       COALESCE(stall_count, 0), COALESCE(steer_count, 0)
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0),
+		       COALESCE(delivery_state, ''), COALESCE(delivery_confirmed, 0), COALESCE(delivery_reason, '')
 			FROM run_journal
 			WHERE chat_id = ?
 			ORDER BY started_at DESC
@@ -901,7 +940,8 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, chatID int64, limit int) ([]
 		       COALESCE(parent_run_id, ''),
 		       COALESCE(inbound_message_id, 0), COALESCE(outbound_message_id, 0),
 		       COALESCE(first_feedback_ms, 0), COALESCE(max_silence_ms, 0),
-		       COALESCE(stall_count, 0), COALESCE(steer_count, 0)
+		       COALESCE(stall_count, 0), COALESCE(steer_count, 0),
+		       COALESCE(delivery_state, ''), COALESCE(delivery_confirmed, 0), COALESCE(delivery_reason, '')
 			FROM run_journal
 			ORDER BY started_at DESC
 			LIMIT ?`, limit)
@@ -1045,6 +1085,7 @@ func scanRecordFull(row recordScanner) (*RunRecord, error) {
 	var status string
 	var startedAt, updatedAt, completedAt int64
 	var usedFallback int64
+	var deliveryState string
 	err := row.Scan(
 		&r.RunID, &r.ChatID, &r.ThreadID, &r.RequestID,
 		&r.SessionID, &r.CWD, &r.Prompt,
@@ -1059,12 +1100,14 @@ func scanRecordFull(row recordScanner) (*RunRecord, error) {
 		&r.ParentRunID,
 		&r.InboundMessageID, &r.OutboundMessageID,
 		&r.FirstFeedbackMs, &r.MaxSilenceMs,
-		&r.StallCount, &r.SteerCount)
+		&r.StallCount, &r.SteerCount,
+		&deliveryState, &r.DeliveryConfirmed, &r.DeliveryReason)
 	if err != nil {
 		return nil, err
 	}
 	r.Status = RunStatus(status)
 	r.UsedFallback = usedFallback != 0
+	r.DeliveryState = DeliveryState(deliveryState)
 	r.StartedAt = fromUnix(startedAt)
 	r.UpdatedAt = fromUnix(updatedAt)
 	r.CompletedAt = fromUnix(completedAt)

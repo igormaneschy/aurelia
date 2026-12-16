@@ -48,6 +48,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
+	ownership.ctx = ctx
 	timeoutTracker := newRunTimeoutTracker()
 
 	// steerDuringExecution sends a steer command to the active bridge session.
@@ -217,7 +218,9 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 			outcome = s.retryVisionFallback(ctx, cancel, chatID, threadID, messageID, req, userText, userID, isPrivateChat, progress, toolUseSignal, toolTracker, loopDetect, timeoutTracker, runLogStarted, ownership, steerDuringExecution, vision)
 		}
 		if handled := s.handleContextOutcome(parentCtx, ctx, chatID, threadID, userID, isPrivateChat, timeoutTracker, ownership); handled {
-			s.output.ConfirmMessage(chatID, messageID)
+			if outcome != OutcomeDeliveryFailed {
+				s.output.ConfirmMessage(chatID, messageID)
+			}
 			return
 		}
 		if outcome == OutcomeSuccess {
@@ -449,7 +452,9 @@ func (s *Service) retryAfterProcessDeath(
 	// as-is rather than opening a nested retry.
 	outcome := s.ProcessBridgeEvents(chatID, threadID, messageID, ch, progress, userText, toolUseSignal, userID, isPrivateChat, toolTracker, retryLoopDetect, nil, ownership)
 	if handled := s.handleContextOutcome(parentCtx, ctx, chatID, threadID, userID, isPrivateChat, timeoutTracker, ownership); handled {
-		s.output.ConfirmMessage(chatID, messageID)
+		if outcome != OutcomeDeliveryFailed {
+			s.output.ConfirmMessage(chatID, messageID)
+		}
 		return
 	}
 	s.handleRetryOutcome(chatID, threadID, messageID, outcome, userID, isPrivateChat, ownership)

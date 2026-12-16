@@ -1,11 +1,16 @@
 package telegram
 
 import (
+	"context"
+	"errors"
+	stdhtml "html"
 	"log"
 	"strings"
 	"time"
 
 	"gopkg.in/telebot.v3"
+
+	pipelinepkg "github.com/igormaneschy/aurelia/internal/pipeline"
 )
 
 const telegramMessageLimit = 3900
@@ -235,4 +240,356 @@ func sendErrorWithSender(sender messageSender, chat *telebot.Chat, title, errMsg
 	log.Printf("Send error with HTML failed (%v). Retrying as plain text...", err)
 	_, err = sender.Send(chat, title+"\n\n"+errMsg, &telebot.SendOptions{ThreadID: threadID})
 	return err
+}
+
+const (
+	deliveryMaxChunkAttempts = 10
+	deliveryReasonFormat     = "format_rejected"
+	deliveryReasonRateLimit  = "rate_limited"
+	deliveryReasonNetwork    = "network_uncertain"
+	deliveryReasonSendFailed = "send_failed"
+)
+
+type chunkDeliveryError struct {
+	cause     error
+	reason    string
+	uncertain bool
+}
+
+func (e *chunkDeliveryError) Error() string { return e.cause.Error() }
+func (e *chunkDeliveryError) Unwrap() error { return e.cause }
+
+type deliveryWaitFunc func(context.Context, time.Duration) error
+
+func waitForDeliveryDelay(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// SendReplyWithContext delivers the response parts while tracking confirmed
+// progress. It implements pipeline.DeliveryOutput for Telegram.
+func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pipelinepkg.DeliveryRequest) (pipelinepkg.DeliveryResult, error) {
+	var sender messageSender
+	if o.bc != nil && o.bc.deliverySender != nil {
+		sender = o.bc.deliverySender
+	}
+	if sender == nil && o.tg != nil && o.tg.bot != nil {
+		sender = o.tg.bot
+	}
+	if sender == nil {
+		return pipelinepkg.DeliveryResult{
+			State:          pipelinepkg.DeliveryStateDelivered,
+			TotalParts:     1,
+			ConfirmedParts: 1,
+		}, nil
+	}
+	result, pending, err := sendReplyPartsWithContext(
+		ctx,
+		sender,
+		&telebot.Chat{ID: req.ChatID},
+		req.Text,
+		telegramMessageLimit,
+		req.ThreadID,
+		nil,
+	)
+	if o.bc != nil {
+		scope := deliveryScope{ChatID: req.ChatID, ThreadID: req.ThreadID, UserID: req.UserID}
+		store := o.bc.deliveryStore()
+		if len(pending) > 0 && !result.Complete() {
+			store.put(scope, &pendingDelivery{
+				RunID:      req.RunID,
+				Parts:      pending,
+				NextPart:   result.ConfirmedParts + 1,
+				TotalParts: result.TotalParts,
+				Uncertain:  result.Uncertain,
+				Reason:     result.Reason,
+			})
+		} else {
+			store.discard(scope)
+		}
+	}
+	return result, err
+}
+
+func sendReplyPartsWithContext(
+	ctx context.Context,
+	sender messageSender,
+	chat *telebot.Chat,
+	text string,
+	limit int,
+	threadID int,
+	waitFn deliveryWaitFunc,
+) (pipelinepkg.DeliveryResult, []string, error) {
+	htmlText := MarkdownToHTML(text)
+	chunks := splitHTML(htmlText, limit)
+	return sendPartsWithContext(ctx, sender, chat, chunks, 1, len(chunks), threadID, waitFn)
+}
+
+func sendPartsWithContext(
+	ctx context.Context,
+	sender messageSender,
+	chat *telebot.Chat,
+	parts []string,
+	firstPart int,
+	totalParts int,
+	threadID int,
+	waitFn deliveryWaitFunc,
+) (pipelinepkg.DeliveryResult, []string, error) {
+	if waitFn == nil {
+		waitFn = waitForDeliveryDelay
+	}
+	if firstPart < 1 {
+		firstPart = 1
+	}
+	if totalParts <= 0 {
+		totalParts = firstPart - 1 + len(parts)
+		if totalParts <= 0 {
+			totalParts = 1
+		}
+	}
+	result := pipelinepkg.DeliveryResult{
+		State:          pipelinepkg.DeliveryStatePending,
+		TotalParts:     totalParts,
+		ConfirmedParts: firstPart - 1,
+	}
+	if len(parts) == 0 {
+		result.State = pipelinepkg.DeliveryStateDelivered
+		return result, nil, nil
+	}
+	failure := func(reason string, uncertain bool, err error, index int) (pipelinepkg.DeliveryResult, []string, error) {
+		if uncertain {
+			result.State = pipelinepkg.DeliveryStateUncertain
+			result.Uncertain = true
+		} else if result.ConfirmedParts > 0 {
+			result.State = pipelinepkg.DeliveryStatePartial
+		} else {
+			result.State = pipelinepkg.DeliveryStateFailed
+		}
+		result.Reason = reason
+		return result, parts[index:], err
+	}
+	for i, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return failure(deliveryContextReason(err), false, err, i)
+		}
+		msgID, err := sendChunkWithRetries(ctx, sender, chat, part, threadID, waitFn)
+		if err != nil {
+			reason, uncertain := classifyChunkDeliveryError(err)
+			return failure(reason, uncertain, err, i)
+		}
+		result.ConfirmedParts = firstPart + i
+		if msgID != 0 {
+			result.OutboundMessageID = msgID
+		}
+		if i < len(parts)-1 {
+			if err := waitFn(ctx, interChunkDelay); err != nil {
+				return failure(deliveryContextReason(err), false, err, i+1)
+			}
+		}
+	}
+	result.State = pipelinepkg.DeliveryStateDelivered
+	return result, nil, nil
+}
+
+func sendChunkWithRetries(
+	ctx context.Context,
+	sender messageSender,
+	chat *telebot.Chat,
+	htmlChunk string,
+	threadID int,
+	waitFn deliveryWaitFunc,
+) (int64, error) {
+	parseHTML := true
+	payload := htmlChunk
+	plain := ""
+	formatRejected := false
+	for attempt := 0; attempt < deliveryMaxChunkAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return 0, &chunkDeliveryError{cause: err, reason: deliveryContextReason(err)}
+		}
+		opts := &telebot.SendOptions{ThreadID: threadID}
+		if parseHTML {
+			opts.ParseMode = telebot.ModeHTML
+		}
+		msg, err := sender.Send(chat, payload, opts)
+		if err == nil {
+			if msg != nil {
+				return int64(msg.ID), nil
+			}
+			return 0, nil
+		}
+		if retryAfter, ok := floodRetryAfter(err); ok {
+			if waitErr := waitFn(ctx, time.Duration(retryAfter)*time.Second); waitErr != nil {
+				return 0, &chunkDeliveryError{cause: waitErr, reason: deliveryContextReason(waitErr)}
+			}
+			continue
+		}
+		if parseHTML && isFormattingRejected(err) {
+			formatRejected = true
+			if plain == "" {
+				plain = htmlChunkToPlainText(htmlChunk)
+			}
+			log.Printf("Send chunk with HTML rejected (%v). Retrying as plain text...", err)
+			parseHTML = false
+			payload = plain
+			continue
+		}
+		uncertain := !isDefiniteTelegramFailure(err)
+		reason := deliveryReasonSendFailed
+		if formatRejected {
+			reason = deliveryReasonFormat
+		}
+		if uncertain {
+			reason = deliveryReasonNetwork
+		}
+		return 0, &chunkDeliveryError{cause: err, reason: reason, uncertain: uncertain}
+	}
+	return 0, &chunkDeliveryError{
+		cause:  errors.New("telegram flood retry limit reached"),
+		reason: deliveryReasonRateLimit,
+	}
+}
+
+func classifyChunkDeliveryError(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var deliveryErr *chunkDeliveryError
+	if errors.As(err, &deliveryErr) {
+		return deliveryErr.reason, deliveryErr.uncertain
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return deliveryContextReason(err), false
+	}
+	return deliveryReasonNetwork, true
+}
+
+func deliveryContextReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	return "canceled"
+}
+
+func floodRetryAfter(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var flood telebot.FloodError
+	if errors.As(err, &flood) {
+		if flood.RetryAfter <= 0 {
+			return 1, true
+		}
+		return flood.RetryAfter, true
+	}
+	var apiErr *telebot.Error
+	if errors.As(err, &apiErr) && apiErr.Code == 429 {
+		return 1, true
+	}
+	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "too many requests") || strings.HasSuffix(strings.TrimSpace(text), "(429)") {
+		return 1, true
+	}
+	return 0, false
+}
+
+func isFormattingRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *telebot.Error
+	if errors.As(err, &apiErr) && apiErr.Code == 400 && isFormattingErrorText(strings.ToLower(apiErr.Description)) {
+		return true
+	}
+	return isFormattingErrorText(strings.ToLower(err.Error()))
+}
+
+func isFormattingErrorText(text string) bool {
+	for _, needle := range []string{
+		"can't parse entities",
+		"can't find end of entity",
+		"unsupported start tag",
+		"can't parse inline",
+	} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDefiniteTelegramFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *telebot.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.Code >= 400 && apiErr.Code < 500
+	}
+	text := strings.ToLower(strings.TrimSpace(err.Error()))
+	if !strings.HasPrefix(text, "telegram:") && !strings.HasPrefix(text, "telebot:") {
+		return false
+	}
+	code := trailingStatusCode(text)
+	return code >= 400 && code < 500
+}
+
+func trailingStatusCode(text string) int {
+	text = strings.TrimSpace(text)
+	if !strings.HasSuffix(text, ")") {
+		return 0
+	}
+	start := strings.LastIndex(text, "(")
+	if start < 0 || start+1 >= len(text)-1 {
+		return 0
+	}
+	code := 0
+	for _, r := range text[start+1 : len(text)-1] {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		code = code*10 + int(r-'0')
+	}
+	return code
+}
+
+func htmlChunkToPlainText(chunk string) string {
+	var b strings.Builder
+	runes := []rune(chunk)
+	for i := 0; i < len(runes); {
+		if runes[i] == '<' {
+			j := i + 1
+			for j < len(runes) && runes[j] != '>' {
+				j++
+			}
+			if j < len(runes) {
+				raw := string(runes[i : j+1])
+				if _, _, _, ok := parseHTMLTag(raw); ok {
+					lower := strings.ToLower(strings.TrimSpace(raw))
+					if strings.HasPrefix(lower, "<br") {
+						b.WriteRune('\n')
+					}
+					i = j + 1
+					continue
+				}
+			}
+		}
+		b.WriteRune(runes[i])
+		i++
+	}
+	return strings.TrimSpace(stdhtml.UnescapeString(b.String()))
 }

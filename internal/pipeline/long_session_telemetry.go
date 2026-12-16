@@ -134,6 +134,12 @@ func truncateRunesExact(content string, maxRunes int) string {
 type runOwnership struct {
 	runID string
 	owner *activeRun
+	// ctx is the live run context used for outbound delivery so cancel/timeout
+	// also stops retries and inter-part waits.
+	ctx context.Context
+	// delivery carries the transport's partial delivery outcome into the
+	// terminal runlog completion.
+	delivery *DeliveryResult
 	// finalizer is set after a terminal path claims the run. It prevents a
 	// second callback from mutating continuity or the runlog while the first
 	// terminal path is still assembling its bounded checkpoint.
@@ -1180,6 +1186,11 @@ func (s *Service) completeRunLogOwned(chatID int64, threadID int, userID int64, 
 		CostUSD:         costUSD,
 		ToolCount:       toolCount,
 	}
+	if ownership.delivery != nil {
+		agg.DeliveryState = ownership.delivery.State
+		agg.DeliveryConfirmed = ownership.delivery.ConfirmedParts
+		agg.DeliveryReason = ownership.delivery.Reason
+	}
 	if ca, ok := s.runLog.(runlog.AtomicCompletionStore); ok {
 		if err := ca.CompleteWithEvents(completeCtx, state.runID, status, checkpoint, errMsg, summary, agg, pendingEvents); err != nil {
 			log.Printf("runlog: failed to complete %s (status=%s): %s", state.runID, status, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
@@ -1211,7 +1222,7 @@ func (s *Service) completeRunLogOwned(chatID int64, threadID int, userID int64, 
 	if err := s.runLog.Complete(completeCtx, state.runID, status, checkpoint, errMsg, summary); err != nil {
 		log.Printf("runlog: non-atomic terminal completion failed for %s (status=%s): %s", state.runID, status, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 	}
-	if err := s.runLog.Update(completeCtx, runlog.RunUpdate{
+	fallbackUpdate := runlog.RunUpdate{
 		RunID:           state.runID,
 		DurationMs:      &durationMs,
 		FirstFeedbackMs: &firstFeedbackMs,
@@ -1222,7 +1233,13 @@ func (s *Service) completeRunLogOwned(chatID int64, threadID int, userID int64, 
 		OutputTokens:    &outputTokens,
 		CostUSD:         &costUSD,
 		ToolCount:       &toolCount,
-	}); err != nil {
+	}
+	if ownership.delivery != nil {
+		fallbackUpdate.DeliveryState = &ownership.delivery.State
+		fallbackUpdate.DeliveryConfirmed = &ownership.delivery.ConfirmedParts
+		fallbackUpdate.DeliveryReason = &ownership.delivery.Reason
+	}
+	if err := s.runLog.Update(completeCtx, fallbackUpdate); err != nil {
 		log.Printf("runlog: failed to persist aggregates for %s (status=%s): %s", state.runID, status, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 	}
 }
