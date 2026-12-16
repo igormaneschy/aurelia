@@ -178,3 +178,31 @@ jobs:
           name: aurelia-tui-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/aurelia-tui-${{ matrix.goos }}-${{ matrix.goarch }}
           if-no-files-found: error
+
+  desktop-rune:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop-rune/target
+            desktop-rune/crates/aurelia-ipc/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-rune/Cargo.lock', 'desktop-rune/crates/aurelia-ipc/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Test Rune client
+        run: cargo test --locked --manifest-path desktop-rune/Cargo.toml
+
+      - name: Test IPC client
+        run: cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml

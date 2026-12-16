@@ -193,7 +193,7 @@ const (
 	// Typed follow-up outcomes (AUR-002). Only a bridge-confirmed queue may
 	// be acknowledged; every other outcome leaves the original message
 	// unconfirmed with an actionable notice.
-	followUpQueuedMessage = "📥 Adicionado à fila. Processo após concluir o atual."
+	followUpQueuedMessage    = "📥 Adicionado à fila. Processo após concluir o atual."
 	followUpNoSessionMessage = "A sessão anterior já terminou; não enfileirei a mensagem.\n" +
 		"Reenvie como novo pedido para eu processar."
 	followUpDeliveryFailedMessage = "Não consegui enfileirar a mensagem.\n" +
@@ -1430,13 +1430,48 @@ func (s *Service) handleResultEvent(chatID int64, threadID int, messageID int, e
 		s.completeRunLog(chatID, threadID, userID, runlog.RunCanceled, "", "superseded", ownership)
 		return OutcomeCanceled
 	}
+	deliveryOutput, hasDelivery := s.output.(DeliveryOutput)
+	var (
+		deliveryResult DeliveryResult
+		deliveryErr    error
+	)
+	if hasDelivery {
+		deliveryCtx := ownership.ctx
+		if deliveryCtx == nil {
+			deliveryCtx = context.Background()
+		}
+		deliveryResult, deliveryErr = deliveryOutput.SendReplyWithContext(deliveryCtx, DeliveryRequest{
+			ChatID:   chatID,
+			ThreadID: threadID,
+			UserID:   userID,
+			RunID:    successRunID,
+			Text:     finalText,
+		})
+		deliveryResult = normalizeDeliveryResult(deliveryResult, deliveryErr)
+		ownership.delivery = &deliveryResult
+	}
 	// Record run_completed while the state is pending so SQLite includes it in
 	// the atomic terminal completion batch.
 	s.recordPipelineEvent(chatID, threadID, userID, observability.NewEvent(successRunID,
 		observability.PhaseRunCompleted, "status=completed"), ownership)
 	s.completeRunLog(chatID, threadID, userID, runlog.RunCompleted, finalText, "", ownership)
 
-	return s.handleNormalReply(chatID, threadID, messageID, finalText, successRunID, userText, userID, isPrivateChat, ownership)
+	if !hasDelivery {
+		return s.handleNormalReply(chatID, threadID, messageID, finalText, successRunID, userText, userID, isPrivateChat, ownership)
+	}
+	if deliveryResult.OutboundMessageID != 0 {
+		s.updateRunLogOutboundMessage(chatID, threadID, userID, successRunID, deliveryResult.OutboundMessageID, ownership)
+	}
+	if deliveryErr != nil || !deliveryResult.Complete() {
+		log.Printf("pipeline: delivery incomplete chat=%d thread=%d run=%s state=%s confirmed=%d/%d reason=%s: %s",
+			chatID, threadID, successRunID, deliveryResult.State, deliveryResult.ConfirmedParts,
+			deliveryResult.TotalParts, deliveryResult.Reason,
+			sanitizeForPersistence(fmt.Sprint(deliveryErr), maxRunlogErrorRunes))
+		return OutcomeDeliveryFailed
+	}
+	s.output.ConfirmMessage(chatID, messageID)
+	s.afterSuccessfulTurn(chatID, threadID, userText, finalText, successRunID, userID, isPrivateChat, ownership)
+	return OutcomeSuccess
 }
 
 // handleEmptyResult handles the case where the bridge returned no text.

@@ -177,10 +177,69 @@ struct Project {
 }
 
 /// The assistant turn currently streaming over IPC.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct LiveRun {
     chat_id: i64,
-    /// Index in `messages` of the assistant bubble being filled.
+    /// Index in the chat transcript of the assistant bubble being filled.
     msg: usize,
+    /// Index of the user echo owned by this run, when it was started locally.
+    user_msg: Option<usize>,
+    /// Daemon run id, once any correlated event carried it.
+    run_id: String,
+    /// Queue/direct item that owns this run, when known.
+    item_id: Option<u64>,
+    /// Last applied event sequence.
+    last_seq: u64,
+}
+
+/// Composer text, attachments and history cursor owned by one session.
+struct ComposerState {
+    draft: TextEdit,
+    attachments: Vec<Attachment>,
+    hist_index: Option<usize>,
+    hist_stash: String,
+}
+
+impl ComposerState {
+    fn empty() -> Self {
+        Self {
+            draft: TextEdit::new(""),
+            attachments: Vec::new(),
+            hist_index: None,
+            hist_stash: String::new(),
+        }
+    }
+}
+
+/// One prompt waiting in a session queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueueItem {
+    id: u64,
+    chat_id: i64,
+    text: String,
+    attachments: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ChatQueue {
+    items: Vec<QueueItem>,
+    active: Option<u64>,
+    paused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKind {
+    Send,
+    Command,
+}
+
+/// The send or command currently owning a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveItem {
+    id: u64,
+    kind: ItemKind,
+    from_queue: bool,
+    run_id: String,
 }
 
 struct Msg {
@@ -192,6 +251,7 @@ struct Msg {
 }
 
 struct StreamState {
+    chat_id: i64,
     full: String,
     shown: usize,
     /// Index in `messages` of the assistant message being revealed.
@@ -227,13 +287,19 @@ struct State {
     /// Per-chat transcripts, including sessions that are not selected.
     by_chat: HashMap<i64, Vec<Msg>>,
     draft: TextEdit,
-    /// Attachments staged for the next send.
+    /// Attachments staged for the next send of the selected session.
     attachments: Vec<Attachment>,
-    /// Pending prompts while a run is in flight: originating chat id plus text.
-    queue: Vec<(i64, String)>,
+    /// Saved composers for sessions that are not selected.
+    composers: HashMap<i64, ComposerState>,
     /// Prompt-history browsing over this session's sent messages (↑/↓ in the composer).
     hist_index: Option<usize>,
     hist_stash: String,
+    /// Per-session queues and pause state.
+    queues: HashMap<i64, ChatQueue>,
+    /// Monotonic id for sends, commands and queue items.
+    next_item_id: u64,
+    /// Send or command owning each session.
+    active_items: HashMap<i64, ActiveItem>,
     streaming: Option<StreamState>,
     notice: Option<String>,
     tab_drag: TabDragState,
@@ -252,14 +318,16 @@ struct State {
     /// Paths with a download in flight, keyed by the daemon path.
     downloading: Vec<String>,
     download_bytes: HashMap<String, u64>,
-    /// The live assistant turn in flight, if any.
-    live_run: Option<LiveRun>,
-    /// Run pill label from progress events.
-    progress: Option<String>,
-    /// `messages` index of the assistant bubble that failed.
-    failed_at: Option<usize>,
-    /// Text to resend from the "Tentar de novo" button.
-    last_failed: Option<String>,
+    /// Assistant turns in flight, one per session.
+    live_runs: HashMap<i64, LiveRun>,
+    /// Run pill label from progress events, per chat.
+    progress_by_chat: HashMap<i64, String>,
+    /// Transcript index of the assistant bubble that failed, per chat.
+    failed_by_chat: HashMap<i64, usize>,
+    /// Text to resend from the "Tentar de novo" button, per chat.
+    last_failed_by_chat: HashMap<i64, String>,
+    /// Visible history gap size after a reattach, per chat.
+    gaps_by_chat: HashMap<i64, u64>,
     /// ⌘K palette: open flag, its query field, and the highlighted row.
     palette_open: bool,
     palette_edit: TextEdit,
@@ -313,7 +381,12 @@ fn init() -> State {
         by_chat: HashMap::new(),
         draft: TextEdit::new(""),
         attachments: Vec::new(),
-        queue: Vec::new(),
+        composers: HashMap::new(),
+        hist_index: None,
+        hist_stash: String::new(),
+        queues: HashMap::new(),
+        next_item_id: 1,
+        active_items: HashMap::new(),
         streaming: None,
         notice: None,
         tab_drag: TabDragState::new(),
@@ -331,12 +404,11 @@ fn init() -> State {
         cron_jobs: Vec::new(),
         downloading: Vec::new(),
         download_bytes: HashMap::new(),
-        hist_index: None,
-        hist_stash: String::new(),
-        live_run: None,
-        progress: None,
-        failed_at: None,
-        last_failed: None,
+        live_runs: HashMap::new(),
+        progress_by_chat: HashMap::new(),
+        failed_by_chat: HashMap::new(),
+        last_failed_by_chat: HashMap::new(),
+        gaps_by_chat: HashMap::new(),
         palette_open: false,
         palette_edit: TextEdit::new(""),
         palette_index: 0,
@@ -354,7 +426,7 @@ impl State {
             let chat_id = match &job {
                 Job::Open { chat_id }
                 | Job::Send { chat_id, .. }
-                | Job::Cancel { chat_id }
+                | Job::Cancel { chat_id, .. }
                 | Job::DeleteSession { chat_id }
                 | Job::RenameSession { chat_id, .. }
                 | Job::Command { chat_id, .. }
@@ -388,10 +460,159 @@ impl State {
     }
 
     fn is_streaming(&self) -> bool {
-        self.streaming.is_some() || self.live_run.is_some()
+        self.streaming.is_some()
+            || self.selected_chat().is_some_and(|chat_id| self.live_runs.contains_key(&chat_id))
     }
 
-    /// Parks the current transcript and restores the target session's, without IPC.
+    fn selected_progress(&self) -> Option<&str> {
+        self.selected_chat()
+            .and_then(|chat_id| self.progress_by_chat.get(&chat_id))
+            .map(String::as_str)
+    }
+
+    fn selected_failed_at(&self) -> Option<usize> {
+        self.selected_chat()
+            .and_then(|chat_id| self.failed_by_chat.get(&chat_id))
+            .copied()
+    }
+
+    fn selected_gap(&self) -> Option<u64> {
+        self.selected_chat()
+            .and_then(|chat_id| self.gaps_by_chat.get(&chat_id))
+            .copied()
+    }
+
+    fn selected_queue(&self) -> Option<&ChatQueue> {
+        self.selected_chat().and_then(|chat_id| self.queues.get(&chat_id))
+    }
+
+    fn next_item_id(&mut self) -> u64 {
+        let id = self.next_item_id;
+        self.next_item_id += 1;
+        id
+    }
+
+    fn enqueue(&mut self, chat_id: i64, text: String, attachments: Vec<PathBuf>) -> u64 {
+        let id = self.next_item_id();
+        self.queues.entry(chat_id).or_default().items.push(QueueItem {
+            id,
+            chat_id,
+            text,
+            attachments,
+        });
+        id
+    }
+
+    fn queue_remove(&mut self, chat_id: i64, item_id: u64) -> bool {
+        let Some(queue) = self.queues.get_mut(&chat_id) else { return false };
+        let before = queue.items.len();
+        queue.items.retain(|item| item.id != item_id);
+        if queue.items.len() == before {
+            return false;
+        }
+        if queue.items.is_empty() {
+            queue.paused = false;
+        }
+        true
+    }
+
+    fn resume_selected_queue(&mut self) {
+        let Some(chat_id) = self.selected_chat() else { return };
+        let Some(queue) = self.queues.get_mut(&chat_id) else { return };
+        if !queue.paused {
+            return;
+        }
+        queue.paused = false;
+        self.notice = Some("Fila retomada".into());
+        if let Some(job) = self.drain_queue_for(chat_id) {
+            self.dispatch(job);
+        }
+    }
+
+    fn active_matches(&self, chat_id: i64, item_id: Option<u64>) -> bool {
+        match item_id {
+            Some(id) => self.active_items.get(&chat_id).is_some_and(|active| active.id == id),
+            None => true,
+        }
+    }
+
+    fn clear_active_item(&mut self, chat_id: i64, item_id: Option<u64>) -> Option<ActiveItem> {
+        let expected = item_id.or_else(|| self.active_items.get(&chat_id).map(|active| active.id))?;
+        let active = self.active_items.get(&chat_id)?;
+        if active.id != expected {
+            return None;
+        }
+        let active = self.active_items.remove(&chat_id)?;
+        if active.from_queue
+            && let Some(queue) = self.queues.get_mut(&chat_id)
+            && queue.active == Some(active.id)
+        {
+            queue.active = None;
+        }
+        Some(active)
+    }
+
+    /// Completes the active send/command and optionally advances or pauses the session queue.
+    fn finish_item(&mut self, chat_id: i64, item_id: Option<u64>, pause: bool) -> Vec<Job> {
+        let Some(active) = self.clear_active_item(chat_id, item_id) else {
+            if pause
+                && let Some(queue) = self.queues.get_mut(&chat_id)
+                && !queue.items.is_empty()
+            {
+                queue.paused = true;
+            }
+            return Vec::new();
+        };
+        if pause {
+            if let Some(queue) = self.queues.get_mut(&chat_id)
+                && !queue.items.is_empty()
+            {
+                queue.paused = true;
+            }
+            if active.from_queue {
+                return Vec::new();
+            }
+        }
+        if !active.from_queue
+            && self
+                .queues
+                .get(&chat_id)
+                .is_some_and(|queue| queue.items.is_empty())
+        {
+            return Vec::new();
+        }
+        self.drain_queue_for(chat_id).into_iter().collect()
+    }
+
+    fn restore_draft_for_chat(&mut self, chat_id: i64, text: String) {
+        if self.selected_chat() == Some(chat_id) {
+            if self.draft.text.trim().is_empty() {
+                self.draft = TextEdit::new(text);
+                self.draft.focused = true;
+            }
+        } else {
+            let composer = self.composers.entry(chat_id).or_insert_with(ComposerState::empty);
+            if composer.draft.text.trim().is_empty() {
+                composer.draft = TextEdit::new(text);
+                composer.draft.focused = true;
+            }
+        }
+    }
+
+    fn adopt_run_id(&mut self, chat_id: i64, item_id: Option<u64>, run_id: &str) {
+        if run_id.is_empty() {
+            return;
+        }
+        if let Some(active) = self.active_items.get_mut(&chat_id)
+            && item_id.is_none_or(|id| active.id == id)
+        {
+            if active.run_id.is_empty() {
+                active.run_id = run_id.to_owned();
+            }
+        }
+    }
+
+    /// Parks the current transcript and composer, then restores the target session's.
     fn switch_to(&mut self, id: &str) {
         if self.selected == id {
             return;
@@ -400,17 +621,32 @@ impl State {
         let current = std::mem::take(&mut self.messages);
         if let Some(chat) = previous {
             self.by_chat.insert(chat, current);
+            let composer = ComposerState {
+                draft: std::mem::replace(&mut self.draft, TextEdit::new("")),
+                attachments: std::mem::take(&mut self.attachments),
+                hist_index: self.hist_index.take(),
+                hist_stash: std::mem::take(&mut self.hist_stash),
+            };
+            self.composers.insert(chat, composer);
         }
         self.selected = id.to_owned();
         self.messages = self
             .selected_chat()
             .and_then(|chat| self.by_chat.remove(&chat))
             .unwrap_or_default();
-        self.progress = None;
-        self.failed_at = None;
-        self.last_failed = None;
-        self.hist_index = None;
-        self.hist_stash.clear();
+        if let Some(chat) = self.selected_chat() {
+            if let Some(composer) = self.composers.remove(&chat) {
+                self.draft = composer.draft;
+                self.attachments = composer.attachments;
+                self.hist_index = composer.hist_index;
+                self.hist_stash = composer.hist_stash;
+            } else {
+                self.draft = TextEdit::new("");
+                self.attachments.clear();
+                self.hist_index = None;
+                self.hist_stash.clear();
+            }
+        }
     }
 
     /// Selecting a session: parks the transcript, clears unread and reloads it live.
@@ -473,29 +709,84 @@ impl State {
     }
 
     fn stop_live(&mut self) {
-        if let Some(run) = &self.live_run {
-            let chat_id = run.chat_id;
-            self.dispatch(Job::Cancel { chat_id });
-            self.notice = Some("Cancelando…".into());
+        let Some(chat_id) = self.selected_chat() else { return };
+        if !self.live_runs.contains_key(&chat_id) {
+            return;
         }
+        let run_id = self
+            .live_runs
+            .get(&chat_id)
+            .map(|run| run.run_id.clone())
+            .filter(|run_id| !run_id.is_empty())
+            .or_else(|| {
+                self.active_items
+                    .get(&chat_id)
+                    .map(|active| active.run_id.clone())
+                    .filter(|run_id| !run_id.is_empty())
+            });
+        let item_id = self
+            .live_runs
+            .get(&chat_id)
+            .and_then(|run| run.item_id)
+            .or_else(|| self.active_items.get(&chat_id).map(|active| active.id));
+        self.dispatch(Job::Cancel { chat_id, run_id, item_id });
+        self.notice = Some("Solicitando parada…".into());
     }
 
-    /// After a live turn ends, hand the next queued prompt to the worker.
-    fn drain_queue(&mut self) -> Vec<Job> {
-        if self.live.is_none() || self.live_run.is_some() {
-            return Vec::new();
+    /// Dispatches the next pending item of one session queue, marking it active.
+    fn drain_queue_for(&mut self, chat_id: i64) -> Option<Job> {
+        if self.live.is_none()
+            || self.active_items.contains_key(&chat_id)
+            || self.live_runs.contains_key(&chat_id)
+        {
+            return None;
         }
-        while !self.queue.is_empty() {
-            let (chat_id, text) = self.queue.remove(0);
-            if self.sessions.iter().any(|session| session.chat_id == chat_id) {
-                if text.trim_start().starts_with('/') {
-                    return vec![Job::Command { chat_id, text }];
+        loop {
+            let item = {
+                let queue = self.queues.get_mut(&chat_id)?;
+                if queue.paused || queue.active.is_some() || queue.items.is_empty() {
+                    return None;
                 }
-                return vec![Job::Send { chat_id, text, attachments: Vec::new() }];
+                queue.items.remove(0)
+            };
+            if !self.sessions.iter().any(|session| session.chat_id == chat_id) {
+                self.notice = Some("Prompt descartado: a sessão foi fechada".into());
+                continue;
             }
-            self.notice = Some("Prompt descartado: a sessão foi fechada".into());
+            let kind = if item.text.trim_start().starts_with('/') {
+                ItemKind::Command
+            } else {
+                ItemKind::Send
+            };
+            if let Some(queue) = self.queues.get_mut(&chat_id) {
+                queue.active = Some(item.id);
+            }
+            self.active_items.insert(
+                chat_id,
+                ActiveItem {
+                    id: item.id,
+                    kind,
+                    from_queue: true,
+                    run_id: String::new(),
+                },
+            );
+            if self.selected_chat() == Some(chat_id) {
+                self.notice = None;
+            }
+            return Some(match kind {
+                ItemKind::Command => Job::Command {
+                    chat_id,
+                    text: item.text,
+                    item_id: Some(item.id),
+                },
+                ItemKind::Send => Job::Send {
+                    chat_id,
+                    text: item.text,
+                    attachments: item.attachments,
+                    item_id: Some(item.id),
+                },
+            });
         }
-        Vec::new()
     }
 
     fn apply_sessions(&mut self, rows: Vec<SessionRow>) -> Vec<Job> {
@@ -524,8 +815,12 @@ impl State {
             .unwrap_or_else(|| self.sessions[0].id.clone());
         self.selected = target;
         self.messages.clear();
-        self.live_run = None;
-        self.progress = None;
+        self.live_runs.clear();
+        self.progress_by_chat.clear();
+        self.failed_by_chat.clear();
+        self.last_failed_by_chat.clear();
+        self.gaps_by_chat.clear();
+        self.loading_chat = None;
         let Some(chat_id) = self.selected_chat() else {
             return Vec::new();
         };
@@ -534,8 +829,67 @@ impl State {
             Job::ProjectState { chat_id },
             Job::FileList { chat_id },
             Job::Models,
-            Job::Command { chat_id, text: "/cron list".into() },
+            Job::Command { chat_id, text: "/cron list".into(), item_id: None },
         ]
+    }
+
+    /// Applies a history answer, reconciling it with an active run without duplicating bubbles.
+    fn apply_history_for_chat(&mut self, chat_id: i64, rows: Vec<bridge::HistoryRow>) {
+        let messages: Vec<Msg> = rows
+            .into_iter()
+            .map(|row| Msg { user: row.user, text: row.text, review: None })
+            .collect();
+        let selected = self.selected_chat() == Some(chat_id);
+        if let Some(live) = self.live_runs.get(&chat_id).cloned() {
+            let current = self.transcript_mut(chat_id);
+            let assistant_text = current
+                .get(live.msg)
+                .map(|message| message.text.clone())
+                .unwrap_or_default();
+            let user_echo = live
+                .user_msg
+                .and_then(|index| current.get(index))
+                .filter(|message| message.user)
+                .map(|message| message.text.clone());
+            let mut merged = messages;
+            let has_user_echo = user_echo.is_some();
+            let ends_with_same_user = merged
+                .last()
+                .is_some_and(|message| message.user && user_echo.as_deref() == Some(message.text.as_str()));
+            if let Some(text) = user_echo
+                && !ends_with_same_user
+                && !merged.last().is_some_and(|message| message.user)
+            {
+                merged.push(Msg { user: true, text, review: None });
+            }
+            let user_msg = if merged.last().is_some_and(|message| message.user) {
+                Some(merged.len() - 1)
+            } else {
+                None
+            };
+            let assistant_idx = merged.len();
+            merged.push(Msg { user: false, text: assistant_text, review: None });
+            let transcript = self.transcript_mut(chat_id);
+            *transcript = merged;
+            if let Some(run) = self.live_runs.get_mut(&chat_id) {
+                run.msg = assistant_idx;
+                run.user_msg = if has_user_echo { user_msg } else { run.user_msg.or(user_msg) };
+            }
+        } else if selected {
+            self.messages = messages;
+            self.failed_by_chat.remove(&chat_id);
+            self.last_failed_by_chat.remove(&chat_id);
+        } else {
+            self.by_chat.insert(chat_id, messages);
+            self.failed_by_chat.remove(&chat_id);
+            self.last_failed_by_chat.remove(&chat_id);
+        }
+        if selected {
+            if self.loading_chat == Some(chat_id) {
+                self.loading_chat = None;
+            }
+            self.draft.focused = true;
+        }
     }
 
     /// Pure application of one IPC event; returns follow-up jobs for the caller to dispatch.
@@ -560,145 +914,341 @@ impl State {
             }
             UiEvent::SessionsLoaded(rows) => follow.extend(self.apply_sessions(rows)),
             UiEvent::HistoryLoaded { chat_id, rows } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id) {
+                self.apply_history_for_chat(chat_id, rows);
+            }
+            UiEvent::StreamStarted { chat_id, item_id, run_id, text } => {
+                if let Some(id) = item_id {
+                    if !self.active_matches(chat_id, Some(id)) {
+                        return follow;
+                    }
+                }
+                if let Some(live) = self.live_runs.get(&chat_id) {
+                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                        return follow;
+                    }
                     return follow;
                 }
-                let messages: Vec<Msg> = rows
-                    .into_iter()
-                    .map(|row| Msg { user: row.user, text: row.text, review: None })
-                    .collect();
-                if self.selected_chat() == Some(chat_id) {
-                    self.messages = messages;
-                    self.failed_at = None;
-                    self.last_failed = None;
-                    self.loading_chat = None;
-                    self.draft.focused = true;
-                } else {
-                    self.by_chat.insert(chat_id, messages);
-                }
-            }
-            UiEvent::StreamStarted { chat_id, text } => {
-                {
+                let (msg, user_msg) = {
                     let transcript = self.transcript_mut(chat_id);
                     transcript.push(Msg { user: true, text, review: None });
                     transcript.push(Msg { user: false, text: String::new(), review: None });
-                }
-                let msg = self.transcript_mut(chat_id).len().saturating_sub(1);
-                self.live_run = Some(LiveRun { chat_id, msg });
+                    (transcript.len() - 1, Some(transcript.len() - 2))
+                };
+                self.live_runs.insert(
+                    chat_id,
+                    LiveRun {
+                        chat_id,
+                        msg,
+                        user_msg,
+                        run_id: run_id.clone(),
+                        item_id,
+                        last_seq: 0,
+                    },
+                );
+                self.adopt_run_id(chat_id, item_id, &run_id);
                 self.mark_running(chat_id, true);
-                self.attachments.clear();
-                if self.selected_chat() == Some(chat_id) {
-                    self.progress = Some("Aurelia trabalhando…".to_owned());
-                    self.failed_at = None;
-                    self.last_failed = None;
-                }
+                self.progress_by_chat
+                    .insert(chat_id, "Aurelia trabalhando…".to_owned());
+                self.failed_by_chat.remove(&chat_id);
+                self.last_failed_by_chat.remove(&chat_id);
+                self.gaps_by_chat.remove(&chat_id);
             }
-            UiEvent::StreamChunk { chat_id, text } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
+            UiEvent::StreamResumed { chat_id, item_id, run_id, seq } => {
+                if let Some(live) = self.live_runs.get(&chat_id) {
+                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                        return follow;
+                    }
                     return follow;
                 }
-                let msg = self.live_run.as_ref().map(|run| run.msg).unwrap_or_default();
-                if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
-                    message.text.push_str(&text);
+                let msg = {
+                    let transcript = self.transcript_mut(chat_id);
+                    let msg = transcript.len();
+                    transcript.push(Msg { user: false, text: String::new(), review: None });
+                    msg
+                };
+                self.live_runs.insert(
+                    chat_id,
+                    LiveRun {
+                        chat_id,
+                        msg,
+                        user_msg: None,
+                        run_id: run_id.clone(),
+                        item_id,
+                        last_seq: seq,
+                    },
+                );
+                self.adopt_run_id(chat_id, item_id, &run_id);
+                if !run_id.is_empty() {
+                    if let Some(active) = self.active_items.get_mut(&chat_id)
+                        && active.run_id.is_empty()
+                    {
+                        active.run_id = run_id.clone();
+                    }
                 }
+                self.mark_running(chat_id, true);
+                self.progress_by_chat
+                    .insert(chat_id, "Aurelia trabalhando…".to_owned());
+                self.failed_by_chat.remove(&chat_id);
+                self.last_failed_by_chat.remove(&chat_id);
+            }
+            UiEvent::StreamChunk { chat_id, item_id, run_id, seq, text } => {
+                if !self.active_matches(chat_id, item_id) {
+                    return follow;
+                }
+                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+                    return follow;
+                };
+                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                    return follow;
+                }
+                if live.item_id.is_some() && item_id != live.item_id {
+                    return follow;
+                }
+                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
+                    return follow;
+                }
+                if seq > 0 && seq > live.last_seq + 1 {
+                    let dropped = seq - live.last_seq - 1;
+                    self.gaps_by_chat.insert(chat_id, dropped);
+                    if self.selected_chat() == Some(chat_id) {
+                        self.notice = Some(format!(
+                            "Lacuna de {dropped} evento(s) — recarregando histórico…"
+                        ));
+                    }
+                }
+                if let Some(run) = self.live_runs.get_mut(&chat_id) {
+                    if run.run_id.is_empty() && !run_id.is_empty() {
+                        run.run_id = run_id.clone();
+                    }
+                    if run.item_id.is_none() && item_id.is_some() {
+                        run.item_id = item_id;
+                    }
+                    if seq > 0 {
+                        run.last_seq = seq;
+                    }
+                    let msg = run.msg;
+                    if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
+                        message.text.push_str(&text);
+                    }
+                }
+                self.adopt_run_id(chat_id, item_id, &run_id);
                 if self.selected_chat() != Some(chat_id) {
                     self.bump_unread(chat_id);
                 }
             }
-            UiEvent::StreamMessage { chat_id, text } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
+            UiEvent::StreamMessage { chat_id, item_id, run_id, seq, text } => {
+                if !self.active_matches(chat_id, item_id) {
                     return follow;
                 }
-                let msg = self.live_run.as_ref().map(|run| run.msg).unwrap_or_default();
-                if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
-                    message.text = text;
-                }
-            }
-            UiEvent::StreamProgress { chat_id, label } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id)
-                    && self.selected_chat() == Some(chat_id)
-                {
-                    self.progress = Some(label);
-                }
-            }
-            UiEvent::StreamDone { chat_id } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
+                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+                    return follow;
+                };
+                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
                     return follow;
                 }
-                self.live_run = None;
-                self.mark_running(chat_id, false);
-                if self.selected_chat() == Some(chat_id) {
-                    self.progress = None;
-                } else {
-                    self.bump_unread(chat_id);
-                }
-                follow.extend(self.drain_queue());
-            }
-            UiEvent::StreamCancelled { chat_id } => {
-                if self.live_run.as_ref().map(|run| run.chat_id) != Some(chat_id) {
+                if live.item_id.is_some() && item_id != live.item_id {
                     return follow;
                 }
-                if let Some(LiveRun { msg, .. }) = self.live_run.take()
-                    && let Some(message) = self.transcript_mut(chat_id).get_mut(msg)
-                {
-                    if message.text.is_empty() {
-                        message.text = "(cancelada)".to_owned();
-                    } else {
-                        message.text.push_str("\n\n_(cancelada)_");
+                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
+                    return follow;
+                }
+                if seq > 0 && seq > live.last_seq + 1 {
+                    let dropped = seq - live.last_seq - 1;
+                    self.gaps_by_chat.insert(chat_id, dropped);
+                }
+                if let Some(run) = self.live_runs.get_mut(&chat_id) {
+                    if run.run_id.is_empty() && !run_id.is_empty() {
+                        run.run_id = run_id.clone();
+                    }
+                    if run.item_id.is_none() && item_id.is_some() {
+                        run.item_id = item_id;
+                    }
+                    if seq > 0 {
+                        run.last_seq = seq;
+                    }
+                    let msg = run.msg;
+                    if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
+                        message.text = text;
                     }
                 }
-                self.mark_running(chat_id, false);
-                if self.selected_chat() == Some(chat_id) {
-                    self.progress = None;
+                self.adopt_run_id(chat_id, item_id, &run_id);
+            }
+            UiEvent::StreamProgress { chat_id, item_id, run_id, seq, label } => {
+                if !self.active_matches(chat_id, item_id) {
+                    return follow;
                 }
-                self.notice = Some(if self.queue.is_empty() {
+                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+                    return follow;
+                };
+                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                    return follow;
+                }
+                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
+                    return follow;
+                }
+                if let Some(run) = self.live_runs.get_mut(&chat_id) {
+                    if run.run_id.is_empty() && !run_id.is_empty() {
+                        run.run_id = run_id.clone();
+                    }
+                    if seq > 0 {
+                        run.last_seq = seq;
+                    }
+                }
+                self.adopt_run_id(chat_id, item_id, &run_id);
+                self.progress_by_chat.insert(chat_id, label);
+            }
+            UiEvent::StreamGap { chat_id, run_id, seq, dropped } => {
+                if let Some(live) = self.live_runs.get(&chat_id) {
+                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                        return follow;
+                    }
+                    if seq > 0 && seq <= live.last_seq && live.last_seq > 0 {
+                        return follow;
+                    }
+                }
+                self.gaps_by_chat.insert(chat_id, dropped);
+                if let Some(run) = self.live_runs.get_mut(&chat_id) {
+                    if run.run_id.is_empty() && !run_id.is_empty() {
+                        run.run_id = run_id;
+                    }
+                    if seq > 0 {
+                        run.last_seq = run.last_seq.max(seq.saturating_sub(1));
+                    }
+                }
+                if self.selected_chat() == Some(chat_id) {
+                    self.notice = Some(format!(
+                        "Lacuna de {dropped} evento(s) — histórico atualizado"
+                    ));
+                } else {
+                    self.notice = Some(format!("Lacuna de {dropped} evento(s) em outra sessão"));
+                }
+            }
+            UiEvent::StreamDone { chat_id, item_id, run_id, seq } => {
+                let Some(live) = self.live_runs.get(&chat_id).cloned() else {
+                    return follow;
+                };
+                if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
+                    return follow;
+                }
+                if let Some(id) = item_id {
+                    if !self.active_matches(chat_id, Some(id)) {
+                        return follow;
+                    }
+                    if live.item_id.is_some() && live.item_id != Some(id) {
+                        return follow;
+                    }
+                }
+                if seq > 0 && live.last_seq > 0 && seq < live.last_seq {
+                    return follow;
+                }
+                self.live_runs.remove(&chat_id);
+                self.progress_by_chat.remove(&chat_id);
+                self.mark_running(chat_id, false);
+                if self.selected_chat() != Some(chat_id) {
+                    self.bump_unread(chat_id);
+                }
+                let effective = item_id.or(live.item_id);
+                follow.extend(self.finish_item(chat_id, effective, false));
+            }
+            UiEvent::StreamCancelled { chat_id, item_id, run_id } => {
+                let live = self.live_runs.get(&chat_id).cloned();
+                if let Some(live) = &live {
+                    if !run_id.is_empty()
+                        && !live.run_id.is_empty()
+                        && live.run_id != run_id
+                    {
+                        return follow;
+                    }
+                    if item_id.is_some() && live.item_id.is_some() && live.item_id != item_id {
+                        return follow;
+                    }
+                } else if !self.active_matches(chat_id, item_id) {
+                    return follow;
+                }
+                let mut effective = item_id;
+                if let Some(live) = self.live_runs.remove(&chat_id) {
+                    effective = effective.or(live.item_id);
+                    if let Some(message) = self.transcript_mut(chat_id).get_mut(live.msg) {
+                        if message.text.is_empty() {
+                            message.text = "(cancelada)".to_owned();
+                        } else {
+                            message.text.push_str("\n\n_(cancelada)_");
+                        }
+                    }
+                }
+                self.progress_by_chat.remove(&chat_id);
+                self.mark_running(chat_id, false);
+                follow.extend(self.finish_item(chat_id, effective, true));
+                let pending = self
+                    .queues
+                    .get(&chat_id)
+                    .map(|queue| queue.items.len())
+                    .unwrap_or(0);
+                self.notice = Some(if pending == 0 {
                     "Resposta cancelada".to_owned()
                 } else {
-                    format!("Resposta cancelada · {} na fila", self.queue.len())
+                    format!("Resposta cancelada · {pending} na fila (pausada)")
                 });
             }
-            UiEvent::StreamFailed { chat_id, message, retry } => {
+            UiEvent::StreamFailed { chat_id, item_id, run_id, message, retry } => {
                 if self.loading_chat == Some(chat_id) {
                     self.loading_chat = None;
                 }
-                if self.live_run.as_ref().map(|run| run.chat_id) == Some(chat_id) {
-                    let run = self.live_run.take();
+                if let Some(id) = item_id {
+                    if let Some(active) = self.active_items.get(&chat_id) {
+                        if active.id != id {
+                            return follow;
+                        }
+                    } else {
+                        return follow;
+                    }
+                }
+                if let Some(live) = self.live_runs.get(&chat_id).cloned() {
+                    if !run_id.is_empty()
+                        && !live.run_id.is_empty()
+                        && live.run_id != run_id
+                    {
+                        return follow;
+                    }
+                    if item_id.is_some() && live.item_id.is_some() && live.item_id != item_id {
+                        return follow;
+                    }
+                    self.live_runs.remove(&chat_id);
+                    self.progress_by_chat.remove(&chat_id);
                     let selected = self.selected_chat() == Some(chat_id);
-                    if selected {
-                        self.progress = None;
+                    if let Some(message) = self.transcript_mut(chat_id).get_mut(live.msg)
+                        && message.text.is_empty()
+                    {
+                        message.text = "_(sem resposta)_".to_owned();
                     }
-                    if let Some(run) = run {
-                        if self
-                            .transcript_mut(chat_id)
-                            .get(run.msg)
-                            .is_some_and(|msg| msg.text.is_empty())
-                            && let Some(msg) = self.transcript_mut(chat_id).get_mut(run.msg)
-                        {
-                            msg.text = "_(sem resposta)_".to_owned();
-                        }
-                        if selected {
-                            self.failed_at = Some(run.msg);
-                        }
-                    }
+                    self.failed_by_chat.insert(chat_id, live.msg);
+                    self.last_failed_by_chat.insert(chat_id, retry);
                     self.mark_running(chat_id, false);
                     if selected {
-                        self.last_failed = Some(retry);
                         self.notice = Some(format!("Falhou: {message}"));
                     } else {
                         self.bump_unread(chat_id);
                         self.notice = Some(format!("Falhou em outra sessão: {message}"));
                     }
-                } else if self.selected_chat() == Some(chat_id) {
-                    // The turn never started (dial failure): give the text back, not lose it.
-                    self.progress = None;
-                    self.last_failed = Some(retry.clone());
-                    if self.draft.text.trim().is_empty() {
-                        self.draft = TextEdit::new(retry);
-                        self.draft.focused = true;
-                    }
-                    self.notice = Some(format!("Falhou: {message}"));
+                    let effective = item_id.or(live.item_id);
+                    follow.extend(self.finish_item(chat_id, effective, true));
                 } else {
-                    self.notice = Some(format!("Falhou em outra sessão: {message}"));
+                    self.progress_by_chat.remove(&chat_id);
+                    self.last_failed_by_chat.insert(chat_id, retry.clone());
+                    self.restore_draft_for_chat(chat_id, retry);
+                    if self.selected_chat() == Some(chat_id) {
+                        self.notice = Some(format!("Falhou: {message}"));
+                    } else {
+                        self.notice = Some(format!("Falhou em outra sessão: {message}"));
+                    }
+                    follow.extend(self.finish_item(chat_id, item_id, true));
+                }
+            }
+            UiEvent::CancelUnconfirmed { chat_id, message, .. } => {
+                if self.selected_chat() == Some(chat_id) {
+                    self.notice = Some(message);
+                } else {
+                    self.notice = Some(format!("Parada não confirmada em outra sessão: {message}"));
                 }
             }
             UiEvent::ProjectLoaded { cwd, model } => {
@@ -756,9 +1306,15 @@ impl State {
                 self.sessions.retain(|session| session.chat_id != chat_id);
                 self.by_chat.remove(&chat_id);
                 self.files_by_chat.remove(&chat_id);
+                self.composers.remove(&chat_id);
+                self.queues.remove(&chat_id);
+                self.active_items.remove(&chat_id);
+                self.live_runs.remove(&chat_id);
+                self.progress_by_chat.remove(&chat_id);
+                self.failed_by_chat.remove(&chat_id);
+                self.last_failed_by_chat.remove(&chat_id);
+                self.gaps_by_chat.remove(&chat_id);
                 if was_selected {
-                    self.live_run = None;
-                    self.progress = None;
                     match self.sessions.first().map(|session| session.id.clone()) {
                         Some(first) => {
                             self.switch_to(&first);
@@ -783,7 +1339,12 @@ impl State {
                     session.title = name;
                 }
             }
-            UiEvent::CommandDone { chat_id, text, kind, data } => {
+            UiEvent::CommandDone { chat_id, item_id, text, kind, data } => {
+                if let Some(id) = item_id
+                    && !self.active_matches(chat_id, Some(id))
+                {
+                    return follow;
+                }
                 match kind.as_str() {
                     "cron_list" => self.cron_jobs = parse_cron_list(&data),
                     "cron_review" => {
@@ -807,9 +1368,12 @@ impl State {
                             follow.push(Job::ProjectState { chat_id });
                         }
                         if kind == "cron_action" {
-                            follow.push(Job::Command { chat_id, text: "/cron list".into() });
+                            follow.push(Job::Command { chat_id, text: "/cron list".into(), item_id: None });
                         }
                     }
+                }
+                if let Some(id) = item_id {
+                    follow.extend(self.finish_item(chat_id, Some(id), kind == "error"));
                 }
             }
             UiEvent::DownloadProgress { path, bytes } => {
@@ -943,12 +1507,12 @@ fn scene_streaming(s: &mut State) {
         Msg { user: true, text: "Revisa o hotfix do IPC e resume o que falta para fechar.".into(), review: None },
         Msg { user: false, text: String::new(), review: None },
     ];
+    let chat_id = s.sessions.first().map(|session| session.chat_id).unwrap_or(-9_001_000);
     let full = FAKE_ANSWER.to_owned();
     let shown = 150.min(full.chars().count());
     s.messages[1].text = full.chars().take(shown).collect();
-    s.streaming = Some(StreamState { full, shown, msg: 1 });
-    let chat_id = s.sessions.first().map(|session| session.chat_id).unwrap_or(-9_001_000);
-    s.queue = vec![(chat_id, "E depois roda os testes do daemon?".into())];
+    s.streaming = Some(StreamState { chat_id, full, shown, msg: 1 });
+    s.enqueue(chat_id, "E depois roda os testes do daemon?".into(), Vec::new());
     s.notice = None;
 }
 
@@ -976,10 +1540,16 @@ fn scene_cron_review(s: &mut State) {
 }
 
 fn start_streaming(s: &mut State, user_text: String) {
+    let chat_id = s.selected_chat().unwrap_or(-9_001_000);
     s.messages.push(Msg { user: true, text: user_text, review: None });
     s.messages.push(Msg { user: false, text: String::new(), review: None });
     let msg = s.messages.len() - 1;
-    s.streaming = Some(StreamState { full: FAKE_ANSWER.to_owned(), shown: 0, msg });
+    s.streaming = Some(StreamState {
+        chat_id,
+        full: FAKE_ANSWER.to_owned(),
+        shown: 0,
+        msg,
+    });
 }
 
 /// ↑/↓ prompt history over this session's sent user messages, shell-style.
@@ -1031,60 +1601,76 @@ fn send_draft(s: &mut State) {
         s.notice = Some("Digite uma mensagem".into());
         return;
     }
-    s.hist_index = None;
-    s.hist_stash.clear();
     if s.live.is_some() {
         if s.loading_chat.is_some() && s.loading_chat == s.selected_chat() {
             s.notice = Some("Carregando histórico…".into());
-            return;
-        }
-        if s.live_run.is_some() {
-            if !s.attachments.is_empty() {
-                // Queued prompts carry text only: refuse instead of silently dropping files.
-                s.notice = Some("Anexe após o turno atual".into());
-                return;
-            }
-            let chat_id = s.selected_chat().unwrap_or(-9_001_000);
-            s.queue.push((chat_id, text));
-            s.draft = TextEdit::new("");
-            s.draft.focused = true;
-            s.notice = Some("Na fila".into());
             return;
         }
         let Some(chat_id) = s.selected_chat() else {
             s.notice = Some("Nenhuma sessão selecionada".into());
             return;
         };
-        if text.starts_with('/') {
-            if !s.attachments.is_empty() {
-                s.notice = Some("Comandos não levam anexos".into());
-                return;
-            }
-            s.draft = TextEdit::new("");
-            s.draft.focused = true;
-            s.notice = None;
-            s.dispatch(Job::Command { chat_id, text });
+        let is_command = text.starts_with('/');
+        if is_command && !s.attachments.is_empty() {
+            s.notice = Some("Comandos não levam anexos".into());
             return;
         }
-        let attachments: Vec<PathBuf> = s.attachments.iter().map(|item| item.path.clone()).collect();
+        let busy_or_queued = s.active_items.contains_key(&chat_id)
+            || s.live_runs.contains_key(&chat_id)
+            || s.queues
+                .get(&chat_id)
+                .is_some_and(|queue| !queue.items.is_empty() || queue.active.is_some());
+        let attachments: Vec<PathBuf> = if is_command {
+            Vec::new()
+        } else {
+            s.attachments.iter().map(|item| item.path.clone()).collect()
+        };
+        s.hist_index = None;
+        s.hist_stash.clear();
+        if busy_or_queued {
+            let paused = s.queues.get(&chat_id).is_some_and(|queue| queue.paused);
+            s.enqueue(chat_id, text, attachments);
+            s.draft = TextEdit::new("");
+            s.draft.focused = true;
+            s.attachments.clear();
+            s.notice = Some(if paused { "Na fila (pausada)" } else { "Na fila" }.into());
+            return;
+        }
+        let item_id = s.next_item_id();
+        let kind = if is_command { ItemKind::Command } else { ItemKind::Send };
         s.draft = TextEdit::new("");
         s.draft.focused = true;
+        s.attachments.clear();
         s.notice = None;
-        s.failed_at = None;
-        s.last_failed = None;
-        s.dispatch(Job::Send { chat_id, text, attachments });
+        s.failed_by_chat.remove(&chat_id);
+        s.last_failed_by_chat.remove(&chat_id);
+        s.gaps_by_chat.remove(&chat_id);
+        s.active_items.insert(
+            chat_id,
+            ActiveItem { id: item_id, kind, from_queue: false, run_id: String::new() },
+        );
+        if is_command {
+            s.dispatch(Job::Command { chat_id, text, item_id: Some(item_id) });
+        } else {
+            s.dispatch(Job::Send { chat_id, text, attachments, item_id: Some(item_id) });
+        }
         return;
     }
     let demo_attachments = !s.attachments.is_empty();
+    let Some(chat_id) = s.selected_chat() else {
+        s.draft.focused = true;
+        s.notice = Some("Nenhuma sessão selecionada".into());
+        return;
+    };
+    s.hist_index = None;
+    s.hist_stash.clear();
+    let attachments: Vec<PathBuf> = s.attachments.iter().map(|item| item.path.clone()).collect();
     if s.streaming.is_some() {
-        let chat_id = s.selected_chat().unwrap_or(-9_001_000);
-        s.queue.push((chat_id, text));
+        s.enqueue(chat_id, text, attachments);
         s.draft = TextEdit::new("");
         s.draft.focused = true;
+        s.attachments.clear();
         s.notice = Some(if demo_attachments { "demo: anexos ignorados" } else { "Na fila" }.to_owned());
-        if demo_attachments {
-            s.attachments.clear();
-        }
         return;
     }
     s.draft = TextEdit::new("");
@@ -1102,8 +1688,9 @@ fn send_draft(s: &mut State) {
 
 /// Resends the prompt of a failed live turn through the normal send path.
 fn retry_failed(s: &mut State) {
-    let Some(text) = s.last_failed.take() else { return };
-    s.failed_at = None;
+    let Some(chat_id) = s.selected_chat() else { return };
+    let Some(text) = s.last_failed_by_chat.remove(&chat_id) else { return };
+    s.failed_by_chat.remove(&chat_id);
     s.draft = TextEdit::new(text.as_str());
     s.draft.focused = true;
     send_draft(s);
@@ -1112,7 +1699,7 @@ fn retry_failed(s: &mut State) {
 /// One streaming tick: reveal ~3 more chars, or finish and drain one queued prompt.
 fn tick(s: &mut State) -> bool {
     let Some(st) = s.streaming.as_ref() else { return false };
-    let (msg, shown) = (st.msg, st.shown);
+    let (chat_id, msg, shown) = (st.chat_id, st.msg, st.shown);
     let total = st.full.chars().count();
     let full = st.full.clone();
     if shown < total {
@@ -1127,9 +1714,15 @@ fn tick(s: &mut State) -> bool {
         return true;
     }
     s.streaming = None;
-    if !s.queue.is_empty() {
-        let (_, text) = s.queue.remove(0);
-        start_streaming(s, text);
+    let next = s.queues.get_mut(&chat_id).and_then(|queue| {
+        if queue.paused || queue.items.is_empty() {
+            None
+        } else {
+            Some(queue.items.remove(0))
+        }
+    });
+    if let Some(item) = next {
+        start_streaming(s, item.text);
     }
     true
 }
@@ -1161,8 +1754,7 @@ fn new_session(s: &mut State) {
         status: Status::Idle,
         unread: 0,
     });
-    s.selected = id;
-    s.messages.clear();
+    s.switch_to(&id);
     s.notice = Some("Nova sessão criada".into());
 }
 
@@ -1310,7 +1902,7 @@ fn palette_activate(s: &mut State, item: PaletteItem) {
             if s.live.is_some() {
                 // The composer draft stays intact: a command from the palette is not a send.
                 if let Some(chat_id) = s.selected_chat() {
-                    s.dispatch(Job::Command { chat_id, text: command.to_owned() });
+                    s.dispatch(Job::Command { chat_id, text: command.to_owned(), item_id: None });
                 }
                 s.draft.focused = true;
             } else {
@@ -1759,7 +2351,7 @@ fn transcript(s: &State, k: &Kit) -> El {
     } else {
         s.messages.iter().enumerate().fold(
             col().key("transcript-list").w_full().max_w(COLUMN).min_w(0.0).gap(18.0),
-            |c, (i, m)| c.child(message_block(m, i, s.failed_at == Some(i), k)),
+            |c, (i, m)| c.child(message_block(m, i, s.selected_failed_at() == Some(i), k)),
         )
     };
     let files = s.selected_files();
@@ -1792,15 +2384,77 @@ fn transcript(s: &State, k: &Kit) -> El {
 }
 
 fn queue_strip(s: &State, k: &Kit) -> El {
-    s.queue.iter().enumerate().fold(col().w_full().gap(2.0), |c, (n, (_, q))| {
-        c.child(
-            text(format!("Na fila: {q}"))
-                .key(format!("queue-{n}"))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-        )
-    })
+    let Some(chat_id) = s.selected_chat() else {
+        return col().w_full();
+    };
+    let Some(queue) = s.queues.get(&chat_id) else {
+        return col().w_full();
+    };
+    let destination = s
+        .sessions
+        .iter()
+        .find(|session| session.chat_id == chat_id)
+        .map(|session| session.title.clone())
+        .unwrap_or_else(|| format!("sessão {chat_id}"));
+    let mut list = col().w_full().gap(2.0);
+    if queue.paused && !queue.items.is_empty() {
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(format!("Fila pausada · destino {destination}"))
+                        .key("queue-paused")
+                        .font(k.ty.small)
+                        .color(k.c.danger.fg),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("Retomar")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut State| s.resume_selected_queue())
+                        .build(k)
+                        .key("queue-resume"),
+                ),
+        );
+    }
+    for (n, item) in queue.items.iter().enumerate() {
+        let item_id = item.id;
+        let item_destination = s
+            .sessions
+            .iter()
+            .find(|session| session.chat_id == item.chat_id)
+            .map(|session| session.title.clone())
+            .unwrap_or_else(|| destination.clone());
+        let text_label = item.text.clone();
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(format!("Na fila para {item_destination}: {text_label}"))
+                        .key(format!("queue-{n}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("Remover")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut State| {
+                            s.queue_remove(chat_id, item_id);
+                        })
+                        .build(k)
+                        .key(format!("queue-remove-{item_id}")),
+                ),
+        );
+    }
+    list
 }
 
 // ---------------------------------------------------------------- composer
@@ -1839,7 +2493,7 @@ fn model_select(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_choose(|s: &mut State, id: &str, _: &mut Tx| {
             if s.live.is_some() {
                 if let Some(chat_id) = s.selected_chat() {
-                    s.dispatch(Job::Command { chat_id, text: format!("/model {id}") });
+                    s.dispatch(Job::Command { chat_id, text: format!("/model {id}"), item_id: None });
                     s.notice = Some(format!("Trocando para {id}…"));
                 }
             } else {
@@ -2068,7 +2722,10 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| attach_files(s, tx))
         .build(k)
         .key("attach");
-    let submit = if s.live_run.is_some() {
+    let selected_streaming = s
+        .selected_chat()
+        .is_some_and(|chat_id| s.live_runs.contains_key(&chat_id));
+    let submit = if selected_streaming {
         Button::new("Parar")
             .variant(ButtonVariant::Danger)
             .on_press(|s: &mut State| s.stop_live())
@@ -2102,8 +2759,17 @@ fn composer(s: &State, k: &Kit, model_trigger: El) -> El {
     }
     let card = card.child(actions);
     let mut inner = col().w_full().max_w(COLUMN).min_w(0.0).gap(8.0);
-    if !s.queue.is_empty() {
+    if s.selected_queue().is_some_and(|queue| !queue.items.is_empty()) {
         inner = inner.child(queue_strip(s, k));
+    }
+    if let Some(dropped) = s.selected_gap() {
+        inner = inner.child(
+            text(format!("Lacuna de {dropped} evento(s) — histórico recarregado"))
+                .key("session-gap")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
     }
     if let Some(banner) = offline_banner(s, k) {
         inner = inner.child(banner);
@@ -2247,7 +2913,7 @@ fn cron_command(s: &mut State, id: &str, action: &str) {
         return;
     }
     if let Some(chat_id) = s.selected_chat() {
-        s.dispatch(Job::Command { chat_id, text: format!("/cron {action} {id}") });
+        s.dispatch(Job::Command { chat_id, text: format!("/cron {action} {id}"), item_id: None });
         s.notice = Some(format!("cron {action} {id}…"));
     }
 }
@@ -2397,7 +3063,10 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
     let title = s.sessions.iter().find(|x| x.id == s.selected).map_or("", |x| x.title.as_str());
     let mut trailing = row().gap(8.0).center_y();
     if s.is_streaming() {
-        let label = s.progress.clone().unwrap_or_else(|| "Aurelia trabalhando…".to_owned());
+        let label = s
+            .selected_progress()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Aurelia trabalhando…".to_owned());
         trailing = trailing.child(
             row()
                 .gap(6.0)
@@ -2759,14 +3428,14 @@ mod tests {
         let mut s = init();
         start_streaming(&mut s, "primeira".to_owned());
         let chat_id = s.selected_chat().unwrap();
-        s.queue.push((chat_id, "segunda".to_owned()));
+        s.enqueue(chat_id, "segunda".to_owned(), Vec::new());
         for _ in 0..100_000 {
             if !tick(&mut s) {
                 break;
             }
         }
         assert!(s.streaming.is_none());
-        assert!(s.queue.is_empty());
+        assert!(s.queues.get(&chat_id).is_none_or(|queue| queue.items.is_empty()));
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some(FAKE_ANSWER));
     }
 
@@ -2835,27 +3504,31 @@ mod tests {
     #[test]
     fn live_stream_events_fill_the_transcript_and_drain_the_queue() {
         let (mut s, mut jobs) = live_state();
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "ping".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "po".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "ng".into() });
-        s.apply_bridge(UiEvent::StreamProgress { chat_id: DM, label: "Aguardando o modelo…".into() });
+        s.draft = TextEdit::new("ping");
+        send_draft(&mut s);
+        let item_id = s.active_items.get(&DM).expect("send active").id;
+        assert!(matches!(jobs.try_recv(), Ok(Job::Send { item_id: Some(id), .. }) if id == item_id));
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), text: "ping".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 1, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 2, text: "ng".into() });
+        s.apply_bridge(UiEvent::StreamProgress { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 3, label: "Aguardando o modelo…".into() });
         assert_eq!(s.messages.len(), 2);
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
-        assert_eq!(s.progress.as_deref(), Some("Aguardando o modelo…"));
+        assert_eq!(s.selected_progress(), Some("Aguardando o modelo…"));
 
-        // A short reply arrives whole and replaces the streamed text.
-        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, text: "pong".into() });
+        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 4, text: "pong".into() });
         assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("pong"));
 
-        s.queue.push((DM, "próxima".into()));
-        let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
-        assert!(s.progress.is_none());
-        assert!(s.live_run.is_none());
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new() }]);
+        s.enqueue(DM, "próxima".to_owned(), Vec::new());
+        let queued_id = s.queues.get(&DM).expect("queue").items[0].id;
+        let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 5 });
+        assert!(s.selected_progress().is_none());
+        assert!(!s.live_runs.contains_key(&DM));
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new(), item_id: Some(queued_id) }]);
         for job in follow {
             s.dispatch(job);
         }
-        assert_eq!(jobs.try_recv().ok(), Some(Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new() }));
+        assert_eq!(jobs.try_recv().ok(), Some(Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new(), item_id: Some(queued_id) }));
     }
 
     #[test]
@@ -2872,33 +3545,36 @@ mod tests {
         assert!(s.messages[0].user);
         assert!(!s.messages[1].user);
 
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "de novo".into() });
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "de novo".into() });
         let follow = s.apply_bridge(UiEvent::StreamFailed {
             chat_id: DM,
+            item_id: None,
+            run_id: String::new(),
             message: "boom".into(),
             retry: "de novo".into(),
         });
         assert!(follow.is_empty());
-        assert_eq!(s.last_failed.as_deref(), Some("de novo"));
+        assert_eq!(s.last_failed_by_chat.get(&DM).map(String::as_str), Some("de novo"));
         // History loaded 2 messages; StreamStarted appended the user echo and the empty bubble.
-        assert_eq!(s.failed_at, Some(3));
+        assert_eq!(s.failed_by_chat.get(&DM).copied(), Some(3));
         assert!(s.messages[3].text.contains("sem resposta"));
         assert!(s.notice.as_deref().unwrap_or_default().contains("boom"));
-        assert!(s.live_run.is_none());
+        assert!(!s.live_runs.contains_key(&DM));
     }
 
     #[test]
     fn cancel_appends_the_marker_and_leaves_the_queue() {
         let (mut s, _jobs) = live_state();
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "para".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, text: "meio".into() });
-        s.queue.push((DM, "depois".into()));
-        s.apply_bridge(UiEvent::StreamCancelled { chat_id: DM });
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "para".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "meio".into() });
+        s.enqueue(DM, "depois".to_owned(), Vec::new());
+        s.apply_bridge(UiEvent::StreamCancelled { chat_id: DM, item_id: None, run_id: String::new() });
         let text = s.messages.last().map(|m| m.text.as_str()).unwrap_or_default();
         assert!(text.starts_with("meio"));
         assert!(text.contains("cancelada"));
-        assert_eq!(s.queue.len(), 1);
-        assert!(s.live_run.is_none());
+        assert_eq!(s.queues.get(&DM).map(|queue| queue.items.len()), Some(1));
+        assert!(s.queues.get(&DM).is_some_and(|queue| queue.paused));
+        assert!(!s.live_runs.contains_key(&DM));
     }
 
     #[test]
@@ -2907,12 +3583,14 @@ mod tests {
         s.draft = TextEdit::new("");
         let follow = s.apply_bridge(UiEvent::StreamFailed {
             chat_id: DM,
+            item_id: None,
+            run_id: String::new(),
             message: "sem conexão".into(),
             retry: "texto original".into(),
         });
         assert!(follow.is_empty());
         assert_eq!(s.draft.text, "texto original");
-        assert_eq!(s.last_failed.as_deref(), Some("texto original"));
+        assert_eq!(s.last_failed_by_chat.get(&DM).map(String::as_str), Some("texto original"));
     }
 
     #[test]
@@ -2928,27 +3606,27 @@ mod tests {
 
     #[test]
     fn queue_targets_origin_chat() {
-        let (mut s, _jobs) = live_state();
-        let other = -9_000_002;
-        s.sessions.push(Session {
-            id: format!("c{other}"),
-            chat_id: other,
-            title: "outra".into(),
-            subtitle: String::new(),
-            detail: String::new(),
-            status: Status::Idle,
-            unread: 0,
-        });
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, text: "primeira".into() });
+        let (mut s, mut jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        s.draft = TextEdit::new("primeira");
+        send_draft(&mut s);
+        let first_item = s.active_items.get(&DM).expect("send active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), text: "primeira".into() });
         s.draft = TextEdit::new("enfileirada");
         send_draft(&mut s);
-        assert_eq!(s.queue, vec![(DM, "enfileirada".to_owned())]);
+        let queue = s.queues.get(&DM).expect("DM queue");
+        assert_eq!(queue.items.len(), 1);
+        assert_eq!(queue.items[0].text, "enfileirada");
+        assert_eq!(queue.items[0].chat_id, DM);
+        assert_eq!(s.draft.text, "");
+        let queued_id = queue.items[0].id;
 
         // Move the selection while the turn still runs, then finish it.
-        s.selected = format!("c{other}");
-        s.live_run = None;
-        let follow = s.drain_queue();
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new() }]);
+        s.selected = other_id;
+        let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), seq: 1 });
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new(), item_id: Some(queued_id) }]);
+        let _ = other;
     }
 
     #[test]
@@ -2964,9 +3642,9 @@ mod tests {
             status: Status::Idle,
             unread: 0,
         });
-        s.apply_bridge(UiEvent::StreamStarted { chat_id: other, text: "ping".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, text: "po".into() });
-        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, text: "ng".into() });
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: other, item_id: None, run_id: String::new(), text: "ping".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "po".into() });
+        s.apply_bridge(UiEvent::StreamChunk { chat_id: other, item_id: None, run_id: String::new(), seq: 0, text: "ng".into() });
         assert!(s.messages.is_empty(), "the selected transcript stays untouched");
         let parked = s.by_chat.get(&other).expect("transcript parked by chat");
         assert_eq!(parked.last().map(|m| m.text.as_str()), Some("pong"));
@@ -2975,7 +3653,7 @@ mod tests {
         // Still running, so the busy dot wins over unread until the turn ends.
         assert_eq!(session.status, Status::Busy);
 
-        s.apply_bridge(UiEvent::StreamDone { chat_id: other });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: other, item_id: None, run_id: String::new(), seq: 0 });
         assert_eq!(s.sessions.iter().find(|x| x.chat_id == other).unwrap().status, Status::Unread);
 
         s.select(&format!("c{other}"));
@@ -3164,6 +3842,8 @@ mod tests {
         assert!(!s.inspector.is_open(), "inspector starts collapsed");
         s.apply_bridge(UiEvent::StreamStarted {
             chat_id: DM,
+            item_id: None,
+            run_id: String::new(),
             text: "preciso de arquivo de teste. com um texto simple para testar o download".into(),
         });
         s.apply_bridge(UiEvent::FileGenerated {
@@ -3174,8 +3854,8 @@ mod tests {
                 size: 42,
             },
         });
-        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, text: "Feito.".into() });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
+        s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "Feito.".into() });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
 
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
@@ -3286,13 +3966,18 @@ mod tests {
         let (mut s, _jobs) = live_state();
         s.apply_bridge(UiEvent::StreamStarted {
             chat_id: DM,
+            item_id: None,
+            run_id: String::new(),
             text: "preciso de arquivo de teste".into(),
         });
         s.apply_bridge(UiEvent::StreamMessage {
             chat_id: DM,
+            item_id: None,
+            run_id: String::new(),
+            seq: 0,
             text: "arquivo-teste.txt criado em /tmp/arquivo-teste.txt".into(),
         });
-        s.apply_bridge(UiEvent::StreamDone { chat_id: DM });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: String::new(), seq: 0 });
         assert!(s.selected_files().is_empty(), "no file without a daemon event or metadata");
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
@@ -3414,5 +4099,391 @@ mod tests {
         s.apply_bridge(UiEvent::HistoryLoaded { chat_id: DM, rows: Vec::new() });
         assert!(s.loading_chat.is_none());
         assert!(s.draft.focused);
+    }
+
+    #[test]
+    fn delayed_stream_start_preserves_new_edit_and_attachments() {
+        let (mut s, _jobs) = live_state();
+        s.draft = TextEdit::new("primeiro envio");
+        send_draft(&mut s);
+        // The user keeps typing and stages another attachment before the worker answers.
+        s.draft = TextEdit::new("nova edição");
+        s.attachments.push(Attachment {
+            path: PathBuf::from("/tmp/novo.txt"),
+            name: "novo.txt".into(),
+            size: 3,
+        });
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: None, run_id: String::new(), text: "primeiro envio".into() });
+        assert_eq!(s.draft.text, "nova edição", "late confirmation must not touch the draft");
+        assert_eq!(s.attachments.len(), 1, "late confirmation must not clear new attachments");
+    }
+
+    #[test]
+    fn session_switch_preserves_each_composer() {
+        let (mut s, _jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        s.draft = TextEdit::new("rascunho A");
+        s.attachments.push(Attachment {
+            path: PathBuf::from("/tmp/a.txt"),
+            name: "a.txt".into(),
+            size: 1,
+        });
+        s.select(&other_id);
+        assert_eq!(s.draft.text, "", "B starts with its own empty composer");
+        assert!(s.attachments.is_empty(), "B does not inherit A attachments");
+        s.draft = TextEdit::new("rascunho B");
+        s.select(&format!("c{DM}"));
+        assert_eq!(s.draft.text, "rascunho A");
+        assert_eq!(s.attachments.len(), 1, "A keeps its staged attachment");
+        s.select(&format!("c{other}"));
+        assert_eq!(s.draft.text, "rascunho B");
+    }
+
+    #[test]
+    fn queued_command_then_text_advances_once() {
+        let (mut s, mut jobs) = live_state();
+        s.draft = TextEdit::new("primeiro");
+        send_draft(&mut s);
+        let first_id = s.active_items.get(&DM).expect("send active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted { chat_id: DM, item_id: Some(first_id), run_id: "run-1".into(), text: "primeiro".into() });
+        s.enqueue(DM, "/status".to_owned(), Vec::new());
+        s.enqueue(DM, "texto depois".to_owned(), Vec::new());
+        let queue = s.queues.get(&DM).expect("queue");
+        let cmd_id = queue.items[0].id;
+        let text_id = queue.items[1].id;
+
+        // An auxiliary query answer carries no item id and must not consume queue items.
+        let auxiliary = s.apply_bridge(UiEvent::CommandDone {
+            chat_id: DM,
+            item_id: None,
+            text: "cron list auxiliar".into(),
+            kind: "cron_list".into(),
+            data: serde_json::Value::Null,
+        });
+        assert!(auxiliary.is_empty());
+        assert_eq!(s.queues.get(&DM).map(|queue| queue.items.len()), Some(2));
+
+        let follow = s.apply_bridge(UiEvent::StreamDone {
+            chat_id: DM,
+            item_id: Some(first_id),
+            run_id: "run-1".into(),
+            seq: 1,
+        });
+        assert_eq!(
+            follow,
+            vec![Job::Command { chat_id: DM, text: "/status".to_owned(), item_id: Some(cmd_id) }]
+        );
+        let follow = s.apply_bridge(UiEvent::CommandDone {
+            chat_id: DM,
+            item_id: Some(cmd_id),
+            text: "status ok".into(),
+            kind: "status".into(),
+            data: serde_json::Value::Null,
+        });
+        assert_eq!(
+            follow,
+            vec![Job::Send {
+                chat_id: DM,
+                text: "texto depois".to_owned(),
+                attachments: Vec::new(),
+                item_id: Some(text_id),
+            }],
+            "the text after a queued command must be dispatched exactly once"
+        );
+        let duplicate = s.apply_bridge(UiEvent::CommandDone {
+            chat_id: DM,
+            item_id: Some(cmd_id),
+            text: "status ok".into(),
+            kind: "status".into(),
+            data: serde_json::Value::Null,
+        });
+        assert!(duplicate.is_empty(), "late duplicate completion is ignored");
+        assert!(s.queues.get(&DM).is_none_or(|queue| queue.items.is_empty()));
+    }
+
+    #[test]
+    fn queues_are_isolated_per_session_with_remove_and_resume() {
+        let (mut s, mut jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        s.draft = TextEdit::new("A primeira");
+        send_draft(&mut s);
+        let a_first = s.active_items.get(&DM).expect("A active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: Some(a_first),
+            run_id: "run-a".into(),
+            text: "A primeira".into(),
+        });
+        s.draft = TextEdit::new("A na fila");
+        send_draft(&mut s);
+        let a_queued = s.queues.get(&DM).expect("A queue").items[0].id;
+        assert_eq!(s.queues.get(&DM).unwrap().items[0].text, "A na fila");
+
+        s.select(&other_id);
+        while jobs.try_recv().is_ok() {}
+        assert_eq!(s.draft.text, "", "B has its own empty composer");
+        let removed = s.enqueue(other, "B removida".into(), Vec::new());
+        let kept = s.enqueue(other, "B retomada".into(), Vec::new());
+        assert!(s.queue_remove(other, removed));
+        assert_eq!(s.queues.get(&other).unwrap().items.len(), 1);
+        assert_eq!(s.queues.get(&other).unwrap().items[0].id, kept);
+        s.queues.get_mut(&other).unwrap().paused = true;
+        s.resume_selected_queue();
+        let job = jobs.try_recv().expect("resumed queue dispatches next");
+        assert_eq!(
+            job,
+            Job::Send {
+                chat_id: other,
+                text: "B retomada".into(),
+                attachments: Vec::new(),
+                item_id: Some(kept),
+            }
+        );
+        assert_eq!(s.active_items.get(&other).map(|item| item.id), Some(kept));
+        assert!(!s.queues.get(&other).unwrap().paused);
+        assert_eq!(s.queues.get(&DM).unwrap().items[0].id, a_queued, "A queue is untouched");
+    }
+
+    #[test]
+    fn failure_pauses_session_queue_and_resume_continues_item_by_item() {
+        let (mut s, mut jobs) = live_state();
+        s.draft = TextEdit::new("falha");
+        send_draft(&mut s);
+        let failed_id = s.active_items.get(&DM).expect("active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: Some(failed_id),
+            run_id: "run-f".into(),
+            text: "falha".into(),
+        });
+        let next_id = s.enqueue(DM, "próxima".into(), Vec::new());
+        let follow = s.apply_bridge(UiEvent::StreamFailed {
+            chat_id: DM,
+            item_id: Some(failed_id),
+            run_id: "run-f".into(),
+            message: "boom".into(),
+            retry: "falha".into(),
+        });
+        assert!(follow.is_empty(), "failure pauses instead of advancing");
+        assert!(s.queues.get(&DM).is_some_and(|queue| queue.paused));
+        assert_eq!(s.queues.get(&DM).unwrap().items.len(), 1);
+        assert_eq!(s.queues.get(&DM).unwrap().items[0].id, next_id);
+        s.resume_selected_queue();
+        let job = jobs.try_recv().expect("resume dispatches next queued item");
+        assert_eq!(
+            job,
+            Job::Send {
+                chat_id: DM,
+                text: "próxima".into(),
+                attachments: Vec::new(),
+                item_id: Some(next_id),
+            }
+        );
+        assert_eq!(s.active_items.get(&DM).map(|item| item.id), Some(next_id));
+    }
+
+    #[test]
+    fn stop_b_waits_for_confirmation_and_does_not_affect_a() {
+        let (mut s, mut jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        // Start A.
+        s.draft = TextEdit::new("A ativo");
+        send_draft(&mut s);
+        let a_id = s.active_items.get(&DM).expect("A active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: Some(a_id),
+            run_id: "run-a".into(),
+            text: "A ativo".into(),
+        });
+        s.apply_bridge(UiEvent::StreamChunk {
+            chat_id: DM,
+            item_id: Some(a_id),
+            run_id: "run-a".into(),
+            seq: 1,
+            text: "A1".into(),
+        });
+        // Start B and queue a next item there.
+        s.select(&other_id);
+        s.apply_bridge(UiEvent::HistoryLoaded { chat_id: other, rows: Vec::new() });
+        while jobs.try_recv().is_ok() {}
+        s.draft = TextEdit::new("B ativo");
+        send_draft(&mut s);
+        let b_id = s.active_items.get(&other).expect("B active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: other,
+            item_id: Some(b_id),
+            run_id: "run-b".into(),
+            text: "B ativo".into(),
+        });
+        s.enqueue(other, "B depois".into(), Vec::new());
+
+        s.stop_live();
+        let cancel = jobs.try_recv().expect("cancel job");
+        assert_eq!(
+            cancel,
+            Job::Cancel {
+                chat_id: other,
+                run_id: Some("run-b".into()),
+                item_id: Some(b_id),
+            }
+        );
+        assert_eq!(s.notice.as_deref(), Some("Solicitando parada…"));
+        assert!(s.live_runs.contains_key(&other), "not cancelled before confirmation");
+        assert!(s.live_runs.contains_key(&DM), "A keeps running");
+
+        // A late/uncertain cancel answer does not declare cancellation.
+        s.apply_bridge(UiEvent::CancelUnconfirmed {
+            chat_id: other,
+            run_id: "run-b".into(),
+            message: "Cancelamento não confirmado: a execução continua.".into(),
+        });
+        assert!(s.live_runs.contains_key(&other));
+        assert!(s.live_runs.contains_key(&DM));
+
+        // A progress continues even while B is selected.
+        s.apply_bridge(UiEvent::StreamChunk {
+            chat_id: DM,
+            item_id: Some(a_id),
+            run_id: "run-a".into(),
+            seq: 2,
+            text: "A2".into(),
+        });
+        let parked_a = s.by_chat.get(&DM).expect("A transcript parked");
+        assert_eq!(parked_a.last().map(|m| m.text.as_str()), Some("A1A2"));
+
+        // Confirmed terminal cancellation of B only pauses B and preserves A.
+        s.apply_bridge(UiEvent::StreamCancelled {
+            chat_id: other,
+            item_id: Some(b_id),
+            run_id: "run-b".into(),
+        });
+        assert!(!s.live_runs.contains_key(&other));
+        assert!(s.live_runs.contains_key(&DM));
+        assert!(s.queues.get(&other).is_some_and(|queue| queue.paused));
+        s.select(&format!("c{DM}"));
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("A1A2"));
+    }
+
+    #[test]
+    fn late_events_from_old_generation_never_overwrite_new_edit_or_bubble() {
+        let (mut s, mut jobs) = live_state();
+        s.draft = TextEdit::new("antigo");
+        send_draft(&mut s);
+        let old_id = s.active_items.get(&DM).expect("old active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: Some(old_id),
+            run_id: "run-old".into(),
+            text: "antigo".into(),
+        });
+        let done = s.apply_bridge(UiEvent::StreamDone {
+            chat_id: DM,
+            item_id: Some(old_id),
+            run_id: "run-old".into(),
+            seq: 1,
+        });
+        assert!(done.is_empty());
+
+        s.draft = TextEdit::new("novo");
+        send_draft(&mut s);
+        let new_id = s.active_items.get(&DM).expect("new active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: Some(new_id),
+            run_id: String::new(),
+            text: "novo".into(),
+        });
+        s.draft = TextEdit::new("edição nova");
+
+        let failed = s.apply_bridge(UiEvent::StreamFailed {
+            chat_id: DM,
+            item_id: Some(old_id),
+            run_id: "run-old".into(),
+            message: "falha antiga".into(),
+            retry: "antigo".into(),
+        });
+        assert!(failed.is_empty());
+        assert_eq!(s.draft.text, "edição nova", "late failure keeps the new edit");
+        assert_eq!(s.active_items.get(&DM).map(|item| item.id), Some(new_id));
+        assert!(!s.failed_by_chat.contains_key(&DM));
+        assert!(s.last_failed_by_chat.get(&DM).is_none());
+
+        s.apply_bridge(UiEvent::StreamChunk {
+            chat_id: DM,
+            item_id: Some(old_id),
+            run_id: "run-old".into(),
+            seq: 2,
+            text: "LEAK".into(),
+        });
+        assert_eq!(
+            s.messages.last().map(|m| m.text.as_str()),
+            Some(""),
+            "late chunk cannot touch the new bubble"
+        );
+        assert_eq!(s.draft.text, "edição nova");
+    }
+
+    #[test]
+    fn stream_gap_is_visible_and_history_merges_with_single_live_bubble() {
+        let (mut s, _jobs) = live_state();
+        s.apply_bridge(UiEvent::HistoryLoaded {
+            chat_id: DM,
+            rows: vec![
+                HistoryRow { user: true, text: "antiga".into() },
+                HistoryRow { user: false, text: "resposta antiga".into() },
+            ],
+        });
+        s.apply_bridge(UiEvent::StreamResumed {
+            chat_id: DM,
+            item_id: None,
+            run_id: "run-r".into(),
+            seq: 2,
+        });
+        s.apply_bridge(UiEvent::StreamChunk {
+            chat_id: DM,
+            item_id: None,
+            run_id: "run-r".into(),
+            seq: 4,
+            text: "parcial".into(),
+        });
+        s.apply_bridge(UiEvent::StreamGap {
+            chat_id: DM,
+            run_id: "run-r".into(),
+            seq: 4,
+            dropped: 1,
+        });
+        assert_eq!(s.selected_gap(), Some(1));
+
+        // History refresh during a live run keeps the active bubble exactly once.
+        s.apply_bridge(UiEvent::HistoryLoaded {
+            chat_id: DM,
+            rows: vec![
+                HistoryRow { user: true, text: "antiga".into() },
+                HistoryRow { user: false, text: "resposta antiga".into() },
+                HistoryRow { user: true, text: "pergunta atual".into() },
+            ],
+        });
+        assert_eq!(s.messages.len(), 4, "history + current user + one live bubble");
+        assert!(s.messages[2].user && s.messages[2].text == "pergunta atual");
+        assert!(!s.messages[3].user && s.messages[3].text == "parcial");
+        assert_eq!(s.live_runs.get(&DM).map(|run| run.msg), Some(3));
+
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|element| element.text.as_deref().is_some_and(|text| text.contains("Lacuna de 1"))),
+            "gap marker is visible in the UI"
+        );
     }
 }

@@ -301,6 +301,42 @@ nao usa `Loader`. Restaurar os spinners quando o pin subir para um rev pos-merge
 Pendente de validação interativa (o usuário): passe clicando no `--live` —
 ⌘K de verdade, anexar/baixar arquivos reais, dropdown de modelo contra o daemon.
 
+## P1 — confiabilidade de sessão (desktop-rune-session-reliability)
+
+Estado por sessão no Rune:
+
+- **Compositor por sessão** (`composers` em `src/main.rs`): rascunho, anexos e histórico
+  de prompts pertencem a cada conversa; trocar A/B preserva o que cada uma tem.
+- **Fila por sessão** (`queues` + `QueueItem.id`): o envio captura o item por ID (texto e
+  anexos), a fila avança só ao concluir o item ativo e mostra destino, pausa, remover e
+  retomar. Consultas auxiliares (histórico, projeto, arquivos, `/cron list` de paleta) não
+  consomem itens. Sequência texto → comando → texto avança item a item.
+- **Execuções independentes**: o worker IPC (`src/bridge.rs`) processa cada stream/attach
+  em task própria com limite de concorrência (4) e consultas fora do caminho do stream;
+  A e B progridem ao mesmo tempo. `run_cancel` envia o `run_id` da sessão alvo e só há
+  `StreamCancelled` após confirmação terminal; timeout ou execução já terminada consulta
+  `run_list` e não declara cancelamento sem confirmação.
+- **Correlação e reconexão**: eventos carregam `chat_id`/`run_id`/`seq`; eventos de outra
+  geração ou duplicados são descartados. Reconectar lista runs (`run_list`) e reata pela
+  última sequência vista (`run_attach`), sem novo `send`; `run_gap`/lacuna de sequência
+  aparece na UI e dispara atualização do histórico.
+
+Evidência automatizada (macOS, 2026-12-16):
+
+- `cargo test --locked --manifest-path desktop-rune/Cargo.toml`: 71 testes verdes, incluindo
+  IPC simulado por UDS com dois streams concorrentes, cancelamento de B preservando A,
+  timeout de `run_cancel` com consulta de estado, execução já terminada, reconexão por
+  `run_list`/`run_attach` sem duplicar, lacuna com histórico atualizado e eventos tardios.
+- `cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml`: 10 testes verdes.
+- CI macOS: job `desktop-rune` em `.github/workflows/ci.yml` executa os dois conjuntos.
+
+**Tarefa 2.7 — validação ao vivo pelo túnel NAS (2026-12-16):** Rune `--live` pelo
+túnel NAS com duas sessões simultâneas: a sessão A executou uma tarefa longa com
+ferramentas (bash/read) por ~54s e a sessão B respondeu "oi" em ~1s com run id distinto
+enquanto A continuava gerando; A concluiu depois com o transcript preservado. O
+cancelamento confirmado por estado terminal e a reconexão sem novo envio são cobertos
+pelos testes UDS acima.
+
 ## Estrutura
 
 - `Cargo.toml` — pin do Rune + patches.

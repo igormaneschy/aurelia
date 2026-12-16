@@ -17,6 +17,20 @@ const (
 	RunInterrupted RunStatus = "interrupted"
 )
 
+// DeliveryState tracks outbound delivery independently from generation.
+// A run can finish generating (RunCompleted) while delivery is still partial,
+// failed or uncertain; after a restart the two dimensions stay distinguishable.
+type DeliveryState string
+
+const (
+	DeliveryStateNone      DeliveryState = ""
+	DeliveryStatePending   DeliveryState = "pending"
+	DeliveryStateDelivered DeliveryState = "delivered"
+	DeliveryStateFailed    DeliveryState = "failed"
+	DeliveryStatePartial   DeliveryState = "partial"
+	DeliveryStateUncertain DeliveryState = "uncertain"
+)
+
 // RunRecord is the full representation of a run journal entry.
 type RunRecord struct {
 	RunID       string
@@ -67,6 +81,12 @@ type RunRecord struct {
 	// Pi session ↔ Telegram message bridge.
 	InboundMessageID  int64 // Telegram message_id that triggered this run (0 if N/A)
 	OutboundMessageID int64 // Telegram message_id of the final response; always 0 at Start, set via Update after sending
+
+	// Outbound delivery state, independent from generation. DeliveryConfirmed is
+	// the 1-based index of the last confirmed part (0 when none was confirmed).
+	DeliveryState     DeliveryState
+	DeliveryConfirmed int
+	DeliveryReason    string
 }
 
 // RunRecordRx is the full read schema for scanning rows from run_journal.
@@ -115,6 +135,11 @@ type RunUpdate struct {
 	// Pi session ↔ Telegram message bridge.
 	InboundMessageID  *int64
 	OutboundMessageID *int64
+
+	// Outbound delivery state.
+	DeliveryState     *DeliveryState
+	DeliveryConfirmed *int
+	DeliveryReason    *string
 }
 
 // RunEvent represents a single point-in-time timeline event.
@@ -145,6 +170,11 @@ type CompletionAggregates struct {
 	OutputTokens int64
 	CostUSD      float64
 	ToolCount    int
+
+	// Delivery outcome persisted atomically with the terminal completion.
+	DeliveryState     DeliveryState
+	DeliveryConfirmed int
+	DeliveryReason    string
 }
 
 // RunResult carries completion fields computed from a bridge result event.

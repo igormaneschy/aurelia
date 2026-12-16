@@ -7,33 +7,41 @@
 //! Stream chunks are coalesced in the worker and flushed every `CHUNK_FLUSH_MS` (or at
 //! the end of the turn), so a fast model does not rebuild the transcript per token.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use aurelia_ipc::{
     FileChunkPayload, FileEndPayload, FileStartPayload, GeneratedFile, HistoryMessage, IpcAttachment,
-    IpcClient, IpcError, IpcEvent, IpcMessage, ProgressPayload, ProjectStatePayload, RunInfo,
-    SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR, EVENT_FILE,
-    EVENT_FILE_CHUNK, EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY, EVENT_MESSAGE, EVENT_MODELS,
-    EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_LIST, EVENT_RUN_STATE, EVENT_SESSION_CREATED,
-    EVENT_SESSION_RENAMED, EVENT_SESSIONS, EVENT_STREAM_CHUNK, EVENT_STREAM_END,
-    MAX_ATTACHMENT_BYTES,
+    IpcClient, IpcError, IpcEvent, IpcMessage, ProgressPayload, ProjectStatePayload, RunGapPayload,
+    RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR,
+    EVENT_FILE, EVENT_FILE_CHUNK, EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY,
+    EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_GAP, EVENT_RUN_LIST,
+    EVENT_RUN_STATE, EVENT_SESSION_CREATED, EVENT_SESSION_RENAMED, EVENT_SESSIONS, EVENT_STREAM_CHUNK,
+    EVENT_STREAM_END, MAX_ATTACHMENT_BYTES,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{Notify, Semaphore};
 
 /// Coalescing window for `stream_chunk` events (the Tauri client uses 40 ms).
 pub const CHUNK_FLUSH_MS: u64 = 50;
 
 /// Upper bound for a single request/response exchange with the daemon.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Upper bound for a run_cancel request/response exchange.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Maximum number of concurrent stream/attach connections.
+const MAX_CONCURRENT_STREAMS: usize = 4;
 
 /// Upper bound for one downloaded file, mirroring the Tauri client.
 const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
@@ -591,15 +599,28 @@ pub struct FileEntry {
 pub enum Job {
     Boot,
     Open { chat_id: i64 },
-    Send { chat_id: i64, text: String, attachments: Vec<PathBuf> },
-    Cancel { chat_id: i64 },
+    Send {
+        chat_id: i64,
+        text: String,
+        attachments: Vec<PathBuf>,
+        item_id: Option<u64>,
+    },
+    Cancel {
+        chat_id: i64,
+        run_id: Option<String>,
+        item_id: Option<u64>,
+    },
     ProjectState { chat_id: i64 },
     FileList { chat_id: i64 },
     CreateSession { name: String },
     DeleteSession { chat_id: i64 },
     RenameSession { chat_id: i64, name: String },
     Models,
-    Command { chat_id: i64, text: String },
+    Command {
+        chat_id: i64,
+        text: String,
+        item_id: Option<u64>,
+    },
     Download {
         chat_id: i64,
         path: String,
@@ -620,14 +641,69 @@ pub enum UiEvent {
     },
     SessionsLoaded(Vec<SessionRow>),
     HistoryLoaded { chat_id: i64, rows: Vec<HistoryRow> },
-    StreamStarted { chat_id: i64, text: String },
-    StreamChunk { chat_id: i64, text: String },
+    StreamStarted {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        text: String,
+    },
+    StreamResumed {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        seq: u64,
+    },
+    StreamChunk {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        seq: u64,
+        text: String,
+    },
     /// Full (non-streamed) reply; replaces whatever was streamed so far.
-    StreamMessage { chat_id: i64, text: String },
-    StreamProgress { chat_id: i64, label: String },
-    StreamDone { chat_id: i64 },
-    StreamCancelled { chat_id: i64 },
-    StreamFailed { chat_id: i64, message: String, retry: String },
+    StreamMessage {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        seq: u64,
+        text: String,
+    },
+    StreamProgress {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        seq: u64,
+        label: String,
+    },
+    StreamGap {
+        chat_id: i64,
+        run_id: String,
+        seq: u64,
+        dropped: u64,
+    },
+    StreamDone {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        seq: u64,
+    },
+    StreamCancelled {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+    },
+    StreamFailed {
+        chat_id: i64,
+        item_id: Option<u64>,
+        run_id: String,
+        message: String,
+        retry: String,
+    },
+    CancelUnconfirmed {
+        chat_id: i64,
+        run_id: String,
+        message: String,
+    },
     ProjectLoaded { cwd: String, model: String },
     FileGenerated { chat_id: i64, file: FileEntry },
     FilesLoaded { chat_id: i64, files: Vec<FileEntry> },
@@ -636,7 +712,13 @@ pub enum UiEvent {
     SessionDeleted { chat_id: i64 },
     SessionRenamed { chat_id: i64, name: String },
     /// One slash command finished: `kind` mirrors the daemon's structured result.
-    CommandDone { chat_id: i64, text: String, kind: String, data: serde_json::Value },
+    CommandDone {
+        chat_id: i64,
+        item_id: Option<u64>,
+        text: String,
+        kind: String,
+        data: serde_json::Value,
+    },
     DownloadProgress { path: String, bytes: u64 },
     DownloadDone { path: String, dest: String, size: u64 },
     DownloadFailed { path: String, message: String },
@@ -652,7 +734,7 @@ pub struct Bridge {
 
 impl Bridge {
     /// Starts the worker thread. `post` runs on the UI thread for every [`UiEvent`].
-    pub fn spawn(post: impl Fn(UiEvent) + Send + Clone + 'static) -> Bridge {
+    pub fn spawn(post: impl Fn(UiEvent) + Send + Sync + Clone + 'static) -> Bridge {
         let (jobs, queue) = mpsc::unbounded_channel();
         let resolved = IpcClient::default_path();
         let socket = match &resolved {
@@ -846,22 +928,224 @@ pub fn progress_label(progress: &ProgressPayload) -> String {
     }
 }
 
-struct Worker<P: Fn(UiEvent)> {
+#[derive(Clone, Copy, Debug)]
+struct Timeouts {
+    request: Duration,
+    cancel: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self { request: REQUEST_TIMEOUT, cancel: CANCEL_TIMEOUT }
+    }
+}
+
+static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn next_request_id() -> String {
+    let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("rune-{}-{}", std::process::id(), sequence)
+}
+
+#[derive(Clone, Debug)]
+struct ActiveStreamSnapshot {
+    generation: u64,
+    item_id: Option<u64>,
+    run_id: String,
+    cancel_requested: bool,
+}
+
+struct ActiveStream {
+    generation: u64,
+    item_id: Option<u64>,
+    run_id: String,
+    last_seq: u64,
+    cancel_requested: bool,
+}
+
+#[derive(Default)]
+struct RegistryInner {
+    next_generation: u64,
+    active: HashMap<i64, ActiveStream>,
+    last_seq_by_run: HashMap<String, u64>,
+}
+
+#[derive(Clone)]
+struct RunRegistry {
+    inner: Arc<Mutex<RegistryInner>>,
+    notify: Arc<Notify>,
+}
+
+impl RunRegistry {
+    fn new() -> Self {
+        Self { inner: Arc::new(Mutex::new(RegistryInner::default())), notify: Arc::new(Notify::new()) }
+    }
+
+    fn register(&self, chat_id: i64, item_id: Option<u64>, run_id: Option<String>) -> u64 {
+        let generation = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.next_generation += 1;
+            let generation = inner.next_generation;
+            inner.active.insert(
+                chat_id,
+                ActiveStream {
+                    generation,
+                    item_id,
+                    run_id: run_id.unwrap_or_default(),
+                    last_seq: 0,
+                    cancel_requested: false,
+                },
+            );
+            generation
+        };
+        self.notify.notify_waiters();
+        generation
+    }
+
+    fn has_active(&self, chat_id: i64) -> bool {
+        self.inner.lock().unwrap().active.contains_key(&chat_id)
+    }
+
+    fn snapshot(&self, chat_id: i64) -> Option<ActiveStreamSnapshot> {
+        self.inner.lock().unwrap().active.get(&chat_id).map(|stream| ActiveStreamSnapshot {
+            generation: stream.generation,
+            item_id: stream.item_id,
+            run_id: stream.run_id.clone(),
+            cancel_requested: stream.cancel_requested,
+        })
+    }
+
+    fn is_current(&self, chat_id: i64, generation: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .get(&chat_id)
+            .is_some_and(|stream| stream.generation == generation)
+    }
+
+    fn update_run_id(&self, chat_id: i64, generation: u64, run_id: &str) -> bool {
+        if run_id.is_empty() {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Some(stream) = inner.active.get_mut(&chat_id) else { return false };
+        if stream.generation != generation {
+            return false;
+        }
+        if stream.run_id.is_empty() {
+            stream.run_id = run_id.to_owned();
+        }
+        true
+    }
+
+    fn update_seq(&self, chat_id: i64, generation: u64, seq: u64) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(stream) = inner.active.get_mut(&chat_id) else { return false };
+        if stream.generation != generation {
+            return false;
+        }
+        if seq > stream.last_seq {
+            stream.last_seq = seq;
+        }
+        if !stream.run_id.is_empty() {
+            let run_id = stream.run_id.clone();
+            let last_seq = stream.last_seq;
+            inner.last_seq_by_run.insert(run_id, last_seq);
+        }
+        true
+    }
+
+    fn last_seen_seq(&self, run_id: &str) -> Option<u64> {
+        self.inner.lock().unwrap().last_seq_by_run.get(run_id).copied()
+    }
+
+    fn mark_cancel_requested(&self, chat_id: i64, run_id: Option<&str>) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(stream) = inner.active.get_mut(&chat_id)
+            && run_id.is_none_or(|id| id.is_empty() || stream.run_id.is_empty() || stream.run_id == id)
+        {
+            stream.cancel_requested = true;
+        }
+    }
+
+    fn claim_terminal(&self, chat_id: i64, generation: u64) -> Option<ActiveStreamSnapshot> {
+        let mut inner = self.inner.lock().unwrap();
+        let matches = inner.active.get(&chat_id).is_some_and(|stream| stream.generation == generation);
+        if !matches {
+            return None;
+        }
+        let stream = inner.active.remove(&chat_id)?;
+        if !stream.run_id.is_empty() {
+            inner.last_seq_by_run.insert(stream.run_id.clone(), stream.last_seq);
+        }
+        Some(ActiveStreamSnapshot {
+            generation: stream.generation,
+            item_id: stream.item_id,
+            run_id: stream.run_id,
+            cancel_requested: stream.cancel_requested,
+        })
+    }
+
+    fn claim_terminal_for_run(&self, chat_id: i64, run_id: &str) -> Option<ActiveStreamSnapshot> {
+        let mut inner = self.inner.lock().unwrap();
+        let matches = inner.active.get(&chat_id).is_some_and(|stream| {
+            stream.run_id.is_empty() || run_id.is_empty() || stream.run_id == run_id
+        });
+        if !matches {
+            return None;
+        }
+        let stream = inner.active.remove(&chat_id)?;
+        if !stream.run_id.is_empty() {
+            inner.last_seq_by_run.insert(stream.run_id.clone(), stream.last_seq);
+        }
+        Some(ActiveStreamSnapshot {
+            generation: stream.generation,
+            item_id: stream.item_id,
+            run_id: stream.run_id,
+            cancel_requested: stream.cancel_requested,
+        })
+    }
+
+    fn notify_waiters(&self) {
+        self.notify.notify_waiters();
+    }
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    socket: String,
+    nas: bool,
+}
+
+struct Worker<P>
+where
+    P: Fn(UiEvent) + Sync + Send + Clone + 'static,
+{
     client: IpcClient,
     socket: String,
     post: P,
-    sequence: u64,
-    deferred: VecDeque<Job>,
+    registry: RunRegistry,
+    semaphore: Arc<Semaphore>,
+    timeouts: Timeouts,
 }
 
-impl<P: Fn(UiEvent)> Worker<P> {
+impl<P> Worker<P>
+where
+    P: Fn(UiEvent) + Sync + Send + Clone + 'static,
+{
     fn new(client: IpcClient, socket: String, post: P) -> Self {
+        Self::with_timeouts(client, socket, post, Timeouts::default())
+    }
+
+    fn with_timeouts(client: IpcClient, socket: String, post: P, timeouts: Timeouts) -> Self {
         Self {
             client,
             socket,
             post,
-            sequence: 0,
-            deferred: VecDeque::new(),
+            registry: RunRegistry::new(),
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS)),
+            timeouts,
         }
     }
 
@@ -869,12 +1153,10 @@ impl<P: Fn(UiEvent)> Worker<P> {
         (self.post)(event);
     }
 
-    fn next_request_id(&mut self) -> String {
-        self.sequence += 1;
-        format!("rune-{}-{}", std::process::id(), self.sequence)
+    fn endpoint(&self) -> Endpoint {
+        Endpoint { socket: self.socket.clone(), nas: self.client.uses_nas_socket() }
     }
 
-    /// Conn event for a successful dial.
     fn online(&self, latency_ms: Option<u64>) -> UiEvent {
         UiEvent::Conn {
             online: true,
@@ -895,8 +1177,6 @@ impl<P: Fn(UiEvent)> Worker<P> {
         }
     }
 
-    /// Surfaces an error without killing the UI: connection failures flip the footer,
-    /// everything else becomes a notice.
     fn report(&self, context: &str, error: &IpcError) {
         eprintln!("[aurelia-rune] {context}: {error}");
         if is_connection_error(error) {
@@ -908,10 +1188,77 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn request(&mut self, message: IpcMessage) -> Result<Vec<IpcEvent>, IpcError> {
-        match tokio::time::timeout(REQUEST_TIMEOUT, self.client.request(&message)).await {
+        match tokio::time::timeout(self.timeouts.request, self.client.request(&message)).await {
             Ok(result) => result,
             Err(_) => Err(IpcError::Server("o daemon não respondeu a tempo".to_owned())),
         }
+    }
+
+    fn spawn_send(
+        &self,
+        chat_id: i64,
+        text: String,
+        attachments: Vec<PathBuf>,
+        item_id: Option<u64>,
+    ) {
+        let generation = self.registry.register(chat_id, item_id, None);
+        let client = self.client.clone();
+        let post = self.post.clone();
+        let endpoint = self.endpoint();
+        let registry = self.registry.clone();
+        let semaphore = self.semaphore.clone();
+        let timeouts = self.timeouts;
+        tokio::spawn(stream_send_task(
+            client,
+            post,
+            endpoint,
+            registry,
+            semaphore,
+            timeouts,
+            chat_id,
+            item_id,
+            generation,
+            text,
+            attachments,
+        ));
+    }
+
+    fn spawn_attach(&self, chat_id: i64, run_id: String, after_seq: u64) {
+        let generation = self.registry.register(chat_id, None, Some(run_id.clone()));
+        let client = self.client.clone();
+        let post = self.post.clone();
+        let endpoint = self.endpoint();
+        let registry = self.registry.clone();
+        let semaphore = self.semaphore.clone();
+        let timeouts = self.timeouts;
+        tokio::spawn(stream_attach_task(
+            client,
+            post,
+            endpoint,
+            registry,
+            semaphore,
+            timeouts,
+            chat_id,
+            run_id,
+            after_seq,
+            generation,
+        ));
+    }
+
+    fn spawn_cancel(&self, chat_id: i64, requested_run_id: Option<String>, item_id: Option<u64>) {
+        let client = self.client.clone();
+        let post = self.post.clone();
+        let registry = self.registry.clone();
+        let timeouts = self.timeouts;
+        tokio::spawn(cancel_task(
+            client,
+            post,
+            registry,
+            timeouts,
+            chat_id,
+            requested_run_id,
+            item_id,
+        ));
     }
 
     async fn run(mut self, mut jobs: UnboundedReceiver<Job>) {
@@ -921,27 +1268,26 @@ impl<P: Fn(UiEvent)> Worker<P> {
             self.client.uses_nas_socket()
         );
         loop {
-            let job = match self.deferred.pop_front() {
+            let job = match jobs.recv().await {
                 Some(job) => job,
-                None => match jobs.recv().await {
-                    Some(job) => job,
-                    None => return,
-                },
+                None => return,
             };
             match job {
                 Job::Boot => self.boot().await,
                 Job::Open { chat_id } => self.open(chat_id).await,
                 Job::ProjectState { chat_id } => self.project_state(chat_id).await,
                 Job::FileList { chat_id } => self.file_list(chat_id).await,
-                Job::Send { chat_id, text, attachments } => {
-                    self.stream_turn(&mut jobs, chat_id, text, attachments).await
+                Job::Send { chat_id, text, attachments, item_id } => {
+                    self.spawn_send(chat_id, text, attachments, item_id);
                 }
-                Job::Cancel { chat_id } => self.cancel(chat_id).await,
+                Job::Cancel { chat_id, run_id, item_id } => {
+                    self.spawn_cancel(chat_id, run_id, item_id);
+                }
                 Job::CreateSession { name } => self.create_session(name).await,
                 Job::DeleteSession { chat_id } => self.delete_session(chat_id).await,
                 Job::RenameSession { chat_id, name } => self.rename_session(chat_id, name).await,
                 Job::Models => self.models().await,
-                Job::Command { chat_id, text } => self.command(chat_id, text).await,
+                Job::Command { chat_id, text, item_id } => self.command(chat_id, text, item_id).await,
                 Job::Download { chat_id, path, dest, confirmed } => {
                     self.download(chat_id, path, dest, confirmed).await
                 }
@@ -962,7 +1308,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
             }
         }
 
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self.request(IpcMessage::sessions(request_id)).await {
             Ok(events) => events,
             Err(error) => return self.report("sessions", &error),
@@ -972,16 +1318,25 @@ impl<P: Fn(UiEvent)> Worker<P> {
             Err(message) => return self.emit(UiEvent::Failed { message }),
         };
 
-        let mut busy_chat = None;
-        if let Some(first) = sessions.first() {
-            let request_id = self.next_request_id();
-            let runs = self
-                .request(IpcMessage::run_list(first.chat_id, user_id(), request_id))
-                .await
-                .ok()
-                .and_then(|events| parse_event::<Vec<RunInfo>>(&events, EVENT_RUN_LIST).ok());
-            if runs.is_some_and(|runs| runs.iter().any(|run| run.state == "running")) {
-                busy_chat = Some(first.chat_id);
+        let mut busy = HashSet::new();
+        let mut running = Vec::new();
+        for session in &sessions {
+            let request_id = next_request_id();
+            let runs = match tokio::time::timeout(
+                self.timeouts.request,
+                self.client.request(&IpcMessage::run_list(session.chat_id, user_id(), request_id)),
+            )
+            .await
+            {
+                Ok(Ok(events)) => parse_event::<Vec<RunInfo>>(&events, EVENT_RUN_LIST).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if let Some(run) = runs.iter().find(|run| run.state == "running" || run.state == "starting") {
+                busy.insert(session.chat_id);
+                if !self.registry.has_active(session.chat_id) {
+                    let after_seq = self.registry.last_seen_seq(&run.run_id).unwrap_or(0);
+                    running.push((session.chat_id, run.run_id.clone(), after_seq));
+                }
             }
         }
 
@@ -989,7 +1344,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
         let rows = sessions
             .into_iter()
             .map(|session| SessionRow {
-                busy: busy_chat == Some(session.chat_id),
+                busy: busy.contains(&session.chat_id),
                 chat_id: session.chat_id,
                 title: if session.name.is_empty() {
                     format!("Sessão {}", session.chat_id)
@@ -1003,10 +1358,16 @@ impl<P: Fn(UiEvent)> Worker<P> {
             })
             .collect();
         self.emit(UiEvent::SessionsLoaded(rows));
+        for (chat_id, run_id, after_seq) in running {
+            if self.registry.has_active(chat_id) {
+                continue;
+            }
+            self.spawn_attach(chat_id, run_id, after_seq);
+        }
     }
 
     async fn open(&mut self, chat_id: i64) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::history(chat_id, user_id(), request_id))
             .await
@@ -1031,7 +1392,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn project_state(&mut self, chat_id: i64) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::project_state(chat_id, user_id(), request_id))
             .await
@@ -1049,7 +1410,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn file_list(&mut self, chat_id: i64) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::file_list(chat_id, user_id(), request_id))
             .await
@@ -1066,221 +1427,8 @@ impl<P: Fn(UiEvent)> Worker<P> {
         }
     }
 
-    async fn cancel(&mut self, chat_id: i64) {
-        eprintln!("[aurelia-rune] run_cancel chat={chat_id}");
-        let request_id = self.next_request_id();
-        let message = IpcMessage::run_cancel(chat_id, user_id(), None, request_id);
-        match tokio::time::timeout(Duration::from_secs(5), self.client.request(&message)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => eprintln!("[aurelia-rune] run_cancel falhou: {error}"),
-            Err(_) => eprintln!("[aurelia-rune] run_cancel sem resposta a tempo"),
-        }
-    }
-
-    async fn stream_turn(
-        &mut self,
-        jobs: &mut UnboundedReceiver<Job>,
-        chat_id: i64,
-        text: String,
-        attachment_paths: Vec<PathBuf>,
-    ) {
-        let retry = text.clone();
-        let attachments = match self.prepare_attachments(&attachment_paths).await {
-            Ok(attachments) => attachments,
-            Err(message) => {
-                self.emit(UiEvent::StreamFailed { chat_id, message, retry });
-                return;
-            }
-        };
-        let request_id = self.next_request_id();
-        let message = IpcMessage::send(chat_id, user_id(), text.clone(), vec![], attachments, request_id);
-        let mut stream = match self.client.send(&message).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                self.report("send", &error);
-                self.emit(UiEvent::StreamFailed {
-                    chat_id,
-                    message: short_error(&error.to_string()),
-                    retry,
-                });
-                return;
-            }
-        };
-        eprintln!(
-            "[aurelia-rune] send chat={} bytes={}",
-            chat_id,
-            text.len()
-        );
-        self.emit(UiEvent::StreamStarted { chat_id, text });
-
-        let mut pending = String::new();
-        let mut timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
-
-        loop {
-            tokio::select! {
-                incoming = jobs.recv() => {
-                    match incoming {
-                        Some(Job::Cancel { chat_id: target }) if target == chat_id => {
-                            self.flush(chat_id, &mut pending);
-                            self.cancel(chat_id).await;
-                            self.emit(UiEvent::StreamCancelled { chat_id });
-                            return;
-                        }
-                        Some(job) => self.deferred.push_back(job),
-                        None => {
-                            self.flush(chat_id, &mut pending);
-                            self.cancel(chat_id).await;
-                            return;
-                        }
-                    }
-                }
-                _ = async {
-                    match timer.as_mut() {
-                        Some(sleep) => sleep.as_mut().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    timer = None;
-                    self.flush(chat_id, &mut pending);
-                }
-                next = stream.next() => {
-                    let event = match next {
-                        Ok(Some(event)) => event,
-                        Ok(None) => {
-                            self.flush(chat_id, &mut pending);
-                            self.emit(UiEvent::StreamFailed {
-                                chat_id,
-                                message: "A conexão com o daemon foi encerrada.".to_owned(),
-                                retry,
-                            });
-                            return;
-                        }
-                        Err(error) => {
-                            self.flush(chat_id, &mut pending);
-                            self.report("stream", &error);
-                            self.emit(UiEvent::StreamFailed {
-                                chat_id,
-                                message: short_error(&error.to_string()),
-                                retry,
-                            });
-                            return;
-                        }
-                    };
-
-                    match event.msg_type.as_str() {
-                        EVENT_ACK => {}
-                        EVENT_STREAM_CHUNK => {
-                            pending.push_str(&event.body);
-                            if timer.is_none() {
-                                timer = Some(Box::pin(tokio::time::sleep(Duration::from_millis(
-                                    CHUNK_FLUSH_MS,
-                                ))));
-                            }
-                        }
-                        EVENT_MESSAGE => {
-                            // The daemon answers short replies with a full message instead of
-                            // chunks; it is the canonical text and replaces anything streamed.
-                            pending.clear();
-                            timer = None;
-                            if !event.body.is_empty() {
-                                self.emit(UiEvent::StreamMessage { chat_id, text: event.body.clone() });
-                            }
-                        }
-                        EVENT_PROGRESS => {
-                            if let Ok(progress) = serde_json::from_str::<ProgressPayload>(&event.body) {
-                                let label = progress_label(&progress);
-                                self.emit(UiEvent::StreamProgress { chat_id, label });
-                            }
-                        }
-                        EVENT_FILE => {
-                            if let Some(generated) = file_generated_event(chat_id, &event.body) {
-                                self.emit(generated);
-                            }
-                        }
-                        EVENT_RUN_STATE => {
-                            let state: serde_json::Value =
-                                serde_json::from_str(&event.body).unwrap_or_default();
-                            match state["state"].as_str().unwrap_or_default() {
-                                "cancelled" | "canceled" => {
-                                    self.flush(chat_id, &mut pending);
-                                    self.emit(UiEvent::StreamCancelled { chat_id });
-                                    return;
-                                }
-                                "failed" => {
-                                    self.flush(chat_id, &mut pending);
-                                    let message = state["error"]
-                                        .as_str()
-                                        .filter(|error| !error.is_empty())
-                                        .unwrap_or("erro desconhecido do daemon");
-                                    self.emit(UiEvent::StreamFailed {
-                                        chat_id,
-                                        message: short_error(message),
-                                        retry,
-                                    });
-                                    return;
-                                }
-                                _ => {}
-                            }
-                        }
-                        EVENT_STREAM_END => {
-                            self.flush(chat_id, &mut pending);
-                            self.emit(UiEvent::StreamDone { chat_id });
-                            return;
-                        }
-                        EVENT_ERROR => {
-                            self.flush(chat_id, &mut pending);
-                            let message = if event.error.is_empty() {
-                                "erro desconhecido do daemon".to_owned()
-                            } else {
-                                event.error.clone()
-                            };
-                            self.emit(UiEvent::StreamFailed {
-                                chat_id,
-                                message: short_error(&message),
-                                retry,
-                            });
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-
-    /// Attachments for a send: the NAS socket uploads in chunks, the local socket sends paths.
-    async fn prepare_attachments(&mut self, paths: &[PathBuf]) -> Result<Vec<IpcAttachment>, String> {
-        let mut attachments = Vec::new();
-        for path in paths {
-            let name = attachment_name(path);
-            if self.client.uses_nas_socket() {
-                let size = tokio::fs::metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
-                if size as usize > MAX_ATTACHMENT_BYTES {
-                    return Err(short_error(&format!("Arquivo {name} passou de 25 MB")));
-                }
-                let upload_id = self
-                    .client
-                    .upload_file(&name, "document", "application/octet-stream", path)
-                    .await
-                    .map_err(|error| short_error(&error.to_string()))?;
-                attachments.push(IpcAttachment {
-                    upload_id: Some(upload_id),
-                    path: String::new(),
-                    name: Some(name),
-                });
-            } else {
-                attachments.push(IpcAttachment {
-                    upload_id: None,
-                    path: path.display().to_string(),
-                    name: Some(name),
-                });
-            }
-        }
-        Ok(attachments)
-    }
-
     async fn create_session(&mut self, name: String) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::session_create(name.clone(), request_id))
             .await
@@ -1298,7 +1446,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn delete_session(&mut self, chat_id: i64) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         match self
             .request(IpcMessage::session_delete(chat_id, request_id))
             .await
@@ -1309,7 +1457,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn rename_session(&mut self, chat_id: i64, name: String) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::session_rename(chat_id, name.clone(), request_id))
             .await
@@ -1327,7 +1475,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
     }
 
     async fn models(&mut self) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::models(user_id(), request_id))
             .await
@@ -1347,8 +1495,8 @@ impl<P: Fn(UiEvent)> Worker<P> {
         }
     }
 
-    async fn command(&mut self, chat_id: i64, text: String) {
-        let request_id = self.next_request_id();
+    async fn command(&mut self, chat_id: i64, text: String, item_id: Option<u64>) {
+        let request_id = next_request_id();
         let events = match self
             .request(IpcMessage::command(chat_id, user_id(), text, request_id))
             .await
@@ -1358,6 +1506,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
                 self.report("command", &error);
                 self.emit(UiEvent::CommandDone {
                     chat_id,
+                    item_id,
                     text: short_error(&error.to_string()),
                     kind: "error".to_owned(),
                     data: serde_json::Value::Null,
@@ -1389,13 +1538,13 @@ impl<P: Fn(UiEvent)> Worker<P> {
         let kind = if payload.kind.is_empty() { "text".to_owned() } else { payload.kind };
         self.emit(UiEvent::CommandDone {
             chat_id,
+            item_id,
             text: payload.text,
             kind,
             data: payload.data.unwrap_or(serde_json::Value::Null),
         });
     }
 
-    /// Streams a daemon file into dest, publishing only after validation and atomic rename.
     async fn download(
         &mut self,
         chat_id: i64,
@@ -1403,7 +1552,7 @@ impl<P: Fn(UiEvent)> Worker<P> {
         dest: PathBuf,
         confirmed: DestinationSnapshot,
     ) {
-        let request_id = self.next_request_id();
+        let request_id = next_request_id();
         let message = IpcMessage::file_download(chat_id, user_id(), path.clone(), request_id);
         let mut stream = match self.client.send(&message).await {
             Ok(stream) => stream,
@@ -1455,16 +1604,745 @@ impl<P: Fn(UiEvent)> Worker<P> {
             }
         }
     }
+}
 
-    fn flush(&self, chat_id: i64, pending: &mut String) {
-        if pending.is_empty() {
-            return;
+fn report_task_error<P>(post: &P, endpoint: &Endpoint, context: &str, error: &IpcError)
+where
+    P: Fn(UiEvent) + Sync,
+{
+    eprintln!("[aurelia-rune] {context}: {error}");
+    let message = short_error(&error.to_string());
+    if is_connection_error(error) {
+        post(UiEvent::Conn {
+            online: false,
+            socket: endpoint.socket.clone(),
+            nas: endpoint.nas,
+            latency_ms: None,
+            error: Some(message.clone()),
+        });
+    }
+    post(UiEvent::Failed { message });
+}
+
+async fn prepare_attachments(
+    client: &IpcClient,
+    paths: &[PathBuf],
+) -> Result<Vec<IpcAttachment>, String> {
+    let mut attachments = Vec::new();
+    for path in paths {
+        let name = attachment_name(path);
+        if client.uses_nas_socket() {
+            let size = tokio::fs::metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
+            if size as usize > MAX_ATTACHMENT_BYTES {
+                return Err(short_error(&format!("Arquivo {name} passou de 25 MB")));
+            }
+            let upload_id = client
+                .upload_file(&name, "document", "application/octet-stream", path)
+                .await
+                .map_err(|error| short_error(&error.to_string()))?;
+            attachments.push(IpcAttachment {
+                upload_id: Some(upload_id),
+                path: String::new(),
+                name: Some(name),
+            });
+        } else {
+            attachments.push(IpcAttachment {
+                upload_id: None,
+                path: path.display().to_string(),
+                name: Some(name),
+            });
         }
-        let text = std::mem::take(pending);
-        self.emit(UiEvent::StreamChunk { chat_id, text });
+    }
+    Ok(attachments)
+}
+
+async fn fetch_history_rows(
+    client: &IpcClient,
+    chat_id: i64,
+    timeout: Duration,
+) -> Result<Vec<HistoryRow>, String> {
+    let request_id = next_request_id();
+    let request = IpcMessage::history(chat_id, user_id(), request_id);
+    let events = match tokio::time::timeout(timeout, client.request(&request)).await {
+        Ok(Ok(events)) => events,
+        Ok(Err(error)) => return Err(short_error(&error.to_string())),
+        Err(_) => return Err("tempo esgotado ao atualizar histórico".to_owned()),
+    };
+    let messages: Vec<HistoryMessage> = parse_event(&events, EVENT_HISTORY)?;
+    Ok(messages
+        .into_iter()
+        .filter(|message| !message.text.trim().is_empty())
+        .map(|message| HistoryRow { user: message.sender == "user", text: message.text })
+        .collect())
+}
+
+async fn refresh_history<P>(client: &IpcClient, post: &P, chat_id: i64, timeout: Duration)
+where
+    P: Fn(UiEvent) + Sync,
+{
+    match fetch_history_rows(client, chat_id, timeout).await {
+        Ok(rows) => post(UiEvent::HistoryLoaded { chat_id, rows }),
+        Err(error) => eprintln!("[aurelia-rune] atualização de histórico falhou: {error}"),
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CancelState {
+    Cancelled,
+    Running,
+    Other(String),
+    Unknown,
+}
+
+async fn query_run_state(
+    client: &IpcClient,
+    chat_id: i64,
+    run_id: &str,
+    timeout: Duration,
+) -> CancelState {
+    let request = IpcMessage::run_list(chat_id, user_id(), next_request_id());
+    let events = match tokio::time::timeout(timeout, client.request(&request)).await {
+        Ok(Ok(events)) => events,
+        _ => return CancelState::Unknown,
+    };
+    let runs: Vec<RunInfo> = match parse_event(&events, EVENT_RUN_LIST) {
+        Ok(runs) => runs,
+        Err(_) => return CancelState::Unknown,
+    };
+    let chosen = if !run_id.is_empty() {
+        runs.iter()
+            .find(|run| run.run_id == run_id)
+            .or_else(|| runs.iter().find(|run| run.state == "running" || run.state == "starting"))
+    } else {
+        runs.iter()
+            .find(|run| run.state == "running" || run.state == "starting")
+            .or_else(|| runs.first())
+    };
+    match chosen.map(|run| run.state.as_str()) {
+        Some("cancelled") | Some("canceled") => CancelState::Cancelled,
+        Some("running") | Some("starting") => CancelState::Running,
+        Some(other) => CancelState::Other(other.to_owned()),
+        None => CancelState::Other("none".to_owned()),
+    }
+}
+
+async fn confirm_cancel<P>(
+    client: &IpcClient,
+    post: &P,
+    registry: &RunRegistry,
+    timeout: Duration,
+    chat_id: i64,
+    run_id: &str,
+    item_id: Option<u64>,
+) where
+    P: Fn(UiEvent) + Sync,
+{
+    match query_run_state(client, chat_id, run_id, timeout).await {
+        CancelState::Cancelled => {
+            let snapshot = registry.claim_terminal_for_run(chat_id, run_id);
+            let (event_item_id, event_run_id) = match snapshot {
+                Some(snapshot) => (
+                    snapshot.item_id.or(item_id),
+                    if snapshot.run_id.is_empty() { run_id.to_owned() } else { snapshot.run_id },
+                ),
+                None => (item_id, run_id.to_owned()),
+            };
+            post(UiEvent::StreamCancelled {
+                chat_id,
+                item_id: event_item_id,
+                run_id: event_run_id,
+            });
+            registry.notify_waiters();
+        }
+        CancelState::Running => post(UiEvent::CancelUnconfirmed {
+            chat_id,
+            run_id: run_id.to_owned(),
+            message: "Cancelamento não confirmado: a execução continua.".to_owned(),
+        }),
+        CancelState::Other(state) => post(UiEvent::CancelUnconfirmed {
+            chat_id,
+            run_id: run_id.to_owned(),
+            message: format!("Cancelamento não confirmado: a execução já terminou ({state})."),
+        }),
+        CancelState::Unknown => post(UiEvent::CancelUnconfirmed {
+            chat_id,
+            run_id: run_id.to_owned(),
+            message: "Cancelamento não confirmado: não foi possível consultar o estado da execução."
+                .to_owned(),
+        }),
+    }
+}
+
+async fn cancel_task<P>(
+    client: IpcClient,
+    post: P,
+    registry: RunRegistry,
+    timeouts: Timeouts,
+    chat_id: i64,
+    requested_run_id: Option<String>,
+    item_id: Option<u64>,
+) where
+    P: Fn(UiEvent) + Sync,
+{
+    let snapshot = registry.snapshot(chat_id);
+    let run_id = requested_run_id
+        .filter(|run_id| !run_id.is_empty())
+        .or_else(|| snapshot.as_ref().map(|s| s.run_id.clone()).filter(|id| !id.is_empty()))
+        .unwrap_or_default();
+    if let Some(snapshot) = &snapshot
+        && snapshot.run_id.is_empty()
+        && !run_id.is_empty()
+    {
+        registry.update_run_id(chat_id, snapshot.generation, &run_id);
+    }
+    registry.mark_cancel_requested(chat_id, if run_id.is_empty() { None } else { Some(run_id.as_str()) });
+    eprintln!("[aurelia-rune] run_cancel chat={chat_id} run={run_id}");
+    let message = IpcMessage::run_cancel(
+        chat_id,
+        user_id(),
+        if run_id.is_empty() { None } else { Some(run_id.clone()) },
+        next_request_id(),
+    );
+    let mut accepted = false;
+    match tokio::time::timeout(timeouts.cancel, client.request(&message)).await {
+        Ok(Ok(events)) => {
+            let text = events
+                .iter()
+                .filter(|event| event.msg_type == EVENT_MESSAGE)
+                .map(|event| event.body.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if text.contains("nenhuma execução ativa") || text.contains("nenhuma execucao ativa") {
+                eprintln!("[aurelia-rune] run_cancel: nenhuma execução ativa");
+            } else {
+                accepted = true;
+            }
+        }
+        Ok(Err(error)) => eprintln!("[aurelia-rune] run_cancel falhou: {error}"),
+        Err(_) => eprintln!("[aurelia-rune] run_cancel sem resposta a tempo"),
+    }
+    if accepted {
+        let deadline = Instant::now() + timeouts.cancel;
+        loop {
+            if registry.snapshot(chat_id).is_none() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    confirm_cancel(
+        &client,
+        &post,
+        &registry,
+        timeouts.request,
+        chat_id,
+        &run_id,
+        item_id,
+    )
+    .await;
+}
+
+fn flush_pending<P>(
+    post: &P,
+    chat_id: i64,
+    item_id: Option<u64>,
+    run_id: &str,
+    seq: u64,
+    pending: &mut String,
+) where
+    P: Fn(UiEvent) + Sync,
+{
+    if pending.is_empty() {
+        return;
+    }
+    let text = std::mem::take(pending);
+    post(UiEvent::StreamChunk {
+        chat_id,
+        item_id,
+        run_id: run_id.to_owned(),
+        seq,
+        text,
+    });
+}
+
+async fn finish_disconnected<P>(
+    client: &IpcClient,
+    post: &P,
+    registry: &RunRegistry,
+    timeout: Duration,
+    chat_id: i64,
+    item_id: Option<u64>,
+    generation: u64,
+    run_id: String,
+    retry: String,
+    fallback_message: String,
+) where
+    P: Fn(UiEvent) + Sync,
+{
+    let cancel_requested = registry
+        .snapshot(chat_id)
+        .is_some_and(|snapshot| snapshot.cancel_requested);
+    if cancel_requested && !run_id.is_empty() {
+        match query_run_state(client, chat_id, &run_id, timeout).await {
+            CancelState::Cancelled => {
+                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                    post(UiEvent::StreamCancelled {
+                        chat_id,
+                        item_id: snapshot.item_id.or(item_id),
+                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                    });
+                }
+                registry.notify_waiters();
+                return;
+            }
+            CancelState::Running => post(UiEvent::CancelUnconfirmed {
+                chat_id,
+                run_id: run_id.clone(),
+                message: "Cancelamento não confirmado: a execução continua.".to_owned(),
+            }),
+            CancelState::Other(state) => post(UiEvent::CancelUnconfirmed {
+                chat_id,
+                run_id: run_id.clone(),
+                message: format!("Cancelamento não confirmado: a execução já terminou ({state})."),
+            }),
+            CancelState::Unknown => post(UiEvent::CancelUnconfirmed {
+                chat_id,
+                run_id: run_id.clone(),
+                message: "Cancelamento não confirmado: não foi possível consultar o estado da execução."
+                    .to_owned(),
+            }),
+        }
+    }
+    if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+        post(UiEvent::StreamFailed {
+            chat_id,
+            item_id: snapshot.item_id.or(item_id),
+            run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+            message: fallback_message,
+            retry,
+        });
+    }
+    registry.notify_waiters();
+}
+
+async fn stream_send_task<P>(
+    client: IpcClient,
+    post: P,
+    endpoint: Endpoint,
+    registry: RunRegistry,
+    semaphore: Arc<Semaphore>,
+    timeouts: Timeouts,
+    chat_id: i64,
+    item_id: Option<u64>,
+    generation: u64,
+    text: String,
+    attachment_paths: Vec<PathBuf>,
+) where
+    P: Fn(UiEvent) + Sync + Send + Clone + 'static,
+{
+    let _permit = match semaphore.acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => return,
+    };
+    if !registry.is_current(chat_id, generation) {
+        return;
+    }
+    let retry = text.clone();
+    let attachments = match prepare_attachments(&client, &attachment_paths).await {
+        Ok(attachments) => attachments,
+        Err(message) => {
+            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                post(UiEvent::StreamFailed {
+                    chat_id,
+                    item_id: snapshot.item_id.or(item_id),
+                    run_id: snapshot.run_id,
+                    message,
+                    retry,
+                });
+            }
+            registry.notify_waiters();
+            return;
+        }
+    };
+    let message = IpcMessage::send(chat_id, user_id(), text.clone(), vec![], attachments, next_request_id());
+    let stream = match client.send(&message).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            report_task_error(&post, &endpoint, "send", &error);
+            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                post(UiEvent::StreamFailed {
+                    chat_id,
+                    item_id: snapshot.item_id.or(item_id),
+                    run_id: snapshot.run_id,
+                    message: short_error(&error.to_string()),
+                    retry,
+                });
+            }
+            registry.notify_waiters();
+            return;
+        }
+    };
+    if !registry.is_current(chat_id, generation) {
+        return;
+    }
+    eprintln!("[aurelia-rune] send chat={} bytes={}", chat_id, text.len());
+    post(UiEvent::StreamStarted {
+        chat_id,
+        item_id,
+        run_id: String::new(),
+        text,
+    });
+    stream_loop(
+        client,
+        post,
+        endpoint,
+        registry,
+        timeouts,
+        stream,
+        chat_id,
+        item_id,
+        generation,
+        String::new(),
+        0,
+        retry,
+        false,
+    )
+    .await;
+}
+
+async fn stream_attach_task<P>(
+    client: IpcClient,
+    post: P,
+    endpoint: Endpoint,
+    registry: RunRegistry,
+    semaphore: Arc<Semaphore>,
+    timeouts: Timeouts,
+    chat_id: i64,
+    run_id: String,
+    after_seq: u64,
+    generation: u64,
+) where
+    P: Fn(UiEvent) + Sync + Send + Clone + 'static,
+{
+    let _permit = match semaphore.acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => return,
+    };
+    if !registry.is_current(chat_id, generation) {
+        return;
+    }
+    let message = IpcMessage::run_attach(chat_id, user_id(), run_id.clone(), after_seq, next_request_id());
+    let stream = match client.send(&message).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            report_task_error(&post, &endpoint, "run_attach", &error);
+            if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                post(UiEvent::StreamFailed {
+                    chat_id,
+                    item_id: snapshot.item_id,
+                    run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                    message: short_error(&error.to_string()),
+                    retry: String::new(),
+                });
+            }
+            registry.notify_waiters();
+            return;
+        }
+    };
+    if !registry.is_current(chat_id, generation) {
+        return;
+    }
+    eprintln!("[aurelia-rune] run_attach chat={chat_id} run={run_id} after_seq={after_seq}");
+    post(UiEvent::StreamResumed {
+        chat_id,
+        item_id: None,
+        run_id: run_id.clone(),
+        seq: after_seq,
+    });
+    stream_loop(
+        client,
+        post,
+        endpoint,
+        registry,
+        timeouts,
+        stream,
+        chat_id,
+        None,
+        generation,
+        run_id,
+        after_seq,
+        String::new(),
+        true,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_loop<P>(
+    client: IpcClient,
+    post: P,
+    endpoint: Endpoint,
+    registry: RunRegistry,
+    timeouts: Timeouts,
+    mut stream: aurelia_ipc::EventStream,
+    chat_id: i64,
+    item_id: Option<u64>,
+    generation: u64,
+    mut run_id: String,
+    mut last_seq: u64,
+    retry: String,
+    _attach_mode: bool,
+) where
+    P: Fn(UiEvent) + Sync + Send + Clone + 'static,
+{
+    let mut pending = String::new();
+    let mut timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    loop {
+        tokio::select! {
+            _ = registry.notify.notified() => {
+                if !registry.is_current(chat_id, generation) {
+                    pending.clear();
+                    return;
+                }
+            }
+            _ = async {
+                match timer.as_mut() {
+                    Some(sleep) => sleep.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                timer = None;
+                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+            }
+            next = stream.next() => {
+                let event = match next {
+                    Ok(Some(event)) => event,
+                    Ok(None) => {
+                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        finish_disconnected(
+                            &client,
+                            &post,
+                            &registry,
+                            timeouts.request,
+                            chat_id,
+                            item_id,
+                            generation,
+                            run_id,
+                            retry,
+                            "A conexão com o daemon foi encerrada.".to_owned(),
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(error) => {
+                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        report_task_error(&post, &endpoint, "stream", &error);
+                        finish_disconnected(
+                            &client,
+                            &post,
+                            &registry,
+                            timeouts.request,
+                            chat_id,
+                            item_id,
+                            generation,
+                            run_id,
+                            retry,
+                            short_error(&error.to_string()),
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                if !registry.is_current(chat_id, generation) {
+                    pending.clear();
+                    return;
+                }
+                if event.msg_type == EVENT_RUN_GAP {
+                    let payload: RunGapPayload = serde_json::from_str(&event.body).unwrap_or_default();
+                    if run_id.is_empty() && !event.run_id.is_empty() {
+                        run_id = event.run_id.clone();
+                        registry.update_run_id(chat_id, generation, &run_id);
+                    }
+                    let dropped = payload.dropped;
+                    post(UiEvent::StreamGap {
+                        chat_id,
+                        run_id: run_id.clone(),
+                        seq: event.seq,
+                        dropped,
+                    });
+                    last_seq = last_seq.saturating_add(dropped);
+                    registry.update_seq(chat_id, generation, last_seq);
+                    refresh_history(&client, &post, chat_id, timeouts.request).await;
+                    continue;
+                }
+                if !event.run_id.is_empty() {
+                    if run_id.is_empty() {
+                        run_id = event.run_id.clone();
+                        registry.update_run_id(chat_id, generation, &run_id);
+                    } else if run_id != event.run_id {
+                        continue;
+                    }
+                }
+                let seq = event.seq;
+                if seq > 0 {
+                    if last_seq > 0 && seq <= last_seq {
+                        continue;
+                    }
+                    if seq > last_seq + 1 {
+                        let dropped = seq - last_seq - 1;
+                        post(UiEvent::StreamGap {
+                            chat_id,
+                            run_id: run_id.clone(),
+                            seq,
+                            dropped,
+                        });
+                        refresh_history(&client, &post, chat_id, timeouts.request).await;
+                    }
+                    last_seq = seq;
+                    registry.update_seq(chat_id, generation, last_seq);
+                }
+                match event.msg_type.as_str() {
+                    EVENT_ACK => {}
+                    EVENT_STREAM_CHUNK => {
+                        pending.push_str(&event.body);
+                        if timer.is_none() {
+                            timer = Some(Box::pin(tokio::time::sleep(Duration::from_millis(
+                                CHUNK_FLUSH_MS,
+                            ))));
+                        }
+                    }
+                    EVENT_MESSAGE => {
+                        pending.clear();
+                        timer = None;
+                        if !event.body.is_empty() {
+                            post(UiEvent::StreamMessage {
+                                chat_id,
+                                item_id,
+                                run_id: run_id.clone(),
+                                seq,
+                                text: event.body.clone(),
+                            });
+                        }
+                    }
+                    EVENT_PROGRESS => {
+                        if let Ok(progress) = serde_json::from_str::<ProgressPayload>(&event.body) {
+                            post(UiEvent::StreamProgress {
+                                chat_id,
+                                item_id,
+                                run_id: run_id.clone(),
+                                seq,
+                                label: progress_label(&progress),
+                            });
+                        }
+                    }
+                    EVENT_FILE => {
+                        if let Some(generated) = file_generated_event(chat_id, &event.body) {
+                            post(generated);
+                        }
+                    }
+                    EVENT_RUN_STATE => {
+                        let state: RunStatePayload = serde_json::from_str(&event.body).unwrap_or_default();
+                        if state.chat_id != 0 && state.chat_id != chat_id {
+                            continue;
+                        }
+                        if !state.run_id.is_empty() {
+                            if run_id.is_empty() {
+                                run_id = state.run_id.clone();
+                                registry.update_run_id(chat_id, generation, &run_id);
+                            } else if run_id != state.run_id {
+                                continue;
+                            }
+                        }
+                        match state.state.as_str() {
+                            "cancelled" | "canceled" => {
+                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                                    post(UiEvent::StreamCancelled {
+                                        chat_id,
+                                        item_id: snapshot.item_id.or(item_id),
+                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                                    });
+                                }
+                                registry.notify_waiters();
+                                return;
+                            }
+                            "failed" => {
+                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                let message = if state.error.is_empty() {
+                                    "erro desconhecido do daemon".to_owned()
+                                } else {
+                                    short_error(&state.error)
+                                };
+                                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                                    post(UiEvent::StreamFailed {
+                                        chat_id,
+                                        item_id: snapshot.item_id.or(item_id),
+                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                                        message,
+                                        retry,
+                                    });
+                                }
+                                registry.notify_waiters();
+                                return;
+                            }
+                            "completed" => {
+                                flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                                if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                                    post(UiEvent::StreamDone {
+                                        chat_id,
+                                        item_id: snapshot.item_id.or(item_id),
+                                        run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                                        seq: last_seq,
+                                    });
+                                }
+                                registry.notify_waiters();
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    EVENT_STREAM_END => {
+                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                            post(UiEvent::StreamDone {
+                                chat_id,
+                                item_id: snapshot.item_id.or(item_id),
+                                run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                                seq: last_seq,
+                            });
+                        }
+                        registry.notify_waiters();
+                        return;
+                    }
+                    EVENT_ERROR => {
+                        flush_pending(&post, chat_id, item_id, &run_id, last_seq, &mut pending);
+                        let message = if event.error.is_empty() {
+                            "erro desconhecido do daemon".to_owned()
+                        } else {
+                            short_error(&event.error)
+                        };
+                        if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
+                            post(UiEvent::StreamFailed {
+                                chat_id,
+                                item_id: snapshot.item_id.or(item_id),
+                                run_id: if snapshot.run_id.is_empty() { run_id } else { snapshot.run_id },
+                                message,
+                                retry,
+                            });
+                        }
+                        registry.notify_waiters();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2183,5 +3061,750 @@ mod tests {
         assert!(message.contains("file_end inválido"), "{message}");
         assert_eq!(fs::read(&dest).unwrap(), b"original");
         assert_eq!(dir_entries(&dir.0), vec!["saida.bin"]);
+    }
+
+    #[test]
+    fn history_for_another_session_is_not_blocked_by_an_active_stream() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc as std_mpsc;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            % 1_000_000;
+        let dir = PathBuf::from(format!("/private/tmp/ar-b-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("aurelia.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (release_tx, release_rx) = std_mpsc::channel::<()>();
+        let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+        let server = std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(stream) = incoming else { break };
+                let release_rx = release_rx.clone();
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut line = String::new();
+                    let _ = BufReader::new(&stream).read_line(&mut line);
+                    let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else { return };
+                    match request["type"].as_str().unwrap_or_default() {
+                        "send" => {
+                            // Hold the stream open until the test releases it.
+                            let _ = release_rx.lock().unwrap().recv();
+                            let run_id = "run-a";
+                            let _ = writer.write_all(
+                                format!("{{\"type\":\"stream_chunk\",\"body\":\"ok\",\"run_id\":\"{run_id}\",\"seq\":1}}\n").as_bytes(),
+                            );
+                            let _ = writer.write_all(
+                                format!("{{\"type\":\"run_state\",\"body\":\"{{\\\"run_id\\\":\\\"{run_id}\\\",\\\"chat_id\\\":-9000001,\\\"state\\\":\\\"completed\\\"}}\",\"run_id\":\"{run_id}\",\"seq\":2}}\n").as_bytes(),
+                            );
+                            let _ = writer.write_all(
+                                format!("{{\"type\":\"stream_end\",\"done\":true,\"run_id\":\"{run_id}\",\"seq\":3}}\n").as_bytes(),
+                            );
+                        }
+                        "history" => {
+                            let _ = writer.write_all(b"{\"type\":\"history\",\"body\":\"[]\"}\n");
+                            let _ = writer.write_all(b"{\"type\":\"stream_end\",\"done\":true}\n");
+                        }
+                        _ => {
+                            let _ = writer.write_all(b"{\"type\":\"stream_end\",\"done\":true}\n");
+                        }
+                    }
+                });
+            }
+        });
+
+        let client = IpcClient::new(&socket);
+        let (events_tx, events_rx) = std_mpsc::channel::<UiEvent>();
+        let (jobs_tx, jobs_rx) = mpsc::unbounded_channel::<Job>();
+        let post = {
+            let events_tx = events_tx.clone();
+            move |event: UiEvent| {
+                let _ = events_tx.send(event);
+            }
+        };
+        let _worker = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                Worker::new(client, "teste".into(), post).run(jobs_rx).await
+            });
+        });
+
+        jobs_tx
+            .send(Job::Send { chat_id: -9_000_001, text: "oi".into(), attachments: Vec::new(), item_id: None })
+            .unwrap();
+        let started = events_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            started,
+            UiEvent::StreamStarted {
+                chat_id: -9_000_001,
+                item_id: None,
+                run_id: String::new(),
+                text: "oi".into(),
+            }
+        );
+
+        jobs_tx.send(Job::Open { chat_id: -9_000_002 }).unwrap();
+        match events_rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(UiEvent::HistoryLoaded { chat_id: -9_000_002, .. }) => {}
+            other => panic!("expected history for B while A streams, got {other:?}"),
+        }
+
+        drop(release_tx);
+        drop(jobs_tx);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = server;
+    }
+    mod session_reliability_tests {
+        use super::super::*;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc as std_mpsc;
+
+        const A: i64 = -9_000_001;
+        const B: i64 = -9_000_002;
+
+        struct TestServer {
+            dir: PathBuf,
+            socket: PathBuf,
+            stop: Arc<AtomicBool>,
+            accept: Option<std::thread::JoinHandle<()>>,
+            requests: Arc<Mutex<Vec<serde_json::Value>>>,
+        }
+
+        impl TestServer {
+            fn start<F>(handler: F) -> Self
+            where
+                F: Fn(serde_json::Value, UnixStream) + Send + Sync + 'static,
+            {
+                static COUNTER: AtomicU64 = AtomicU64::new(0);
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let nonce = SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+                    % 1_000_000;
+                let dir = PathBuf::from(format!("/private/tmp/ar-t-{}-{n}-{nonce}", std::process::id()));
+                fs::create_dir_all(&dir).unwrap();
+                let socket = dir.join("a.sock");
+                let listener = UnixListener::bind(&socket).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let stop = Arc::new(AtomicBool::new(false));
+                let requests = Arc::new(Mutex::new(Vec::new()));
+                let handler = Arc::new(handler);
+                let accept = {
+                    let stop = stop.clone();
+                    let requests = requests.clone();
+                    let handler = handler.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            match listener.accept() {
+                                Ok((stream, _)) => {
+                                    let _ = stream.set_nonblocking(false);
+                                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                                    let mut line = String::new();
+                                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                        continue;
+                                    }
+                                    let Ok(request) =
+                                        serde_json::from_str::<serde_json::Value>(&line)
+                                    else {
+                                        continue;
+                                    };
+                                    requests.lock().unwrap().push(request.clone());
+                                    let handler = handler.clone();
+                                    std::thread::spawn(move || handler(request, stream));
+                                }
+                                Err(error)
+                                    if error.kind() == std::io::ErrorKind::WouldBlock =>
+                                {
+                                    std::thread::sleep(Duration::from_millis(3));
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    })
+                };
+                Self { dir, socket, stop, accept: Some(accept), requests }
+            }
+
+            fn socket(&self) -> &Path {
+                &self.socket
+            }
+
+            fn requests_of(&self, kind: &str) -> Vec<serde_json::Value> {
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|request| request["type"] == kind)
+                    .cloned()
+                    .collect()
+            }
+
+            fn count_requests(&self, kind: &str) -> usize {
+                self.requests_of(kind).len()
+            }
+        }
+
+        impl Drop for TestServer {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                let _ = UnixStream::connect(&self.socket);
+                if let Some(handle) = self.accept.take() {
+                    let _ = handle.join();
+                }
+                let _ = fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        fn write_event(stream: &mut UnixStream, value: serde_json::Value) {
+            let mut line = serde_json::to_string(&value).unwrap();
+            line.push('\n');
+            let _ = stream.write_all(line.as_bytes());
+            let _ = stream.flush();
+        }
+
+        fn write_simple(stream: &mut UnixStream, msg_type: &str, body: Option<&str>) {
+            let mut value = serde_json::json!({"type": msg_type});
+            if let Some(body) = body {
+                value["body"] = serde_json::Value::String(body.to_owned());
+            }
+            write_event(stream, value);
+        }
+
+        fn write_end(stream: &mut UnixStream) {
+            write_event(stream, serde_json::json!({"type": "stream_end", "done": true}));
+        }
+
+        fn write_chunk(stream: &mut UnixStream, run_id: &str, seq: u64, text: &str) {
+            write_event(
+                stream,
+                serde_json::json!({
+                    "type": "stream_chunk",
+                    "body": text,
+                    "run_id": run_id,
+                    "seq": seq,
+                }),
+            );
+        }
+
+        fn write_run_state(
+            stream: &mut UnixStream,
+            chat_id: i64,
+            run_id: &str,
+            state: &str,
+            seq: u64,
+        ) {
+            let body = serde_json::json!({
+                "run_id": run_id,
+                "chat_id": chat_id,
+                "state": state,
+            })
+            .to_string();
+            write_event(
+                stream,
+                serde_json::json!({
+                    "type": "run_state",
+                    "body": body,
+                    "run_id": run_id,
+                    "seq": seq,
+                }),
+            );
+        }
+
+        fn spawn_worker(
+            socket: &Path,
+            timeouts: Timeouts,
+        ) -> (UnboundedSender<Job>, std_mpsc::Receiver<UiEvent>) {
+            let client = IpcClient::new(socket);
+            let (events_tx, events_rx) = std_mpsc::channel();
+            let (jobs_tx, jobs_rx) = mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(
+                    Worker::with_timeouts(
+                        client,
+                        "teste".into(),
+                        move |event| {
+                            let _ = events_tx.send(event);
+                        },
+                        timeouts,
+                    )
+                    .run(jobs_rx),
+                );
+            });
+            (jobs_tx, events_rx)
+        }
+
+        fn drain_until<F>(
+            events: &std_mpsc::Receiver<UiEvent>,
+            timeout: Duration,
+            mut predicate: F,
+        ) -> Vec<UiEvent>
+        where
+            F: FnMut(&UiEvent) -> bool,
+        {
+            let deadline = Instant::now() + timeout;
+            let mut collected = Vec::new();
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    panic!("timeout waiting for event; collected {collected:?}");
+                }
+                let event = events.recv_timeout(left).expect("event before timeout");
+                let done = predicate(&event);
+                collected.push(event);
+                if done {
+                    return collected;
+                }
+            }
+        }
+
+        fn stream_chunk_text(events: &[UiEvent], chat_id: i64) -> String {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    UiEvent::StreamChunk { chat_id: chat, text, .. } if *chat == chat_id => {
+                        Some(text.as_str())
+                    }
+                    UiEvent::StreamMessage { chat_id: chat, text, .. } if *chat == chat_id => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn two_sessions_progress_and_cancel_b_keeps_a() {
+            let (a_release_tx, a_release_rx) = std_mpsc::channel::<()>();
+            let (b_cancel_tx, b_cancel_rx) = std_mpsc::channel::<()>();
+            let a_release_rx = Arc::new(Mutex::new(a_release_rx));
+            let b_cancel_rx = Arc::new(Mutex::new(b_cancel_rx));
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "send" => {
+                        let chat = request["chat_id"].as_i64().unwrap_or(0);
+                        if chat == A {
+                            write_chunk(&mut stream, "run-a", 1, "A1");
+                            let _ = a_release_rx.lock().unwrap().recv();
+                            // Foreign event from another generation must be ignored.
+                            write_chunk(&mut stream, "run-b", 2, "LEAK");
+                            write_chunk(&mut stream, "run-a", 2, "A2");
+                            write_run_state(&mut stream, A, "run-a", "completed", 3);
+                            write_end(&mut stream);
+                        } else if chat == B {
+                            write_chunk(&mut stream, "run-b", 1, "B1");
+                            let _ = b_cancel_rx.lock().unwrap().recv();
+                            write_run_state(&mut stream, B, "run-b", "cancelled", 2);
+                            write_end(&mut stream);
+                        }
+                    }
+                    "run_cancel" => {
+                        let _ = b_cancel_tx.send(());
+                        write_simple(&mut stream, "message", Some("Cancelamento solicitado."));
+                        write_end(&mut stream);
+                    }
+                    "history" => {
+                        write_simple(&mut stream, "history", Some("[]"));
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let (jobs, events) = spawn_worker(server.socket(), Timeouts::default());
+
+            jobs.send(Job::Send {
+                chat_id: A,
+                text: "primeiro".into(),
+                attachments: Vec::new(),
+                item_id: Some(1),
+            })
+            .unwrap();
+            let started_a = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == A)
+            });
+            assert!(started_a
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == A)));
+
+            jobs.send(Job::Send {
+                chat_id: B,
+                text: "segundo".into(),
+                attachments: Vec::new(),
+                item_id: Some(2),
+            })
+            .unwrap();
+            let before_cancel = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == B)
+            });
+            assert!(before_cancel
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == B)));
+
+            jobs.send(Job::Cancel {
+                chat_id: B,
+                run_id: Some("run-b".into()),
+                item_id: Some(2),
+            })
+            .unwrap();
+            let cancelled = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamCancelled { chat_id, .. } if *chat_id == B)
+            });
+            let b_text = stream_chunk_text(&cancelled, B);
+            assert!(
+                b_text.contains("B1"),
+                "B progressed while A was still streaming: {b_text}"
+            );
+            assert!(!cancelled
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamCancelled { chat_id, .. } if *chat_id == A)));
+            let cancels = server.requests_of("run_cancel");
+            assert_eq!(cancels.len(), 1);
+            assert_eq!(cancels[0]["chat_id"], B);
+            assert_eq!(cancels[0]["run_id"], "run-b");
+
+            a_release_tx.send(()).unwrap();
+            let a_events = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamDone { chat_id, .. } if *chat_id == A)
+            });
+            let text = stream_chunk_text(&a_events, A);
+            assert!(text.contains("A2"), "A keeps progressing after B cancel: {text}");
+            assert!(!text.contains("LEAK"), "foreign run events are dropped: {text}");
+            assert!(!a_events
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamCancelled { chat_id, .. } if *chat_id == A)));
+            assert_eq!(server.count_requests("send"), 2);
+            drop(jobs);
+        }
+
+        #[test]
+        fn cancel_request_timeout_queries_state_and_does_not_declare_cancel() {
+            let (hold_tx, hold_rx) = std_mpsc::channel::<()>();
+            let hold_rx = Arc::new(Mutex::new(hold_rx));
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "send" => {
+                        write_chunk(&mut stream, "run-b", 1, "x");
+                        let _ = hold_rx.lock().unwrap().recv();
+                    }
+                    "run_cancel" => {
+                        std::thread::sleep(Duration::from_millis(250));
+                        write_simple(&mut stream, "message", Some("Cancelamento solicitado."));
+                        write_end(&mut stream);
+                    }
+                    "run_list" => {
+                        let body = serde_json::json!([{
+                            "run_id": "run-b",
+                            "chat_id": B,
+                            "state": "running",
+                            "last_seq": 1,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "run_list", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let timeouts = Timeouts {
+                request: Duration::from_millis(300),
+                cancel: Duration::from_millis(80),
+            };
+            let (jobs, events) = spawn_worker(server.socket(), timeouts);
+            jobs.send(Job::Send {
+                chat_id: B,
+                text: "oi".into(),
+                attachments: Vec::new(),
+                item_id: Some(1),
+            })
+            .unwrap();
+            drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == B)
+            });
+            jobs.send(Job::Cancel {
+                chat_id: B,
+                run_id: Some("run-b".into()),
+                item_id: Some(1),
+            })
+            .unwrap();
+            let events_after = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::CancelUnconfirmed { chat_id, .. } if *chat_id == B)
+            });
+            assert!(!events_after
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamCancelled { .. })));
+            let lists = server.requests_of("run_list");
+            assert!(!lists.is_empty(), "state was queried after the cancel timeout");
+            assert_eq!(lists[0]["chat_id"], B);
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if let Ok(event) = events.recv_timeout(left) {
+                    assert!(
+                        !matches!(event, UiEvent::StreamCancelled { .. }),
+                        "without terminal confirmation no cancellation is declared: {event:?}"
+                    );
+                }
+            }
+            drop(hold_tx);
+            drop(jobs);
+        }
+
+        #[test]
+        fn cancel_of_finished_run_queries_state_and_does_not_declare_cancel() {
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "run_cancel" => {
+                        write_simple(&mut stream, "message", Some("Nenhuma execução ativa."));
+                        write_end(&mut stream);
+                    }
+                    "run_list" => {
+                        let body = serde_json::json!([{
+                            "run_id": "run-old",
+                            "chat_id": A,
+                            "state": "completed",
+                            "last_seq": 4,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "run_list", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let (jobs, events) = spawn_worker(server.socket(), Timeouts::default());
+            jobs.send(Job::Cancel {
+                chat_id: A,
+                run_id: Some("run-old".into()),
+                item_id: Some(1),
+            })
+            .unwrap();
+            let collected = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::CancelUnconfirmed { chat_id, .. } if *chat_id == A)
+            });
+            assert!(!collected
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamCancelled { .. })));
+            assert_eq!(server.count_requests("run_cancel"), 1);
+            assert_eq!(server.count_requests("run_list"), 1);
+            drop(jobs);
+        }
+
+        #[test]
+        fn reconnect_boot_lists_and_attaches_from_last_seen_sequence_without_new_send() {
+            let attach_after_seq = Arc::new(Mutex::new(None::<u64>));
+            let attach_after_seq_handler = attach_after_seq.clone();
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "send" => {
+                        write_chunk(&mut stream, "run-a", 1, "primeiro");
+                        // Simulate the client connection dropping mid-run.
+                    }
+                    "sessions" => {
+                        let body = serde_json::json!([{
+                            "chat_id": A,
+                            "name": "A",
+                            "message_count": 2,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "sessions", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    "run_list" => {
+                        let body = serde_json::json!([{
+                            "run_id": "run-a",
+                            "chat_id": A,
+                            "state": "running",
+                            "last_seq": 1,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "run_list", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    "run_attach" => {
+                        *attach_after_seq_handler.lock().unwrap() = request["after_seq"].as_u64();
+                        // Duplicate seq 1 must be ignored; seq 2 is the missing progress.
+                        write_chunk(&mut stream, "run-a", 1, "dup");
+                        write_chunk(&mut stream, "run-a", 2, "novo");
+                        write_run_state(&mut stream, A, "run-a", "completed", 3);
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let (jobs, events) = spawn_worker(server.socket(), Timeouts::default());
+            jobs.send(Job::Send {
+                chat_id: A,
+                text: "oi".into(),
+                attachments: Vec::new(),
+                item_id: Some(1),
+            })
+            .unwrap();
+            drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamFailed { chat_id, .. } if *chat_id == A)
+            });
+
+            jobs.send(Job::Boot).unwrap();
+            let collected = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamDone { chat_id, .. } if *chat_id == A)
+            });
+            assert!(collected.iter().any(|event| matches!(
+                event,
+                UiEvent::StreamResumed { chat_id, seq, run_id, .. }
+                    if *chat_id == A && *seq == 1 && run_id == "run-a"
+            )), "attach resumes from the last seen sequence: {collected:?}");
+            let text = stream_chunk_text(&collected, A);
+            assert!(text.contains("novo"), "missing progress recovered: {text}");
+            assert!(!text.contains("dup"), "duplicate replayed event is dropped: {text}");
+            assert_eq!(server.count_requests("run_attach"), 1);
+            assert_eq!(server.count_requests("send"), 1, "no new execution is started");
+            assert_eq!(*attach_after_seq.lock().unwrap(), Some(1));
+            drop(jobs);
+        }
+
+        #[test]
+        fn reattach_gap_is_visible_and_refreshes_history_without_new_send() {
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "sessions" => {
+                        let body = serde_json::json!([{
+                            "chat_id": A,
+                            "name": "A",
+                            "message_count": 2,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "sessions", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    "run_list" => {
+                        let body = serde_json::json!([{
+                            "run_id": "run-gap",
+                            "chat_id": A,
+                            "state": "running",
+                            "last_seq": 2,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "run_list", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    "run_attach" => {
+                        write_event(
+                            &mut stream,
+                            serde_json::json!({
+                                "type": "run_gap",
+                                "body": "{\"dropped\":2}",
+                                "run_id": "run-gap",
+                            }),
+                        );
+                        write_chunk(&mut stream, "run-gap", 3, "depois");
+                        write_run_state(&mut stream, A, "run-gap", "completed", 4);
+                        write_end(&mut stream);
+                    }
+                    "history" => {
+                        let body = serde_json::json!([
+                            {"sender": "user", "text": "oi"},
+                            {"sender": "assistant", "text": "parcial"},
+                        ])
+                        .to_string();
+                        write_simple(&mut stream, "history", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let (jobs, events) = spawn_worker(server.socket(), Timeouts::default());
+            jobs.send(Job::Boot).unwrap();
+            let collected = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamDone { chat_id, .. } if *chat_id == A)
+            });
+            assert!(collected.iter().any(|event| matches!(
+                event,
+                UiEvent::StreamGap { chat_id, dropped, .. } if *chat_id == A && *dropped == 2
+            )));
+            assert!(collected.iter().any(|event| matches!(
+                event,
+                UiEvent::HistoryLoaded { chat_id, rows } if *chat_id == A && rows.len() == 2
+            )));
+            let text = stream_chunk_text(&collected, A);
+            assert!(text.contains("depois"), "{text}");
+            assert_eq!(server.count_requests("run_attach"), 1);
+            assert_eq!(server.count_requests("history"), 1, "gap refreshes history");
+            assert_eq!(server.count_requests("send"), 0, "gap never starts a new run");
+            drop(jobs);
+        }
+        #[test]
+        fn cancel_timeout_confirms_only_after_state_reports_cancelled() {
+            let (hold_tx, hold_rx) = std_mpsc::channel::<()>();
+            let hold_rx = Arc::new(Mutex::new(hold_rx));
+            let server = TestServer::start(move |request, mut stream| {
+                match request["type"].as_str().unwrap_or_default() {
+                    "send" => {
+                        write_chunk(&mut stream, "run-b", 1, "x");
+                        let _ = hold_rx.lock().unwrap().recv();
+                    }
+                    "run_cancel" => {
+                        std::thread::sleep(Duration::from_millis(250));
+                        write_simple(&mut stream, "message", Some("Cancelamento solicitado."));
+                        write_end(&mut stream);
+                    }
+                    "run_list" => {
+                        let body = serde_json::json!([{
+                            "run_id": "run-b",
+                            "chat_id": B,
+                            "state": "cancelled",
+                            "last_seq": 1,
+                        }])
+                        .to_string();
+                        write_simple(&mut stream, "run_list", Some(&body));
+                        write_end(&mut stream);
+                    }
+                    _ => write_end(&mut stream),
+                }
+            });
+            let timeouts = Timeouts {
+                request: Duration::from_millis(300),
+                cancel: Duration::from_millis(80),
+            };
+            let (jobs, events) = spawn_worker(server.socket(), timeouts);
+            jobs.send(Job::Send {
+                chat_id: B,
+                text: "oi".into(),
+                attachments: Vec::new(),
+                item_id: Some(1),
+            })
+            .unwrap();
+            drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamStarted { chat_id, .. } if *chat_id == B)
+            });
+            jobs.send(Job::Cancel {
+                chat_id: B,
+                run_id: Some("run-b".into()),
+                item_id: Some(1),
+            })
+            .unwrap();
+            let collected = drain_until(&events, Duration::from_secs(2), |event| {
+                matches!(event, UiEvent::StreamCancelled { chat_id, run_id, .. }
+                    if *chat_id == B && run_id == "run-b")
+            });
+            assert!(collected.iter().any(|event| matches!(
+                event,
+                UiEvent::StreamCancelled { item_id: Some(1), .. }
+            )));
+            assert_eq!(server.count_requests("run_list"), 1);
+            drop(hold_tx);
+            drop(jobs);
+        }
+
     }
 }

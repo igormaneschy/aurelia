@@ -46,6 +46,7 @@ const (
 	CmdDebugErrors
 	CmdSetMode
 	CmdExplainProfile // Phase 2: /mode explain <name>, /agents explain <name>
+	CmdRecoverDelivery
 )
 
 // MatchedCommand represents a message that was identified as a system command.
@@ -129,6 +130,16 @@ var commandRules = []commandRule{
 		"status",
 		"ta funcionando",
 	}, true},
+	// recover_delivery — explicit recovery of an incomplete Telegram delivery.
+	{CmdRecoverDelivery, []string{
+		"/recuperar confirmar", "/recover confirm", "/reenviar confirmar",
+		"confirmar reenvio", "reenviar mesmo assim",
+	}, true},
+	{CmdRecoverDelivery, []string{
+		"/recuperar", "/recover",
+		"recuperar entrega", "recuperar a entrega",
+		"reenviar pendentes", "retomar entrega", "retomar a entrega",
+	}, false},
 	// list_agents — exact-only per Prompt Profiles spec §9.2 acceptance 6
 	{CmdListAgents, []string{
 		"quais agents", "quais perfis",
@@ -352,6 +363,8 @@ func (bc *BotController) handleCommand(c telebot.Context, cmd *MatchedCommand) e
 		reply, err = bc.cmdSetMode(c, cmd.Text)
 	case CmdExplainProfile:
 		reply, err = bc.cmdExplainProfile(c, cmd.Text)
+	case CmdRecoverDelivery:
+		reply, err = bc.cmdRecoverDelivery(chatID, threadID, userID, cmd.Text)
 	default:
 		return fmt.Errorf("unknown command type: %d", cmd.Type)
 	}
@@ -383,6 +396,7 @@ func (bc *BotController) ResetSession(chatID int64, threadID int, userID int64, 
 	}
 	canceledActive := bc.cancelActiveRun(chatID, threadID, userID)
 	bc.cancelPendingHandoffs(chatID, threadID, userID, isPrivateChat)
+	bc.deliveryStore().discard(deliveryScope{ChatID: chatID, ThreadID: threadID, UserID: userID})
 	if bc.sessions != nil {
 		bc.sessions.ClearSessionForUser(chatID, threadID, userID)
 	}
@@ -437,6 +451,7 @@ func (bc *BotController) ResetSessionForProjectChange(chatID int64, threadID int
 		return
 	}
 	bc.cancelActiveRun(chatID, threadID, userID)
+	bc.deliveryStore().discard(deliveryScope{ChatID: chatID, ThreadID: threadID, UserID: userID})
 	if bc.sessions != nil {
 		bc.sessions.ClearSessionForUser(chatID, threadID, userID)
 	}
@@ -722,6 +737,9 @@ func (bc *BotController) cmdStatus(chatID int64, threadID int, userID int64) (st
 				lines = append(lines, "⚠️ Notei repetição no trabalho atual e já pedi uma consolidação.")
 			}
 		}
+	}
+	if line := bc.deliveryStatusLine(chatID, threadID, userID); line != "" {
+		lines = append(lines, line)
 	}
 
 	return strings.Join(lines, "\n"), nil

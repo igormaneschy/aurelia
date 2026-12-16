@@ -9,12 +9,13 @@ import (
 type Outcome int
 
 const (
-	OutcomeSuccess      Outcome = iota // terminal "result" event
-	OutcomeLLMError                    // terminal "error" event
-	OutcomeProcessDeath                // channel closed without terminal event
-	OutcomeCanceled                    // user canceled the active run
-	OutcomeTimeout                     // run exceeded its deadline
-	OutcomeVisionRetry                 // primary model refused image input; caller must retry with vision fallback
+	OutcomeSuccess        Outcome = iota // terminal "result" event
+	OutcomeLLMError                      // terminal "error" event
+	OutcomeProcessDeath                  // channel closed without terminal event
+	OutcomeCanceled                      // user canceled the active run
+	OutcomeTimeout                       // run exceeded its deadline
+	OutcomeVisionRetry                   // primary model refused image input; caller must retry with vision fallback
+	OutcomeDeliveryFailed                // generation completed but outbound delivery was not fully confirmed
 )
 
 const (
