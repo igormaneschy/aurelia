@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.67.0] - 2026-12-16
+
+### Added
+- **Notificações e não lidos no Rune.** Ao concluir um run noutra sessão, o cliente
+  notifica via helper macOS (`aurelia-rune-notify`) e o clique foca a conversa certa;
+  não lidos persistem em `~/.aurelia/desktop-rune-state.json` e são restaurados ao
+  reabrir (com reconciliação por `run_list`).
+- **Uploads de imagem no Rune.** Imagens (PNG/JPEG/GIF/WebP) chegam ao daemon como
+  `kind=image` e são guardadas em `<projeto>/uploads/` tal como os documentos, mantendo
+  o anexo visual para o modelo.
+
+### Fixed
+- **Anexos múltiplos.** Documento + imagem no mesmo envio são ambos materializados e
+  listados na nota de anexos; arquivos temporários de upload são consumidos corretamente.
+- **Download de arquivo já existente.** Quando o pedido pede download de um arquivo
+  citado na resposta final, o daemon regista/emite o `file_generated` nesse turno.
+- **Cartões de arquivo no chat.** O cartão "Baixar" aparece só nos arquivos do turno
+  atual; cartões antigos deixam o rodapé e continuam no Inspector.
+- **Corrida em `localrun`.** `pruneLocked` lê `completedAt` sob lock e a extração de
+  caminhos mencionados rejeita symlinks.
+
 ## [0.66.0] - 2026-12-16
 
 ### Added
