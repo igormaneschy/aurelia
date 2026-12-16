@@ -328,3 +328,93 @@ func TestNormalizeEvent_PreservesNewlinesInContent(t *testing.T) {
 		t.Fatalf("assistant text = %q, want %q (newline kept, \x00/\x1f stripped)", got.Text, "ab\nkeep")
 	}
 }
+
+func TestNormalizeEventExecutionMetrics(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  *ExecutionMetrics
+		want *ExecutionMetrics
+	}{
+		{
+			name: "valid v1 preserved",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: 900, OutputTokens: 100, Turns: 2},
+			want: &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: 900, OutputTokens: 100, Turns: 2},
+		},
+		{name: "missing stays unknown", raw: nil, want: nil},
+		{
+			name: "unknown version dropped",
+			raw:  &ExecutionMetrics{Version: 2, InputTokens: 900, OutputTokens: 100, Turns: 2},
+			want: nil,
+		},
+		{
+			name: "negative input dropped",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: -1, OutputTokens: 100, Turns: 2},
+			want: nil,
+		},
+		{
+			name: "negative output dropped",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: 900, OutputTokens: -1, Turns: 2},
+			want: nil,
+		},
+		{
+			name: "negative turns dropped",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: 900, OutputTokens: 100, Turns: -1},
+			want: nil,
+		},
+		{
+			name: "input above max dropped",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: maxEventMetric + 1, OutputTokens: 100, Turns: 2},
+			want: nil,
+		},
+		{
+			name: "turns above max dropped",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion, InputTokens: 900, OutputTokens: 100, Turns: maxEventMetric + 1},
+			want: nil,
+		},
+		{
+			name: "zero metrics remain known",
+			raw:  &ExecutionMetrics{Version: ExecutionMetricsVersion},
+			want: &ExecutionMetrics{Version: ExecutionMetricsVersion},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeEvent(Event{Type: "result", ExecutionMetrics: tc.raw}).ExecutionMetrics
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("ExecutionMetrics = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil || *got != *tc.want {
+				t.Fatalf("ExecutionMetrics = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	var ev Event
+	line := `{"event":"result","execution_metrics":{"version":1,"input_tokens":900,"output_tokens":100,"turns":2}}`
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if ev.ExecutionMetrics == nil || *ev.ExecutionMetrics != (ExecutionMetrics{Version: 1, InputTokens: 900, OutputTokens: 100, Turns: 2}) {
+		t.Fatalf("wire ExecutionMetrics = %+v, want version 1 900/100/2", ev.ExecutionMetrics)
+	}
+
+	normalized := normalizeEvent(ev)
+	wire, err := json.Marshal(normalized)
+	if err != nil {
+		t.Fatalf("marshal normalized event: %v", err)
+	}
+	if !strings.Contains(string(wire), `"execution_metrics"`) {
+		t.Fatalf("normalized wire event lost execution_metrics: %s", wire)
+	}
+
+	dropped, err := json.Marshal(normalizeEvent(Event{Type: "result", ExecutionMetrics: &ExecutionMetrics{Version: 2, InputTokens: 1}}))
+	if err != nil {
+		t.Fatalf("marshal dropped metrics event: %v", err)
+	}
+	if strings.Contains(string(dropped), `"execution_metrics"`) {
+		t.Fatalf("invalid metrics must be omitted on the wire: %s", dropped)
+	}
+}

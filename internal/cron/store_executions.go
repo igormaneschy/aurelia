@@ -10,9 +10,9 @@ import (
 // RecordExecutionTx inserts a cron execution record within an existing transaction.
 func (s *SQLiteCronStore) RecordExecutionTx(ctx context.Context, tx *sql.Tx, exec CronExecution) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO cron_executions (id, job_id, started_at, finished_at, status, output_summary, error_message, delivery_status, delivery_error, session_id, cost_usd, tokens_used)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, exec.ID, exec.JobID, exec.StartedAt, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.TokensUsed)
+		INSERT INTO cron_executions (id, job_id, started_at, finished_at, status, output_summary, error_message, delivery_status, delivery_error, session_id, cost_usd, metrics_version, turns, input_tokens, output_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, exec.ID, exec.JobID, exec.StartedAt, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.MetricsVersion, exec.Turns, exec.InputTokens, exec.OutputTokens)
 	if err != nil {
 		return fmt.Errorf("insert cron execution: %w", err)
 	}
@@ -21,9 +21,9 @@ func (s *SQLiteCronStore) RecordExecutionTx(ctx context.Context, tx *sql.Tx, exe
 
 func (s *SQLiteCronStore) RecordExecution(ctx context.Context, exec CronExecution) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO cron_executions (id, job_id, started_at, finished_at, status, output_summary, error_message, delivery_status, delivery_error, session_id, cost_usd, tokens_used)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, exec.ID, exec.JobID, exec.StartedAt, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.TokensUsed)
+		INSERT INTO cron_executions (id, job_id, started_at, finished_at, status, output_summary, error_message, delivery_status, delivery_error, session_id, cost_usd, metrics_version, turns, input_tokens, output_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, exec.ID, exec.JobID, exec.StartedAt, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.MetricsVersion, exec.Turns, exec.InputTokens, exec.OutputTokens)
 	if err != nil {
 		return fmt.Errorf("insert cron execution: %w", err)
 	}
@@ -35,9 +35,10 @@ func (s *SQLiteCronStore) UpdateExecutionTx(ctx context.Context, tx *sql.Tx, exe
 	result, err := tx.ExecContext(ctx, `
 		UPDATE cron_executions
 		SET finished_at = ?, status = ?, output_summary = ?, error_message = ?,
-		    delivery_status = ?, delivery_error = ?, session_id = ?, cost_usd = ?, tokens_used = ?
+		    delivery_status = ?, delivery_error = ?, session_id = ?, cost_usd = ?,
+		    metrics_version = ?, turns = ?, input_tokens = ?, output_tokens = ?
 		WHERE id = ? AND job_id = ?
-	`, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.TokensUsed, exec.ID, exec.JobID)
+	`, exec.FinishedAt, exec.Status, exec.OutputSummary, exec.ErrorMessage, exec.DeliveryStatus, exec.DeliveryError, exec.SessionID, exec.CostUSD, exec.MetricsVersion, exec.Turns, exec.InputTokens, exec.OutputTokens, exec.ID, exec.JobID)
 	if err != nil {
 		return fmt.Errorf("update cron execution: %w", err)
 	}
@@ -138,7 +139,9 @@ func (s *SQLiteCronStore) ListExecutionsByJob(ctx context.Context, jobID string)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, job_id, started_at, finished_at, status, output_summary, error_message,
 		       COALESCE(delivery_status, ''), COALESCE(delivery_error, ''),
-		       COALESCE(session_id, ''), COALESCE(cost_usd, 0), COALESCE(tokens_used, 0)
+		       COALESCE(session_id, ''), COALESCE(cost_usd, 0),
+		       COALESCE(metrics_version, 0), COALESCE(turns, 0),
+		       COALESCE(input_tokens, 0), COALESCE(output_tokens, 0)
 		FROM cron_executions
 		WHERE job_id = ?
 		ORDER BY started_at ASC, id ASC
@@ -152,7 +155,7 @@ func (s *SQLiteCronStore) ListExecutionsByJob(ctx context.Context, jobID string)
 	for rows.Next() {
 		var exec CronExecution
 		var finishedAt sql.NullTime
-		if err := rows.Scan(&exec.ID, &exec.JobID, &exec.StartedAt, &finishedAt, &exec.Status, &exec.OutputSummary, &exec.ErrorMessage, &exec.DeliveryStatus, &exec.DeliveryError, &exec.SessionID, &exec.CostUSD, &exec.TokensUsed); err != nil {
+		if err := rows.Scan(&exec.ID, &exec.JobID, &exec.StartedAt, &finishedAt, &exec.Status, &exec.OutputSummary, &exec.ErrorMessage, &exec.DeliveryStatus, &exec.DeliveryError, &exec.SessionID, &exec.CostUSD, &exec.MetricsVersion, &exec.Turns, &exec.InputTokens, &exec.OutputTokens); err != nil {
 			return nil, fmt.Errorf("scan cron execution row: %w", err)
 		}
 		if finishedAt.Valid {

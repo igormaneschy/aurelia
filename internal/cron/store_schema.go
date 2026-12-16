@@ -62,7 +62,11 @@ func (s *SQLiteCronStore) initialize() error {
 		output_summary TEXT NOT NULL DEFAULT '',
 		error_message TEXT NOT NULL DEFAULT '',
 		delivery_status TEXT NOT NULL DEFAULT '',
-		delivery_error TEXT NOT NULL DEFAULT ''
+		delivery_error TEXT NOT NULL DEFAULT '',
+		metrics_version INTEGER NOT NULL DEFAULT 0,
+		turns INTEGER NOT NULL DEFAULT 0,
+		input_tokens INTEGER NOT NULL DEFAULT 0,
+		output_tokens INTEGER NOT NULL DEFAULT 0
 	);
 	`
 	_, err := s.db.Exec(query)
@@ -82,6 +86,10 @@ func (s *SQLiteCronStore) initialize() error {
 		"ALTER TABLE cron_executions ADD COLUMN session_id TEXT DEFAULT ''",
 		"ALTER TABLE cron_executions ADD COLUMN cost_usd REAL DEFAULT 0",
 		"ALTER TABLE cron_executions ADD COLUMN tokens_used INTEGER DEFAULT 0",
+		"ALTER TABLE cron_executions ADD COLUMN metrics_version INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE cron_executions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE cron_executions ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE cron_executions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE cron_jobs ADD COLUMN target_thread_id INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE cron_jobs ADD COLUMN cwd TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE cron_jobs ADD COLUMN agent_name TEXT NOT NULL DEFAULT ''",

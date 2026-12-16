@@ -73,7 +73,7 @@ func TestSQLiteCronStore_MigratesDeliveryColumns(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("PRAGMA table_info() rows: %v", err)
 	}
-	for _, want := range []string{"delivery_status", "delivery_error"} {
+	for _, want := range []string{"delivery_status", "delivery_error", "metrics_version", "turns", "input_tokens", "output_tokens"} {
 		if !columns[want] {
 			t.Errorf("cron_executions is missing column %q after migration: %v", want, columns)
 		}
@@ -91,6 +91,61 @@ func TestSQLiteCronStore_MigratesDeliveryColumns(t *testing.T) {
 	}
 	if executions[0].DeliveryError != "" {
 		t.Errorf("legacy DeliveryError = %q, want empty", executions[0].DeliveryError)
+	}
+	if executions[0].MetricsVersion != 0 {
+		t.Errorf("legacy MetricsVersion = %d, want 0", executions[0].MetricsVersion)
+	}
+	if executions[0].UsageKnown() {
+		t.Error("legacy execution UsageKnown() = true, want false")
+	}
+	if total, ok := executions[0].TotalTokens(); ok || total != 0 {
+		t.Errorf("legacy TotalTokens() = (%d, %v), want (0, false)", total, ok)
+	}
+}
+
+func TestRecordExecutionRoundTripsMetrics(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newTestCronStore(t)
+	startedAt := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	finishedAt := startedAt.Add(3 * time.Second)
+	job := CronJob{ID: "job-metrics", OwnerUserID: "user-1", ScheduleType: "once", RunAt: &startedAt, NextRunAt: &startedAt, Prompt: "run", Active: true, LastStatus: "idle"}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
+	}
+	exec := CronExecution{
+		ID:             "exec-metrics",
+		JobID:          job.ID,
+		StartedAt:      startedAt,
+		FinishedAt:     &finishedAt,
+		Status:         ExecutionStatusSuccess,
+		DeliveryStatus: DeliveryStatusSuccess,
+		MetricsVersion: ExecutionMetricsVersion,
+		Turns:          2,
+		InputTokens:    900,
+		OutputTokens:   100,
+	}
+	if err := store.RecordExecution(ctx, exec); err != nil {
+		t.Fatalf("RecordExecution() error = %v", err)
+	}
+
+	executions, err := store.ListExecutionsByJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("ListExecutionsByJob() error = %v", err)
+	}
+	if len(executions) != 1 {
+		t.Fatalf("expected 1 execution, got %d", len(executions))
+	}
+	got := executions[0]
+	if got.MetricsVersion != ExecutionMetricsVersion || got.Turns != 2 || got.InputTokens != 900 || got.OutputTokens != 100 {
+		t.Fatalf("metrics = %+v, want version=1 turns=2 input=900 output=100", got)
+	}
+	if !got.UsageKnown() {
+		t.Fatal("UsageKnown() = false, want true")
+	}
+	if total, ok := got.TotalTokens(); !ok || total != 1000 {
+		t.Fatalf("TotalTokens() = (%d, %v), want (1000, true)", total, ok)
 	}
 }
 
@@ -121,7 +176,10 @@ func TestUpdateExecutionPreservesFields(t *testing.T) {
 		DeliveryError:  "telegram unavailable",
 		SessionID:      "session-1",
 		CostUSD:        0.42,
-		TokensUsed:     17,
+		MetricsVersion: ExecutionMetricsVersion,
+		Turns:          2,
+		InputTokens:    900,
+		OutputTokens:   100,
 	}
 	if err := store.WithTx(ctx, func(tx *sql.Tx) error {
 		return store.UpdateExecutionTx(ctx, tx, updated)
@@ -137,8 +195,11 @@ func TestUpdateExecutionPreservesFields(t *testing.T) {
 		t.Fatalf("expected 1 execution, got %d", len(executions))
 	}
 	got := executions[0]
-	if got.Status != ExecutionStatusSuccess || got.OutputSummary != "finished" || got.DeliveryStatus != DeliveryStatusFailed || got.DeliveryError != "telegram unavailable" || got.SessionID != "session-1" || got.CostUSD != 0.42 || got.TokensUsed != 17 {
+	if got.Status != ExecutionStatusSuccess || got.OutputSummary != "finished" || got.DeliveryStatus != DeliveryStatusFailed || got.DeliveryError != "telegram unavailable" || got.SessionID != "session-1" || got.CostUSD != 0.42 || got.MetricsVersion != ExecutionMetricsVersion || got.Turns != 2 || got.InputTokens != 900 || got.OutputTokens != 100 {
 		t.Fatalf("updated execution = %+v, want all terminal fields preserved", got)
+	}
+	if total, ok := got.TotalTokens(); !ok || total != 1000 {
+		t.Fatalf("TotalTokens() = (%d, %v), want (1000, true)", total, ok)
 	}
 	if got.FinishedAt == nil || !got.FinishedAt.Equal(finishedAt) {
 		t.Fatalf("FinishedAt = %v, want %v", got.FinishedAt, finishedAt)

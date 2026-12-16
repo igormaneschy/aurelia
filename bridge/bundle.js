@@ -249,6 +249,39 @@ function boundedCounter(value) {
   if (value < 0) return 0;
   return Math.min(value, MAX_COUNTER_VALUE);
 }
+function nonNegativeFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function snapshotSessionUsage(stats) {
+  if (!stats || typeof stats !== "object") return void 0;
+  const tokens = stats.tokens;
+  if (!tokens || typeof tokens !== "object") return void 0;
+  if (!nonNegativeFiniteNumber(tokens.input) || !nonNegativeFiniteNumber(tokens.output) || !nonNegativeFiniteNumber(stats.assistantMessages)) {
+    return void 0;
+  }
+  return {
+    input: tokens.input,
+    output: tokens.output,
+    assistantMessages: stats.assistantMessages
+  };
+}
+function executionMetricsForRequest(before, after, turnCount) {
+  if (!before || !after) return void 0;
+  const inputDelta = after.input - before.input;
+  const outputDelta = after.output - before.output;
+  const assistantDelta = after.assistantMessages - before.assistantMessages;
+  if (!Number.isFinite(inputDelta) || !Number.isFinite(outputDelta) || !Number.isFinite(assistantDelta) || inputDelta < 0 || outputDelta < 0 || assistantDelta < 0) {
+    return void 0;
+  }
+  const rawTurns = turnCount > 0 ? turnCount : assistantDelta;
+  if (!Number.isFinite(rawTurns) || rawTurns < 0) return void 0;
+  return {
+    version: 1,
+    input_tokens: Math.min(Math.trunc(inputDelta), MAX_COUNTER_VALUE),
+    output_tokens: Math.min(Math.trunc(outputDelta), MAX_COUNTER_VALUE),
+    turns: Math.min(Math.trunc(rawTurns), MAX_COUNTER_VALUE)
+  };
+}
 function boundedDuration(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isSafeInteger(value)) return void 0;
   if (value < 0 || value > MAX_DURATION_MS) return void 0;
@@ -1656,6 +1689,7 @@ async function handleQuery(req) {
   let canceled = false;
   let terminalEmitted = false;
   let turnCount = 0;
+  let usageBefore;
   let session;
   let healthTimer;
   const startedAt = Date.now();
@@ -2016,6 +2050,11 @@ async function handleQuery(req) {
       throw new Error("request canceled");
     }
     try {
+      usageBefore = snapshotSessionUsage(liveSession.getSessionStats());
+    } catch {
+      usageBefore = void 0;
+    }
+    try {
       const images = opts?.images;
       const imageBlocks = buildImageContents(images, reqId, "query");
       if (images && images.length > 0 && imageBlocks.length > 0) {
@@ -2055,6 +2094,11 @@ async function handleQuery(req) {
     if (!terminalEmitted && !canceled) {
       const stats = liveSession.getSessionStats();
       const content = liveSession.getLastAssistantText() ?? "";
+      const executionMetrics = executionMetricsForRequest(
+        usageBefore,
+        snapshotSessionUsage(stats),
+        turnCount
+      );
       terminalEmitted = true;
       emitReq({
         event: "result",
@@ -2065,7 +2109,8 @@ async function handleQuery(req) {
         duration_ms: Date.now() - startedAt,
         num_turns: turnCount || stats.assistantMessages,
         input_tokens: stats.tokens.input,
-        output_tokens: stats.tokens.output
+        output_tokens: stats.tokens.output,
+        ...executionMetrics ? { execution_metrics: executionMetrics } : {}
       });
       const currentCs = chatSessions.get(cKey);
       if (currentCs?.owner === sessionOwner) {
@@ -2773,6 +2818,7 @@ export {
   deliverFollowUp,
   disposeBridgeSession,
   evaluateToolPolicy,
+  executionMetricsForRequest,
   followUpReplyEvent,
   formatLogLine,
   gitHasSensitiveArgs,
@@ -2797,6 +2843,7 @@ export {
   resolveSessionManagerWith,
   sanitizeBridgeText,
   serializeOutEvent,
+  snapshotSessionUsage,
   stallTelemetryFor,
   terminalErrorEvent,
   translateAllowedTools,

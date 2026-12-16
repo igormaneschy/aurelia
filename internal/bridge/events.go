@@ -37,6 +37,10 @@ const (
 	// channel and overflow queue. Terminal delivery may evict non-terminals
 	// but never bypasses the cap with an unbounded payload.
 	maxRequestStreamBytes = 512 * 1024
+
+	// ExecutionMetricsVersion is the only per-execution metrics schema the
+	// boundary accepts. Unknown versions are treated as unknown metrics.
+	ExecutionMetricsVersion = 1
 )
 
 // Typed follow-up outcome (AUR-002) and structured error code (AUR-003).
@@ -302,6 +306,7 @@ func normalizeEvent(ev Event) Event {
 	ev.NumTurns = boundedEventMetric(ev.NumTurns, false)
 	ev.InputTokens = boundedEventMetric(ev.InputTokens, false)
 	ev.OutputTokens = boundedEventMetric(ev.OutputTokens, false)
+	ev.ExecutionMetrics = normalizeEventExecutionMetrics(ev.ExecutionMetrics)
 	ev.TokensAfter = normalizeEventIntPtr(ev.TokensAfter, false)
 	ev.DeltaTokens = normalizeEventIntPtr(ev.DeltaTokens, true)
 	if duration, ok := boundedEventDuration(ev.DurationMs); ok {
@@ -352,6 +357,23 @@ func normalizeEventIntPtr(v *int, allowNegative bool) *int {
 	}
 	n := boundedEventMetric(*v, allowNegative)
 	return &n
+}
+
+// normalizeEventExecutionMetrics keeps only a valid, bounded v1 payload.
+// Nil, unknown version, negative counters, or counters above maxEventMetric
+// are dropped entirely: consumers record consumption as unknown instead of
+// estimating or clamping a corrupt measurement.
+func normalizeEventExecutionMetrics(m *ExecutionMetrics) *ExecutionMetrics {
+	if m == nil || m.Version != ExecutionMetricsVersion {
+		return nil
+	}
+	if m.InputTokens < 0 || m.InputTokens > maxEventMetric ||
+		m.OutputTokens < 0 || m.OutputTokens > maxEventMetric ||
+		m.Turns < 0 || m.Turns > maxEventMetric {
+		return nil
+	}
+	normalized := *m
+	return &normalized
 }
 
 func eventMemoryBytes(ev Event) int {
@@ -405,6 +427,9 @@ type Event struct {
 	NumTurns     int     `json:"num_turns,omitempty"`
 	InputTokens  int     `json:"input_tokens,omitempty"`
 	OutputTokens int     `json:"output_tokens,omitempty"`
+	// ExecutionMetrics carries verified per-execution consumption (cache
+	// excluded). Absent means unknown; consumers must not estimate.
+	ExecutionMetrics *ExecutionMetrics `json:"execution_metrics,omitempty"`
 
 	// get_state response
 	IsStreaming  bool `json:"is_streaming,omitempty"`
@@ -449,6 +474,15 @@ type Event struct {
 	// bounded safe label and ToolCallID the request-local correlation digest.
 	// Never carries the command, args or result.
 	ElapsedMs int64 `json:"elapsed_ms,omitempty"`
+}
+
+// ExecutionMetrics is the per-execution consumption payload attached to a
+// terminal result event. Version identifies the measurement schema.
+type ExecutionMetrics struct {
+	Version      int `json:"version"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	Turns        int `json:"turns"`
 }
 
 // IsTerminal returns true if the event signals the end of a request stream.

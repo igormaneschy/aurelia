@@ -178,7 +178,14 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 		exec.OutputSummary = result.Output
 		exec.SessionID = result.SessionID
 		exec.CostUSD = result.CostUSD
-		exec.TokensUsed = result.NumTurns
+		// Persist only metrics stamped with the known version; unversioned
+		// values stay unknown instead of being guessed into new columns.
+		if result.MetricsVersion == ExecutionMetricsVersion {
+			exec.MetricsVersion = result.MetricsVersion
+			exec.Turns = result.Turns
+			exec.InputTokens = result.InputTokens
+			exec.OutputTokens = result.OutputTokens
+		}
 		exec.DeliveryStatus = result.DeliveryStatus
 		exec.DeliveryError = result.DeliveryError
 	}

@@ -482,6 +482,85 @@ function boundedCounter(value: unknown): number | undefined {
   return Math.min(value, MAX_COUNTER_VALUE);
 }
 
+export interface SessionUsageSnapshot {
+  input: number;
+  output: number;
+  assistantMessages: number;
+}
+
+export interface ExecutionMetrics {
+  version: 1;
+  input_tokens: number;
+  output_tokens: number;
+  turns: number;
+}
+
+interface SessionStatsLike {
+  tokens?: { input?: unknown; output?: unknown } | null;
+  assistantMessages?: unknown;
+}
+
+function nonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+// snapshotSessionUsage captures the cumulative PI SDK session counters that
+// feed per-execution metrics. input/output exclude cacheRead/cacheWrite.
+// Any non-finite or negative counter makes the snapshot untrustworthy.
+export function snapshotSessionUsage(
+  stats: SessionStatsLike | null | undefined,
+): SessionUsageSnapshot | undefined {
+  if (!stats || typeof stats !== "object") return undefined;
+  const tokens = stats.tokens;
+  if (!tokens || typeof tokens !== "object") return undefined;
+  if (
+    !nonNegativeFiniteNumber(tokens.input) ||
+    !nonNegativeFiniteNumber(tokens.output) ||
+    !nonNegativeFiniteNumber(stats.assistantMessages)
+  ) {
+    return undefined;
+  }
+  return {
+    input: tokens.input,
+    output: tokens.output,
+    assistantMessages: stats.assistantMessages,
+  };
+}
+
+// executionMetricsForRequest turns before/after session snapshots into the
+// verified consumption of this request. A resumed session carries prior
+// consumption in its cumulative counters; only the non-negative delta is
+// attributed. Missing snapshots or a negative delta (counter reset) yield
+// undefined so the consumer records unknown instead of estimating.
+export function executionMetricsForRequest(
+  before: SessionUsageSnapshot | null | undefined,
+  after: SessionUsageSnapshot | null | undefined,
+  turnCount: number,
+): ExecutionMetrics | undefined {
+  if (!before || !after) return undefined;
+  const inputDelta = after.input - before.input;
+  const outputDelta = after.output - before.output;
+  const assistantDelta = after.assistantMessages - before.assistantMessages;
+  if (
+    !Number.isFinite(inputDelta) ||
+    !Number.isFinite(outputDelta) ||
+    !Number.isFinite(assistantDelta) ||
+    inputDelta < 0 ||
+    outputDelta < 0 ||
+    assistantDelta < 0
+  ) {
+    return undefined;
+  }
+  const rawTurns = turnCount > 0 ? turnCount : assistantDelta;
+  if (!Number.isFinite(rawTurns) || rawTurns < 0) return undefined;
+  return {
+    version: 1,
+    input_tokens: Math.min(Math.trunc(inputDelta), MAX_COUNTER_VALUE),
+    output_tokens: Math.min(Math.trunc(outputDelta), MAX_COUNTER_VALUE),
+    turns: Math.min(Math.trunc(rawTurns), MAX_COUNTER_VALUE),
+  };
+}
+
 function boundedDuration(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isSafeInteger(value)) return undefined;
   if (value < 0 || value > MAX_DURATION_MS) return undefined;
@@ -2626,6 +2705,7 @@ async function handleQuery(req: Request): Promise<void> {
   let canceled = false;
   let terminalEmitted = false;
   let turnCount = 0;
+  let usageBefore: SessionUsageSnapshot | undefined;
   let session: Awaited<ReturnType<typeof createPiSession>>["session"] | undefined;
   let healthTimer: ReturnType<typeof setInterval> | undefined;
   const startedAt = Date.now();
@@ -3068,6 +3148,15 @@ async function handleQuery(req: Request): Promise<void> {
       throw new Error("request canceled");
     }
 
+    // Baseline for per-execution metrics: capture right before the user
+    // prompt so cumulative session counters from resumed runs are excluded.
+    // A failed snapshot stays unknown rather than aborting the query.
+    try {
+      usageBefore = snapshotSessionUsage(liveSession.getSessionStats());
+    } catch {
+      usageBefore = undefined;
+    }
+
     try {
       const images = opts?.images;
       const imageBlocks = buildImageContents(images, reqId, "query");
@@ -3131,6 +3220,11 @@ async function handleQuery(req: Request): Promise<void> {
     if (!terminalEmitted && !canceled) {
       const stats = liveSession.getSessionStats();
       const content = liveSession.getLastAssistantText() ?? "";
+      const executionMetrics = executionMetricsForRequest(
+        usageBefore,
+        snapshotSessionUsage(stats),
+        turnCount,
+      );
       terminalEmitted = true;
       emitReq({
         event: "result",
@@ -3142,6 +3236,7 @@ async function handleQuery(req: Request): Promise<void> {
         num_turns: turnCount || stats.assistantMessages,
         input_tokens: stats.tokens.input,
         output_tokens: stats.tokens.output,
+        ...(executionMetrics ? { execution_metrics: executionMetrics } : {}),
       });
 
       // Start idle timer — session stays alive for subsequent steer/followUp/abort
