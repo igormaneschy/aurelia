@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.68.0] - 2026-12-16
+
+### Added
+- **Validação recuperável do token do Telegram no onboarding.** Validação
+  assíncrona com prazo de 15 s por tentativa, cancelável sem perder o formulário,
+  com mensagens sanitizadas para indisponibilidade temporária ou rejeição.
+
+### Fixed
+- **Métricas de cron por execução.** Execuções registam turnos, tokens de
+  entrada/saída sem cache e versão da medição; sessões retomadas atribuem só o
+  incremento verificável e registos antigos ficam com consumo desconhecido.
+- **Entrega de cron separada da execução.** Saída vazia num run bem-sucedido
+  fica como entrega ignorada (sem envio) mantendo o sucesso; erros de execução
+  continuam a ser entregues e ausência de destino permanece `skipped`.
+
 ## [0.67.0] - 2026-12-16
 
 ### Added
