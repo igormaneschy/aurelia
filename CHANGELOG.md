@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.65.3] - 2026-12-16
+
+### Fixed
+- **Downloads do Desktop preservam o destino.** O Rune grava num temporário exclusivo,
+  valida sequência, tamanho e destino antes de publicar de forma atómica; falhas e
+  cancelamentos deixam o arquivo anterior intacto. A confirmação com caminho e tamanho
+  só aparece após o sucesso.
+- **Cartão de arquivo com botão Baixar na conversa.** O Rune processa o evento `file`
+  ao vivo, isola os arquivos por sessão e recarrega via `file_list` ao reabrir ou trocar
+  de sessão, sem duplicar.
+- **Formatação do Telegram isolada entre mensagens.** O renderer Markdown passa a usar
+  um conversor por documento, eliminando a corrida de estado entre mensagens simultâneas.
+
 ## [0.65.2] - 2026-12-11
 
 ### Changed
