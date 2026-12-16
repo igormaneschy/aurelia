@@ -41,15 +41,16 @@ o pill "Aurelia trabalhando…" e a faixa "Na fila: …"; `--scene inspector` ab
 (`inspector.set_open(true)`); `--theme light` renderiza com a metade clara do tema. O tooling headless (`--snap`, `--tree`,
 `--script`) existe sempre em builds `debug`; em `release` exige a feature `tooling` do `rune`.
 
-Testes (15, sem rede):
+Testes (78, sem rede):
 
 ```bash
-cargo test    # render headless, streaming até o fim drenando a fila, eventos live
-              # (histórico/falha/cancelamento), dial-failure devolve o draft,
-              # envio sem sessão preserva o texto, a fila guarda o chat de origem,
-              # chunk em sessão não-selecionada + unread, limites de anexo,
-              # parse do cron list e progresso de download
+cargo test --locked --manifest-path desktop-rune/Cargo.toml
+cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml
 ```
+
+Os testes cobrem render headless, streaming/fila/compositor por sessão, eventos live,
+cancelamento confirmado, reconexão/attach UDS, anexos (imagem vs documento), unread
+persistente, foco por notificação, cron list/review, downloads e formatação.
 
 ## Tema
 
@@ -337,13 +338,62 @@ enquanto A continuava gerando; A concluiu depois com o transcript preservado. O
 cancelamento confirmado por estado terminal e a reconexão sem novo envio são cobertos
 pelos testes UDS acima.
 
+## P1 — desktop-improvements no Rune (2026-12-16)
+
+- **Anexos no modo NAS:** imagens `.png`, `.jpg`/`.jpeg`, `.gif` e `.webp` são enviadas
+  como `upload_begin kind=image` + `images` (bytes chunked; o daemon valida, converte e
+  guarda também uma cópia em `<cwd>/uploads/`); PDFs/documentos seguem como
+  `kind=document` e são copiados para `<cwd>/uploads/`. Ambos entram na nota de anexos
+  do turno. Caminho local continua suportado no modo socket local.
+- **Comandos e perfil:** o composer/paleta expõem `/usage`, `/cron`
+  (`list`, `review`, `pause`, `resume`, `del`), `/stop`, `/mode` e `/agents`; o perfil
+  local é criado pelo daemon sem depender do onboarding do Telegram.
+- **Não lidos persistentes:** `~/.aurelia/desktop-rune-state.json` guarda por chat o
+  contador `unread` e o último `run_id` visto; o boot consulta `run_list` no daemon
+  (`LatestRuns`) para marcar conclusões ocorridas com o app fechado. Abrir a sessão limpa o
+  indicador e persiste.
+- **Notificações macOS:** quando um run termina noutra sessão com o app aberto, o Rune
+  chama o helper `aurelia-rune-notify` (compilado por `scripts/install-app.sh` a partir de
+  `scripts/notify.swift`). Clicar na notificação grava `~/.aurelia/rune-focus-request` e
+  ativa `com.aurelia.desktop`; o `poll` do Rune lê o pedido e seleciona a conversa certa.
+  Sem o helper (ex.: `cargo run`), usa `osascript display notification` como fallback.
+  Com o app fechado não há push: o resultado fica no daemon e aparece como não lido ao
+  reabrir.
+- **Cartões de ficheiro no turno:** o cartão `Baixar` aparece na conversa apenas para os
+  ficheiros do turno atual; ao enviar uma nova mensagem, cartões antigos deixam de ficar
+  fixos no rodapé e continuam acessíveis no Inspector. Se o pedido pedir download de um
+  ficheiro existente citado na resposta final, o daemon emite/regista o ficheiro nesse
+  turno.
+
+Evidência live (macOS/NAS, 2026-12-16, Rune release local + daemon v0.66.0): imagem
+(`AssMarina.jpeg`) e documento (`APA_20L_receita.txt`) enviados em conjunto ficaram ambos
+em `<projeto>/uploads/`; o pedido de download de `tapo_snapshot_1080p.jpg` existente gerou
+`file_generated` no turno (11:39); anexos e cartões antigos no rodapé foram validados pelo
+utilizador.
+
+### Instalação local e assinatura
+
+```bash
+make install-desktop-rune   # cargo build --release + bundle ~/Applications/Aurelia.app
+```
+
+O bundle local é assinado **ad-hoc** (`codesign --sign -`) para uso pessoal e compila o
+helper de notificações quando `swiftc` está disponível. Distribuição externa com
+Developer ID/notarização (Gatekeeper em Mac limpo) continua condicionada às credenciais
+Apple (tarefa 7.5/5.5) e não é necessária para o uso local. Para rodar direto da fonte:
+`cargo run -- --live` (conecta ao túnel NAS).
+
 ## Estrutura
 
 - `Cargo.toml` — pin do Rune + patches.
-- `src/main.rs` (2016 linhas) — state, sidebar em seções, abas, transcript centrado com labels
-  e copy, composer em card, inspector, streaming fake, `on_key`, scenes (`session`,
-  `streaming`, `inspector`) e os testes de UI/estado.
-- `src/bridge.rs` (1004 linhas) — worker do IPC: thread `aurelia-ipc`, runtime tokio, fila de
-  `Job`, coalescing de chunks, mapeamento de eventos para `UiEvent` e `Bridge::channel_for_test`.
-- `src/probe.rs` (159 linhas) — `--probe`: round-trip sem UI (ping, sessões, histórico, um
+- `src/main.rs` — state, sidebar em seções, abas, transcript centrado com labels
+  e copy, composer em card, inspector, streaming fake, persistência de unread,
+  notificações, scenes (`session`, `streaming`, `inspector`, `cron-review`) e testes.
+- `src/bridge.rs` — worker do IPC: thread `aurelia-ipc`, runtime tokio, fila de
+  `Job`, scheduler concorrente, attach/reconnect, anexos chunked (imagem/documento),
+  coalescing de chunks, mapeamento de eventos para `UiEvent` e `Bridge::channel_for_test`.
+- `src/probe.rs` — `--probe`: round-trip sem UI (ping, sessões, histórico, um
   `send`), com timeouts de 20 s por request e 180 s para o stream.
+- `scripts/install-app.sh` — build release, bundle `Aurelia.app`, helper de
+  notificação e assinatura ad-hoc local.
+- `scripts/notify.swift` — helper opcional de notificação com clique para focar a sessão.

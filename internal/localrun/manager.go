@@ -167,7 +167,13 @@ func (m *Manager) finalize(run *Run, state State, out *Output) {
 		record, scanErr := m.opts.RunLog.GetRun(scanCtx, run.ID)
 		scanCancel()
 		if scanErr == nil && record != nil && record.CWD != "" {
-			for _, file := range scanGeneratedFiles(record.CWD, run.startedAt, run.ID) {
+			files := scanGeneratedFiles(record.CWD, run.startedAt, run.ID)
+			if len(files) == 0 {
+				if text := run.lastMessageBody(); text != "" {
+					files = mentionedGeneratedFiles(record.CWD, text, run.ID, m.now())
+				}
+			}
+			for _, file := range files {
 				body, marshalErr := json.Marshal(file)
 				if marshalErr != nil {
 					continue
@@ -373,7 +379,8 @@ func (m *Manager) pruneLocked() {
 	for chatID, runs := range m.recent {
 		kept := runs[:0]
 		for _, run := range runs {
-			if run.completedAt.IsZero() || run.completedAt.After(cutoff) {
+			completed := run.completionTime()
+			if completed.IsZero() || completed.After(cutoff) {
 				kept = append(kept, run)
 			}
 		}

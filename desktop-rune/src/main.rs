@@ -14,8 +14,12 @@
 mod bridge;
 mod probe;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
+
+use serde::{Deserialize, Serialize};
 
 use bridge::{Bridge, Job, ModelEntry, SessionRow, UiEvent};
 use rune::{
@@ -54,6 +58,43 @@ const COLUMN: f32 = 780.0;
 /// Attachment limits mirrored from the daemon's IPC contract.
 const MAX_ATTACHMENTS: usize = 10;
 const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+
+fn default_state_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AURELIA_RUNE_STATE_PATH")
+        && !path.is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aurelia/desktop-rune-state.json"))
+}
+
+fn default_focus_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AURELIA_RUNE_FOCUS_PATH")
+        && !path.is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aurelia/rune-focus-request"))
+}
+
+fn default_notify_helper() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AURELIA_RUNE_NOTIFY_HELPER")
+        && !path.is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("aurelia-rune-notify"))
+}
+
+fn applescript_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', " ")
+}
 /// Slash commands offered by the composer menu and the ⌘K palette, with their PT hints.
 const SLASH: &[(&str, &str)] = &[
     ("/help", "Ajuda do daemon"),
@@ -118,6 +159,23 @@ struct Session {
     unread: u32,
 }
 
+/// Persisted per-chat unread state and last run each chat has seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedState {
+    #[serde(default)]
+    unread: HashMap<i64, u32>,
+    #[serde(default)]
+    seen_runs: HashMap<i64, String>,
+}
+
+/// One notification emitted while the app is running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NotificationRecord {
+    chat_id: i64,
+    title: String,
+    body: String,
+}
+
 /// One pending attachment for the next send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Attachment {
@@ -132,6 +190,14 @@ struct FileRow {
     name: String,
     path: String,
     size: u64,
+    mod_time: Option<i64>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// One cron job rendered from `/cron list`.
@@ -342,6 +408,29 @@ struct State {
     loading_chat: Option<i64>,
     /// Chat awaiting the "Apagar sessão?" confirmation dialog.
     confirm_delete: Option<i64>,
+    /// JSON state file for unread/seen-run persistence (live mode only).
+    state_path: Option<PathBuf>,
+    /// File written by the macOS notification helper when a notification is clicked.
+    focus_request_path: Option<PathBuf>,
+    /// Chat id requested by a notification click, waiting for its session to load.
+    focus_request: Option<i64>,
+    /// Whether terminal notifications may spawn the OS helper (disabled in tests/demo).
+    notifications_enabled: bool,
+    /// Path to the bundled macOS notification helper, when available.
+    notify_helper: Option<PathBuf>,
+    /// Persisted unread counts mirrored into Session.unread on every session reload.
+    persisted_unread: HashMap<i64, u32>,
+    /// Last terminal run id the user has seen for each chat.
+    seen_runs: HashMap<i64, String>,
+    /// Latest terminal run id reported for each chat.
+    latest_terminal_runs: HashMap<i64, String>,
+    /// Terminal notifications already emitted (deduplicates replayed events).
+    notified_terminals: HashSet<String>,
+    /// In-memory trace of notifications (testable; also useful for diagnostics).
+    notification_log: Vec<NotificationRecord>,
+    /// Timestamp of the latest user message per chat; file cards older than this
+    /// turn stay only in the inspector instead of sticking under new replies.
+    last_user_message_at: HashMap<i64, Option<i64>>,
 }
 
 fn init() -> State {
@@ -363,8 +452,8 @@ fn init() -> State {
     let files_by_chat = HashMap::from([(
         sessions[0].chat_id,
         vec![
-            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into(), size: 1024 },
-            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into(), size: 2048 },
+            FileRow { name: "patch-ipc.diff".into(), path: "patch-ipc.diff".into(), size: 1024, mod_time: None },
+            FileRow { name: "relatorio-hotfix.md".into(), path: "relatorio-hotfix.md".into(), size: 2048, mod_time: None },
         ],
     )]);
     State {
@@ -417,6 +506,17 @@ fn init() -> State {
         drop_over: false,
         loading_chat: None,
         confirm_delete: None,
+        state_path: None,
+        focus_request_path: None,
+        focus_request: None,
+        notifications_enabled: false,
+        notify_helper: None,
+        persisted_unread: HashMap::new(),
+        seen_runs: HashMap::new(),
+        latest_terminal_runs: HashMap::new(),
+        notified_terminals: HashSet::new(),
+        notification_log: Vec::new(),
+        last_user_message_at: HashMap::new(),
     }
 }
 
@@ -457,6 +557,21 @@ impl State {
             .and_then(|chat_id| self.files_by_chat.get(&chat_id))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Files generated/requested in the current user turn (with a small clock
+    /// tolerance). Older files remain available in the inspector.
+    fn selected_turn_files(&self) -> Vec<FileRow> {
+        let Some(chat_id) = self.selected_chat() else { return Vec::new() };
+        let last_user = self.last_user_message_at.get(&chat_id).copied().flatten();
+        self.selected_files()
+            .iter()
+            .filter(|file| match (file.mod_time, last_user) {
+                (Some(mod_time), Some(last_user)) => mod_time + 30 >= last_user,
+                _ => true,
+            })
+            .cloned()
+            .collect()
     }
 
     fn is_streaming(&self) -> bool {
@@ -655,11 +770,19 @@ impl State {
         let changed = self.selected != id;
         self.switch_to(id);
         self.draft.focused = true;
-        if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
-            session.unread = 0;
-            if session.status == Status::Unread {
-                session.status = Status::Idle;
+        let selected_chat = self.sessions.iter().find(|session| session.id == id).map(|session| session.chat_id);
+        if let Some(chat_id) = selected_chat {
+            if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+                session.unread = 0;
+                if session.status == Status::Unread {
+                    session.status = Status::Idle;
+                }
             }
+            self.persisted_unread.remove(&chat_id);
+            if let Some(run_id) = self.latest_terminal_runs.get(&chat_id).cloned() {
+                self.seen_runs.insert(chat_id, run_id);
+            }
+            self.persist_state();
         }
         if changed
             && self.live.is_some()
@@ -669,6 +792,128 @@ impl State {
             self.dispatch(Job::Open { chat_id });
             self.dispatch(Job::ProjectState { chat_id });
             self.dispatch(Job::FileList { chat_id });
+        }
+    }
+
+    fn load_persisted_state(&mut self) {
+        let Some(path) = self.state_path.as_ref() else { return };
+        let Ok(content) = fs::read_to_string(path) else { return };
+        let Ok(saved) = serde_json::from_str::<PersistedState>(&content) else { return };
+        self.persisted_unread = saved.unread;
+        self.seen_runs = saved.seen_runs;
+    }
+
+    fn persist_state(&self) {
+        let Some(path) = self.state_path.as_ref() else { return };
+        let saved = PersistedState {
+            unread: self.persisted_unread.clone(),
+            seen_runs: self.seen_runs.clone(),
+        };
+        let Ok(encoded) = serde_json::to_string_pretty(&saved) else { return };
+        if let Some(parent) = path.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            eprintln!("[aurelia-rune] state dir: {error}");
+            return;
+        }
+        if let Err(error) = fs::write(path, encoded) {
+            eprintln!("[aurelia-rune] persist state: {error}");
+        }
+    }
+
+    fn handle_focus_request(&mut self) -> bool {
+        let Some(path) = self.focus_request_path.clone() else { return false };
+        if let Ok(content) = fs::read_to_string(&path) {
+            let _ = fs::remove_file(&path);
+            if let Ok(chat_id) = content.trim().parse::<i64>() {
+                self.focus_request = Some(chat_id);
+            }
+        }
+        let Some(chat_id) = self.focus_request else { return false };
+        let Some(id) = self.sessions.iter().find(|session| session.chat_id == chat_id).map(|session| session.id.clone()) else {
+            return false;
+        };
+        self.focus_request = None;
+        self.select(&id);
+        true
+    }
+
+    fn record_terminal(&mut self, chat_id: i64, run_id: &str, item_id: Option<u64>, outcome: &str) {
+        if !run_id.is_empty() {
+            self.latest_terminal_runs.insert(chat_id, run_id.to_owned());
+        }
+        if self.selected_chat() == Some(chat_id) {
+            if !run_id.is_empty() {
+                self.seen_runs.insert(chat_id, run_id.to_owned());
+                self.persist_state();
+            }
+            return;
+        }
+        self.bump_unread(chat_id);
+        let key = if !run_id.is_empty() {
+            format!("{chat_id}:{run_id}:{outcome}")
+        } else if let Some(id) = item_id {
+            format!("{chat_id}:item-{id}:{outcome}")
+        } else {
+            format!("{chat_id}:{outcome}")
+        };
+        if !self.notified_terminals.insert(key) {
+            self.persist_state();
+            return;
+        }
+        let session_title = self
+            .sessions
+            .iter()
+            .find(|session| session.chat_id == chat_id)
+            .map(|session| session.title.clone())
+            .unwrap_or_else(|| format!("Sessão {chat_id}"));
+        let body = format!("{session_title} {outcome}.");
+        self.notification_log.push(NotificationRecord {
+            chat_id,
+            title: "Aurelia".to_owned(),
+            body: body.clone(),
+        });
+        if self.notifications_enabled {
+            self.spawn_terminal_notification(chat_id, "Aurelia", &body);
+        }
+        self.persist_state();
+    }
+
+    fn spawn_terminal_notification(&self, chat_id: i64, title: &str, body: &str) {
+        let focus_path = self
+            .focus_request_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        if let Some(helper) = self.notify_helper.as_ref().filter(|path| path.exists()) {
+            let mut command = process::Command::new(helper);
+            command
+                .arg(chat_id.to_string())
+                .arg(title)
+                .arg(body)
+                .arg(&focus_path)
+                .stdin(process::Stdio::null())
+                .stdout(process::Stdio::null())
+                .stderr(process::Stdio::null());
+            if let Err(error) = command.spawn() {
+                eprintln!("[aurelia-rune] notify helper: {error}");
+            }
+            return;
+        }
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            applescript_escape(body),
+            applescript_escape(title)
+        );
+        if let Err(error) = process::Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .spawn()
+        {
+            eprintln!("[aurelia-rune] osascript notify: {error}");
         }
     }
 
@@ -682,11 +927,23 @@ impl State {
     }
 
     fn bump_unread(&mut self, chat_id: i64) {
+        let mut persist = false;
+        let mut new_count = None;
         if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+            if session.unread == 0 {
+                persist = true;
+            }
             session.unread = session.unread.saturating_add(1);
             if session.status == Status::Idle {
                 session.status = Status::Unread;
             }
+            new_count = Some(session.unread);
+        }
+        if let Some(count) = new_count {
+            self.persisted_unread.insert(chat_id, count);
+        }
+        if persist && self.state_path.is_some() {
+            self.persist_state();
         }
     }
 
@@ -773,6 +1030,9 @@ impl State {
             if self.selected_chat() == Some(chat_id) {
                 self.notice = None;
             }
+            if matches!(kind, ItemKind::Send) {
+                self.last_user_message_at.insert(chat_id, Some(unix_now()));
+            }
             return Some(match kind {
                 ItemKind::Command => Job::Command {
                     chat_id,
@@ -791,16 +1051,26 @@ impl State {
 
     fn apply_sessions(&mut self, rows: Vec<SessionRow>) -> Vec<Job> {
         let previous = self.selected_chat();
+        let persisted = self.persisted_unread.clone();
         self.sessions = rows
             .into_iter()
-            .map(|row| Session {
-                id: format!("c{}", row.chat_id),
-                chat_id: row.chat_id,
-                title: row.title,
-                subtitle: row.subtitle,
-                detail: String::new(),
-                status: if row.busy { Status::Busy } else { Status::Idle },
-                unread: 0,
+            .map(|row| {
+                let unread = persisted.get(&row.chat_id).copied().unwrap_or(0);
+                Session {
+                    id: format!("c{}", row.chat_id),
+                    chat_id: row.chat_id,
+                    title: row.title,
+                    subtitle: row.subtitle,
+                    detail: String::new(),
+                    status: if row.busy {
+                        Status::Busy
+                    } else if unread > 0 {
+                        Status::Unread
+                    } else {
+                        Status::Idle
+                    },
+                    unread,
+                }
             })
             .collect();
         if self.sessions.is_empty() {
@@ -809,11 +1079,36 @@ impl State {
             self.notice = Some("Nenhuma sessão no daemon".into());
             return Vec::new();
         }
-        let target = previous
-            .and_then(|chat| self.sessions.iter().find(|session| session.chat_id == chat))
-            .map(|session| session.id.clone())
+        let focus_target = self.focus_request.and_then(|chat_id| {
+            self.sessions
+                .iter()
+                .find(|session| session.chat_id == chat_id)
+                .map(|session| session.id.clone())
+        });
+        if focus_target.is_some() {
+            self.focus_request = None;
+        }
+        let target = focus_target
+            .or_else(|| {
+                previous
+                    .and_then(|chat| self.sessions.iter().find(|session| session.chat_id == chat))
+                    .map(|session| session.id.clone())
+            })
             .unwrap_or_else(|| self.sessions[0].id.clone());
         self.selected = target;
+        if let Some(chat_id) = self.selected_chat() {
+            if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
+                session.unread = 0;
+                if session.status == Status::Unread {
+                    session.status = Status::Idle;
+                }
+            }
+            self.persisted_unread.remove(&chat_id);
+            if let Some(run_id) = self.latest_terminal_runs.get(&chat_id).cloned() {
+                self.seen_runs.insert(chat_id, run_id);
+            }
+        }
+        self.persist_state();
         self.messages.clear();
         self.live_runs.clear();
         self.progress_by_chat.clear();
@@ -835,6 +1130,12 @@ impl State {
 
     /// Applies a history answer, reconciling it with an active run without duplicating bubbles.
     fn apply_history_for_chat(&mut self, chat_id: i64, rows: Vec<bridge::HistoryRow>) {
+        let last_user = rows
+            .iter()
+            .filter(|row| row.user)
+            .filter_map(|row| row.timestamp)
+            .max();
+        self.last_user_message_at.insert(chat_id, last_user);
         let messages: Vec<Msg> = rows
             .into_iter()
             .map(|row| Msg { user: row.user, text: row.text, review: None })
@@ -913,6 +1214,25 @@ impl State {
                 }
             }
             UiEvent::SessionsLoaded(rows) => follow.extend(self.apply_sessions(rows)),
+            UiEvent::LatestRuns { runs } => {
+                for (chat_id, run_id) in runs {
+                    self.latest_terminal_runs.insert(chat_id, run_id.clone());
+                    match self.seen_runs.get(&chat_id) {
+                        None => {
+                            self.seen_runs.insert(chat_id, run_id);
+                        }
+                        Some(seen) if *seen == run_id => {}
+                        Some(_) => {
+                            if self.selected_chat() == Some(chat_id) {
+                                self.seen_runs.insert(chat_id, run_id);
+                            } else {
+                                self.bump_unread(chat_id);
+                            }
+                        }
+                    }
+                }
+                self.persist_state();
+            }
             UiEvent::HistoryLoaded { chat_id, rows } => {
                 self.apply_history_for_chat(chat_id, rows);
             }
@@ -1144,10 +1464,8 @@ impl State {
                 self.live_runs.remove(&chat_id);
                 self.progress_by_chat.remove(&chat_id);
                 self.mark_running(chat_id, false);
-                if self.selected_chat() != Some(chat_id) {
-                    self.bump_unread(chat_id);
-                }
                 let effective = item_id.or(live.item_id);
+                self.record_terminal(chat_id, &run_id, effective, "concluiu");
                 follow.extend(self.finish_item(chat_id, effective, false));
             }
             UiEvent::StreamCancelled { chat_id, item_id, run_id } => {
@@ -1178,6 +1496,7 @@ impl State {
                 }
                 self.progress_by_chat.remove(&chat_id);
                 self.mark_running(chat_id, false);
+                self.record_terminal(chat_id, &run_id, effective, "foi cancelada");
                 follow.extend(self.finish_item(chat_id, effective, true));
                 let pending = self
                     .queues
@@ -1227,10 +1546,10 @@ impl State {
                     if selected {
                         self.notice = Some(format!("Falhou: {message}"));
                     } else {
-                        self.bump_unread(chat_id);
                         self.notice = Some(format!("Falhou em outra sessão: {message}"));
                     }
                     let effective = item_id.or(live.item_id);
+                    self.record_terminal(chat_id, &run_id, effective, "falhou");
                     follow.extend(self.finish_item(chat_id, effective, true));
                 } else {
                     self.progress_by_chat.remove(&chat_id);
@@ -1241,6 +1560,7 @@ impl State {
                     } else {
                         self.notice = Some(format!("Falhou em outra sessão: {message}"));
                     }
+                    self.record_terminal(chat_id, &run_id, item_id, "falhou");
                     follow.extend(self.finish_item(chat_id, item_id, true));
                 }
             }
@@ -1259,7 +1579,7 @@ impl State {
                     let rows = self.files_by_chat.entry(chat_id).or_default();
                     upsert_file_row(
                         rows,
-                        FileRow { name: file.name, path: file.path, size: file.size },
+                        FileRow { name: file.name, path: file.path, size: file.size, mod_time: file.mod_time },
                     );
                 }
             }
@@ -1273,7 +1593,7 @@ impl State {
                 for file in files {
                     upsert_file_row(
                         &mut rows,
-                        FileRow { name: file.name, path: file.path, size: file.size },
+                        FileRow { name: file.name, path: file.path, size: file.size, mod_time: file.mod_time },
                     );
                 }
                 self.files_by_chat.insert(chat_id, rows);
@@ -1314,6 +1634,10 @@ impl State {
                 self.failed_by_chat.remove(&chat_id);
                 self.last_failed_by_chat.remove(&chat_id);
                 self.gaps_by_chat.remove(&chat_id);
+                self.persisted_unread.remove(&chat_id);
+                self.seen_runs.remove(&chat_id);
+                self.latest_terminal_runs.remove(&chat_id);
+                self.persist_state();
                 if was_selected {
                     match self.sessions.first().map(|session| session.id.clone()) {
                         Some(first) => {
@@ -1652,6 +1976,7 @@ fn send_draft(s: &mut State) {
         if is_command {
             s.dispatch(Job::Command { chat_id, text, item_id: Some(item_id) });
         } else {
+            s.last_user_message_at.insert(chat_id, Some(unix_now()));
             s.dispatch(Job::Send { chat_id, text, attachments, item_id: Some(item_id) });
         }
         return;
@@ -1728,7 +2053,11 @@ fn tick(s: &mut State) -> bool {
 }
 
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
-    tick(s)
+    let mut changed = s.handle_focus_request();
+    if tick(s) {
+        changed = true;
+    }
+    changed
 }
 
 fn open_link(s: &mut State, url: &str) {
@@ -2354,7 +2683,7 @@ fn transcript(s: &State, k: &Kit) -> El {
             |c, (i, m)| c.child(message_block(m, i, s.selected_failed_at() == Some(i), k)),
         )
     };
-    let files = s.selected_files();
+    let files = s.selected_turn_files();
     let column = if files.is_empty() {
         content
     } else {
@@ -3379,6 +3708,11 @@ fn main() {
             state.messages.clear();
             state.by_chat.clear();
             state.files_by_chat.clear();
+            state.state_path = default_state_path();
+            state.focus_request_path = default_focus_path();
+            state.notify_helper = default_notify_helper();
+            state.notifications_enabled = true;
+            state.load_persisted_state();
             state.live = Some(bridge);
         }
         state
@@ -3537,8 +3871,8 @@ mod tests {
         s.apply_bridge(UiEvent::HistoryLoaded {
             chat_id: DM,
             rows: vec![
-                HistoryRow { user: true, text: "oi".into() },
-                HistoryRow { user: false, text: "olá".into() },
+                HistoryRow { user: true, text: "oi".into(), timestamp: None },
+                HistoryRow { user: false, text: "olá".into(), timestamp: None },
             ],
         });
         assert_eq!(s.messages.len(), 2);
@@ -3852,6 +4186,7 @@ mod tests {
                 name: "arquivo-teste.txt".into(),
                 path: "/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt".into(),
                 size: 42,
+                mod_time: None,
             },
         });
         s.apply_bridge(UiEvent::StreamMessage { chat_id: DM, item_id: None, run_id: String::new(), seq: 0, text: "Feito.".into() });
@@ -3902,6 +4237,7 @@ mod tests {
             name: "arquivo-teste.txt".into(),
             path: path.clone(),
             size: 42,
+            mod_time: None,
         };
         s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file.clone() });
         s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file.clone() });
@@ -3916,6 +4252,7 @@ mod tests {
                 name: "stale.txt".into(),
                 path: "/tmp/stale.txt".into(),
                 size: 1,
+                mod_time: None,
             }],
         });
         assert!(s.selected_files().is_empty(), "delayed answer from DM is ignored while on another chat");
@@ -3941,6 +4278,7 @@ mod tests {
             name: "outro.txt".into(),
             path: "/tmp/outro.txt".into(),
             size: 7,
+            mod_time: None,
         };
         s.select(&other_id);
         s.apply_bridge(UiEvent::FilesLoaded { chat_id: other, files: vec![other_file] });
@@ -3953,6 +4291,7 @@ mod tests {
                 name: "stale-dm.txt".into(),
                 path: "/tmp/stale-dm.txt".into(),
                 size: 9,
+                mod_time: None,
             }],
         });
         assert_eq!(s.selected_files()[0].name, "outro.txt");
@@ -4437,8 +4776,8 @@ mod tests {
         s.apply_bridge(UiEvent::HistoryLoaded {
             chat_id: DM,
             rows: vec![
-                HistoryRow { user: true, text: "antiga".into() },
-                HistoryRow { user: false, text: "resposta antiga".into() },
+                HistoryRow { user: true, text: "antiga".into(), timestamp: None },
+                HistoryRow { user: false, text: "resposta antiga".into(), timestamp: None },
             ],
         });
         s.apply_bridge(UiEvent::StreamResumed {
@@ -4466,9 +4805,9 @@ mod tests {
         s.apply_bridge(UiEvent::HistoryLoaded {
             chat_id: DM,
             rows: vec![
-                HistoryRow { user: true, text: "antiga".into() },
-                HistoryRow { user: false, text: "resposta antiga".into() },
-                HistoryRow { user: true, text: "pergunta atual".into() },
+                HistoryRow { user: true, text: "antiga".into(), timestamp: None },
+                HistoryRow { user: false, text: "resposta antiga".into(), timestamp: None },
+                HistoryRow { user: true, text: "pergunta atual".into(), timestamp: None },
             ],
         });
         assert_eq!(s.messages.len(), 4, "history + current user + one live bubble");
@@ -4485,5 +4824,159 @@ mod tests {
                 .any(|element| element.text.as_deref().is_some_and(|text| text.contains("Lacuna de 1"))),
             "gap marker is visible in the UI"
         );
+    }
+
+    fn temp_test_path(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("aurelia-rune-{label}-{}-{nanos}.json", std::process::id()))
+    }
+
+    #[test]
+    fn unread_state_persists_across_restart_and_clears_on_open() {
+        let path = temp_test_path("unread");
+        let (mut s, _jobs) = live_state();
+        s.state_path = Some(path.clone());
+        s.seen_runs.insert(2, "run-old".into());
+        let rows = vec![
+            SessionRow { chat_id: 1, title: "A".into(), subtitle: String::new(), busy: false },
+            SessionRow { chat_id: 2, title: "B".into(), subtitle: String::new(), busy: false },
+        ];
+        s.apply_sessions(rows.clone());
+        s.apply_bridge(UiEvent::LatestRuns { runs: vec![(2, "run-new".into())] });
+        let b = s.sessions.iter().find(|x| x.chat_id == 2).unwrap();
+        assert!(b.unread > 0);
+        assert_eq!(b.status, Status::Unread);
+        assert!(path.exists());
+
+        let mut reloaded = init();
+        reloaded.state_path = Some(path.clone());
+        reloaded.load_persisted_state();
+        reloaded.apply_sessions(rows);
+        let restored = reloaded.sessions.iter().find(|x| x.chat_id == 2).unwrap();
+        assert!(restored.unread > 0);
+        assert_eq!(restored.status, Status::Unread);
+
+        reloaded.select("c2");
+        assert_eq!(reloaded.sessions.iter().find(|x| x.chat_id == 2).unwrap().unread, 0);
+        let mut third = init();
+        third.state_path = Some(path.clone());
+        third.load_persisted_state();
+        assert_eq!(third.persisted_unread.get(&2).copied().unwrap_or(0), 0);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn terminal_notifications_are_emitted_once_for_background_sessions() {
+        let (mut s, _jobs) = live_state();
+        s.sessions.push(Session {
+            id: "c2".into(),
+            chat_id: 2,
+            title: "Outro".into(),
+            subtitle: String::new(),
+            detail: String::new(),
+            status: Status::Idle,
+            unread: 0,
+        });
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: 2,
+            item_id: None,
+            run_id: "run-b".into(),
+            text: "oi".into(),
+        });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
+        assert_eq!(s.notification_log.len(), 1);
+        assert_eq!(s.notification_log[0].chat_id, 2);
+        assert!(s.notification_log[0].body.contains("Outro"));
+        assert!(s.notification_log[0].body.contains("concluiu"));
+        assert!(s.sessions.iter().find(|x| x.chat_id == 2).unwrap().unread > 0);
+
+        s.apply_bridge(UiEvent::StreamDone { chat_id: 2, item_id: None, run_id: "run-b".into(), seq: 0 });
+        assert_eq!(s.notification_log.len(), 1);
+
+        s.apply_bridge(UiEvent::StreamStarted {
+            chat_id: DM,
+            item_id: None,
+            run_id: "run-a".into(),
+            text: "a".into(),
+        });
+        s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: None, run_id: "run-a".into(), seq: 0 });
+        assert_eq!(s.notification_log.len(), 1);
+    }
+
+    #[test]
+    fn notification_focus_request_selects_the_matching_session() {
+        let path = temp_test_path("focus");
+        fs::write(&path, "2").unwrap();
+        let (mut s, _jobs) = live_state();
+        s.sessions.push(Session {
+            id: "c2".into(),
+            chat_id: 2,
+            title: "Outro".into(),
+            subtitle: String::new(),
+            detail: String::new(),
+            status: Status::Idle,
+            unread: 0,
+        });
+        s.focus_request_path = Some(path.clone());
+        assert!(s.handle_focus_request());
+        assert_eq!(s.selected, "c2");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn old_file_cards_hide_after_a_newer_user_turn_but_stay_in_inspector() {
+        let (mut s, _jobs) = live_state();
+        s.apply_bridge(UiEvent::HistoryLoaded {
+            chat_id: DM,
+            rows: vec![
+                HistoryRow { user: true, text: "pedido antigo".into(), timestamp: Some(100) },
+                HistoryRow { user: false, text: "feito".into(), timestamp: Some(110) },
+            ],
+        });
+        assert_eq!(s.last_user_message_at.get(&DM).copied().flatten(), Some(100));
+        s.apply_bridge(UiEvent::FilesLoaded {
+            chat_id: DM,
+            files: vec![bridge::FileEntry {
+                name: "antigo.txt".into(),
+                path: "/tmp/antigo.txt".into(),
+                size: 10,
+                mod_time: Some(105),
+            }],
+        });
+        assert_eq!(s.selected_files().len(), 1, "inspector keeps historical files");
+        assert_eq!(s.selected_turn_files().len(), 1, "file belongs to the current turn");
+
+        s.apply_bridge(UiEvent::HistoryLoaded {
+            chat_id: DM,
+            rows: vec![
+                HistoryRow { user: true, text: "pedido antigo".into(), timestamp: Some(100) },
+                HistoryRow { user: false, text: "feito".into(), timestamp: Some(110) },
+                HistoryRow { user: true, text: "novo pedido".into(), timestamp: Some(200) },
+                HistoryRow { user: false, text: "nova resposta".into(), timestamp: Some(210) },
+            ],
+        });
+        assert!(s.selected_turn_files().is_empty(), "old card should not stick to newer turns");
+        assert_eq!(s.selected_files().len(), 1, "file still reachable in inspector");
+
+        s.apply_bridge(UiEvent::FilesLoaded {
+            chat_id: DM,
+            files: vec![
+                bridge::FileEntry {
+                    name: "antigo.txt".into(),
+                    path: "/tmp/antigo.txt".into(),
+                    size: 10,
+                    mod_time: Some(105),
+                },
+                bridge::FileEntry {
+                    name: "novo.txt".into(),
+                    path: "/tmp/novo.txt".into(),
+                    size: 20,
+                    mod_time: Some(208),
+                },
+            ],
+        });
+        let current = s.selected_turn_files();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].name, "novo.txt");
     }
 }

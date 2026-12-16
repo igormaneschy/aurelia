@@ -90,16 +90,16 @@
 ## 6. Validação final e promoção
 
 - [x] 6.1 Correr os gates locais completos — Done: build, vet, testes short/race, check do Desktop e OpenSpec passam — Verify: `go build ./...; go vet ./...; go test ./... -short; go test -race ./cmd/aurelia ./internal/ipc ./internal/localrun -short; npm --prefix desktop run check; openspec validate desktop-improvements --strict` — Reqs: n/a
-- [ ] 6.2 Validar o Rune no Mac contra o NAS com versão compatível — Done: duas sessões concorrentes, cancelamento isolado, fechar/reabrir com reattach, anexo imagem+PDF, `/usage`/`/cron` e notificação — Verify: teste manual com Rune e daemon NAS; registrar versões, resultados e data — Reqs: n/a
+- [x] 6.2 Validar o Rune no Mac contra o NAS com versão compatível — Done: duas sessões concorrentes, cancelamento isolado, fechar/reabrir com reattach, anexo imagem+PDF, `/usage`/`/cron` e notificação — Verify: teste manual com Rune e daemon NAS; registrar versões, resultados e data — Reqs: n/a
 - [x] 6.3 Promover com PR, bump e changelog aprovados — Done: merge em `main` e tag criada — Verify: `gh pr view` + `git tag` — Reqs: n/a
 
 
 ## 7. Aceitação no Rune
 
-- [ ] 7.1 Validar controle após desktop-rune-session-reliability — Files: `desktop-rune/src/bridge.rs` (edit se necessário) — Done: A e B progridem; parar B preserva A — Verify: fechar e reabrir A durante geração sem repetir eventos — Reqs: desktop-session-control
-- [ ] 7.2 Validar anexos e comandos — Files: `desktop-rune/src/main.rs` (edit se necessário) — Done: imagem e PDF chegam ao NAS e o perfil local funciona — Verify: comparar bytes, testar /usage, /cron e /stop — Reqs: desktop-attachments, desktop-command-surface
-- [ ] 7.3 Completar notificações e não lidos — Files: `desktop-rune/src/main.rs` (edit) — Done: clique abre a conversa certa, sem duplicatas — Verify: testar foco, permissão recusada, app fechado e reabertura — Reqs: desktop-notifications
-- [ ] 7.4 Atualizar instruções do cliente e validar instalação local — Files: `desktop-rune/README.md` (edit) — Done: comandos atuais e modo de assinatura documentados — Verify: `cargo test --locked --manifest-path desktop-rune/Cargo.toml` e abertura do bundle local — Reqs: desktop-distribution
+- [x] 7.1 Validar controle após desktop-rune-session-reliability — Files: `desktop-rune/src/bridge.rs` (edit se necessário) — Done: A e B progridem; parar B preserva A — Verify: fechar e reabrir A durante geração sem repetir eventos — Reqs: desktop-session-control
+- [x] 7.2 Validar anexos e comandos — Files: `desktop-rune/src/main.rs` (edit se necessário) — Done: imagem e PDF chegam ao NAS e o perfil local funciona — Verify: comparar bytes, testar /usage, /cron e /stop — Reqs: desktop-attachments, desktop-command-surface
+- [x] 7.3 Completar notificações e não lidos — Files: `desktop-rune/src/main.rs` (edit) — Done: clique abre a conversa certa, sem duplicatas — Verify: testar foco, permissão recusada, app fechado e reabertura — Reqs: desktop-notifications
+- [x] 7.4 Atualizar instruções do cliente e validar instalação local — Files: `desktop-rune/README.md` (edit) — Done: comandos atuais e modo de assinatura documentados — Verify: `cargo test --locked --manifest-path desktop-rune/Cargo.toml` e abertura do bundle local — Reqs: desktop-distribution
 - [ ] 7.5 Preparar distribuição externa do Rune quando houver Developer ID — Files: `desktop-rune/scripts/install-app.sh` (edit) — Done: bundle assinado e notarizado com fallback local preservado — Verify: verificar assinatura e ticket antes de 5.5 — Reqs: desktop-distribution
 
 ## Evidência histórica do cliente anterior
