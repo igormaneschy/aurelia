@@ -17,6 +17,19 @@ STAGE="$(mktemp -d)/$APP_NAME.app"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 cp "target/release/$EXE" "$STAGE/Contents/MacOS/$EXE"
 cp assets/icon.icns "$STAGE/Contents/Resources/icon.icns"
+
+# Native notification helper (click focuses the matching chat). Optional: when
+# swiftc is unavailable the client falls back to osascript notifications.
+if command -v swiftc >/dev/null 2>&1; then
+    if swiftc scripts/notify.swift -o "$STAGE/Contents/MacOS/aurelia-rune-notify" \
+        -framework AppKit -framework Foundation >/dev/null 2>&1; then
+        codesign --force --sign - "$STAGE/Contents/MacOS/aurelia-rune-notify" >/dev/null 2>&1 || true
+    else
+        echo "aviso: helper de notificações não compilou; usando fallback osascript" >&2
+    fi
+else
+    echo "aviso: swiftc ausente; notificações usarão fallback sem clique" >&2
+fi
 cat > "$STAGE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use aurelia_ipc::{
     FileChunkPayload, FileEndPayload, FileStartPayload, GeneratedFile, HistoryMessage, IpcAttachment,
-    IpcClient, IpcError, IpcEvent, IpcMessage, ProgressPayload, ProjectStatePayload, RunGapPayload,
+    IpcClient, IpcError, IpcEvent, IpcImage, IpcMessage, ProgressPayload, ProjectStatePayload, RunGapPayload,
     RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR,
     EVENT_FILE, EVENT_FILE_CHUNK, EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY,
     EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_GAP, EVENT_RUN_LIST,
@@ -577,6 +577,7 @@ pub struct SessionRow {
 pub struct HistoryRow {
     pub user: bool,
     pub text: String,
+    pub timestamp: Option<i64>,
 }
 
 /// One provider/model pair from the daemon's `models` event.
@@ -592,6 +593,7 @@ pub struct FileEntry {
     pub name: String,
     pub path: String,
     pub size: u64,
+    pub mod_time: Option<i64>,
 }
 
 /// Work the UI hands to the worker thread.
@@ -640,6 +642,8 @@ pub enum UiEvent {
         error: Option<String>,
     },
     SessionsLoaded(Vec<SessionRow>),
+    /// Latest terminal run per chat, used to restore unread state after reopening the app.
+    LatestRuns { runs: Vec<(i64, String)> },
     HistoryLoaded { chat_id: i64, rows: Vec<HistoryRow> },
     StreamStarted {
         chat_id: i64,
@@ -865,6 +869,45 @@ fn parse_event<T: DeserializeOwned>(events: &[IpcEvent], kind: &str) -> Result<T
         .map_err(|error| format!("resposta {kind} inválida: {error}"))
 }
 
+fn parse_rfc3339_seconds(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let minute: i64 = s.get(14..16)?.parse().ok()?;
+    let second: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut total = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    let tail = &s[19..];
+    let tz = tail.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    if let Some(sign_index) = tz.find(['+', '-']) {
+        let sign = if tz.as_bytes()[sign_index] == b'+' { 1 } else { -1 };
+        let offset = &tz[sign_index + 1..];
+        let off_h: i64 = offset.get(0..2)?.parse().ok()?;
+        let off_m: i64 = offset.get(3..5)?.parse().ok()?;
+        total -= sign * (off_h * 3_600 + off_m * 60);
+    }
+    Some(total)
+}
+
 /// Valid generated-file metadata, both for live `file` events and `file_list`.
 fn generated_file_entry(file: GeneratedFile) -> Option<FileEntry> {
     if file.path.trim().is_empty() {
@@ -875,7 +918,8 @@ fn generated_file_entry(file: GeneratedFile) -> Option<FileEntry> {
         return None;
     }
     let size = u64::try_from(file.size).ok().filter(|size| *size > 0)?;
-    Some(FileEntry { name, path: file.path, size })
+    let mod_time = parse_rfc3339_seconds(&file.mod_time);
+    Some(FileEntry { name, path: file.path, size, mod_time })
 }
 
 fn parse_generated_file(body: &str) -> Option<FileEntry> {
@@ -1320,6 +1364,7 @@ where
 
         let mut busy = HashSet::new();
         let mut running = Vec::new();
+        let mut latest_terminal = Vec::new();
         for session in &sessions {
             let request_id = next_request_id();
             let runs = match tokio::time::timeout(
@@ -1337,6 +1382,13 @@ where
                     let after_seq = self.registry.last_seen_seq(&run.run_id).unwrap_or(0);
                     running.push((session.chat_id, run.run_id.clone(), after_seq));
                 }
+            }
+            if let Some(run) = runs
+                .iter()
+                .filter(|run| run.state != "running" && run.state != "starting")
+                .max_by_key(|run| run.completed_at.clone().unwrap_or_else(|| run.started_at.clone()))
+            {
+                latest_terminal.push((session.chat_id, run.run_id.clone()));
             }
         }
 
@@ -1358,6 +1410,9 @@ where
             })
             .collect();
         self.emit(UiEvent::SessionsLoaded(rows));
+        if !latest_terminal.is_empty() {
+            self.emit(UiEvent::LatestRuns { runs: latest_terminal });
+        }
         for (chat_id, run_id, after_seq) in running {
             if self.registry.has_active(chat_id) {
                 continue;
@@ -1383,6 +1438,7 @@ where
                     .map(|message| HistoryRow {
                         user: message.sender == "user",
                         text: message.text,
+                        timestamp: parse_rfc3339_seconds(&message.timestamp),
                     })
                     .collect();
                 self.emit(UiEvent::HistoryLoaded { chat_id, rows });
@@ -1624,26 +1680,59 @@ where
     post(UiEvent::Failed { message });
 }
 
+fn image_media_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
 async fn prepare_attachments(
     client: &IpcClient,
     paths: &[PathBuf],
-) -> Result<Vec<IpcAttachment>, String> {
+) -> Result<(Vec<IpcImage>, Vec<IpcAttachment>), String> {
+    let mut images = Vec::new();
     let mut attachments = Vec::new();
     for path in paths {
         let name = attachment_name(path);
+        let media_type = image_media_type(path);
         if client.uses_nas_socket() {
             let size = tokio::fs::metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
             if size as usize > MAX_ATTACHMENT_BYTES {
                 return Err(short_error(&format!("Arquivo {name} passou de 25 MB")));
             }
-            let upload_id = client
-                .upload_file(&name, "document", "application/octet-stream", path)
-                .await
-                .map_err(|error| short_error(&error.to_string()))?;
-            attachments.push(IpcAttachment {
-                upload_id: Some(upload_id),
-                path: String::new(),
-                name: Some(name),
+            if let Some(mime) = media_type {
+                let upload_id = client
+                    .upload_file(&name, "image", mime, path)
+                    .await
+                    .map_err(|error| short_error(&error.to_string()))?;
+                images.push(IpcImage {
+                    upload_id: Some(upload_id),
+                    path: None,
+                    data: None,
+                    media_type: mime.to_owned(),
+                });
+            } else {
+                let upload_id = client
+                    .upload_file(&name, "document", "application/octet-stream", path)
+                    .await
+                    .map_err(|error| short_error(&error.to_string()))?;
+                attachments.push(IpcAttachment {
+                    upload_id: Some(upload_id),
+                    path: String::new(),
+                    name: Some(name),
+                });
+            }
+        } else if let Some(mime) = media_type {
+            images.push(IpcImage {
+                upload_id: None,
+                path: Some(path.display().to_string()),
+                data: None,
+                media_type: mime.to_owned(),
             });
         } else {
             attachments.push(IpcAttachment {
@@ -1653,7 +1742,7 @@ async fn prepare_attachments(
             });
         }
     }
-    Ok(attachments)
+    Ok((images, attachments))
 }
 
 async fn fetch_history_rows(
@@ -1672,7 +1761,11 @@ async fn fetch_history_rows(
     Ok(messages
         .into_iter()
         .filter(|message| !message.text.trim().is_empty())
-        .map(|message| HistoryRow { user: message.sender == "user", text: message.text })
+        .map(|message| HistoryRow {
+            user: message.sender == "user",
+            text: message.text,
+            timestamp: parse_rfc3339_seconds(&message.timestamp),
+        })
         .collect())
 }
 
@@ -1952,8 +2045,8 @@ async fn stream_send_task<P>(
         return;
     }
     let retry = text.clone();
-    let attachments = match prepare_attachments(&client, &attachment_paths).await {
-        Ok(attachments) => attachments,
+    let (images, attachments) = match prepare_attachments(&client, &attachment_paths).await {
+        Ok(parts) => parts,
         Err(message) => {
             if let Some(snapshot) = registry.claim_terminal(chat_id, generation) {
                 post(UiEvent::StreamFailed {
@@ -1968,7 +2061,7 @@ async fn stream_send_task<P>(
             return;
         }
     };
-    let message = IpcMessage::send(chat_id, user_id(), text.clone(), vec![], attachments, next_request_id());
+    let message = IpcMessage::send(chat_id, user_id(), text.clone(), images, attachments, next_request_id());
     let stream = match client.send(&message).await {
         Ok(stream) => stream,
         Err(error) => {
@@ -2377,6 +2470,7 @@ mod tests {
                 name: "arquivo-teste.txt".into(),
                 path: "/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt".into(),
                 size: 42,
+                mod_time: Some(parse_rfc3339_seconds("2026-12-16T12:00:00Z").unwrap()),
             })
         );
 
@@ -2403,6 +2497,7 @@ mod tests {
                     name: "arquivo-teste.txt".into(),
                     path: "/home/maneschy/Aurelia/groups/igoreaurelia/general/arquivo-teste.txt".into(),
                     size: 42,
+                    mod_time: Some(parse_rfc3339_seconds("2026-12-16T12:00:00Z").unwrap()),
                 },
             })
         );
@@ -2448,11 +2543,13 @@ mod tests {
                     name: "arquivo-teste.txt".into(),
                     path: "/tmp/arquivo-teste.txt".into(),
                     size: 42,
+                    mod_time: None,
                 },
                 FileEntry {
                     name: "outro.txt".into(),
                     path: "/tmp/outro.txt".into(),
                     size: 7,
+                    mod_time: None,
                 },
             ]
         );
@@ -3806,5 +3903,47 @@ mod tests {
             drop(jobs);
         }
 
+    }
+
+    #[test]
+    fn rfc3339_timestamps_parse_in_order() {
+        let earlier = parse_rfc3339_seconds("2026-12-16T12:00:00Z").expect("timestamp");
+        let later = parse_rfc3339_seconds("2026-12-16T12:00:01.574Z").expect("timestamp");
+        assert!(earlier < later);
+        assert_eq!(parse_rfc3339_seconds("not-a-date"), None);
+        assert_eq!(parse_rfc3339_seconds(""), None);
+    }
+
+    #[test]
+    fn attachment_media_types_classify_images_and_documents() {
+        assert_eq!(image_media_type(Path::new("/tmp/foto.PNG")), Some("image/png"));
+        assert_eq!(image_media_type(Path::new("/tmp/foto.jpeg")), Some("image/jpeg"));
+        assert_eq!(image_media_type(Path::new("/tmp/anim.gif")), Some("image/gif"));
+        assert_eq!(image_media_type(Path::new("/tmp/img.webp")), Some("image/webp"));
+        assert_eq!(image_media_type(Path::new("/tmp/doc.pdf")), None);
+        assert_eq!(image_media_type(Path::new("/tmp/notes.md")), None);
+    }
+
+    #[test]
+    fn prepare_attachments_separates_images_from_documents_for_local_socket() {
+        let dir = TempDir::new("attach-kind");
+        let image = dir.path("foto.png");
+        let doc = dir.path("doc.pdf");
+        fs::write(&image, b"png-bytes").unwrap();
+        fs::write(&doc, b"pdf-bytes").unwrap();
+        let client = IpcClient::new(dir.path("local.sock"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (images, attachments) = runtime
+            .block_on(prepare_attachments(&client, &[image.clone(), doc.clone()]))
+            .expect("prepare attachments");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].media_type, "image/png");
+        assert_eq!(images[0].path.as_deref(), Some(image.display().to_string().as_str()));
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].name.as_deref(), Some("doc.pdf"));
+        assert_eq!(attachments[0].path, doc.display().to_string());
     }
 }

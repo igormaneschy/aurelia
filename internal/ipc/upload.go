@@ -167,6 +167,28 @@ func (m *UploadManager) Finish(id string) (Upload, error) {
 	}, nil
 }
 
+// Get returns metadata for a finished upload without consuming it. Callers
+// that copy the temp file before conversion must still Take it afterwards.
+func (m *UploadManager) Get(id string) (Upload, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := m.uploads[id]
+	if pending == nil {
+		return Upload{}, fmt.Errorf("upload %q not found", id)
+	}
+	if !pending.done {
+		return Upload{}, fmt.Errorf("upload %q is not finished", id)
+	}
+	return Upload{
+		ID:        pending.id,
+		Name:      pending.name,
+		Kind:      pending.kind,
+		MediaType: pending.mediaType,
+		Path:      pending.path,
+		Size:      pending.size,
+	}, nil
+}
+
 // Take removes a finished upload from the manager and returns its file path.
 // The caller owns the returned file and must remove it.
 func (m *UploadManager) Take(id string) (Upload, error) {

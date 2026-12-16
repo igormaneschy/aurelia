@@ -7,6 +7,7 @@ package localrun
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,22 +33,22 @@ type Run struct {
 	UserID    int64
 	RequestID string
 
-	mu             sync.Mutex
-	state          State
-	startedAt      time.Time
-	completedAt    time.Time
-	errMsg         string
-	terminal       bool
-	emitFiles      bool
-	events         []ipc.IPCEvent
-	limit          int
-	seq            uint64
-	notify         chan struct{}
-	cancel         context.CancelFunc
+	mu              sync.Mutex
+	state           State
+	startedAt       time.Time
+	completedAt     time.Time
+	errMsg          string
+	terminal        bool
+	emitFiles       bool
+	events          []ipc.IPCEvent
+	limit           int
+	seq             uint64
+	notify          chan struct{}
+	cancel          context.CancelFunc
 	cancelRequested bool
-	pipelineCancel func()
-	done           chan struct{}
-	doneOnce       sync.Once
+	pipelineCancel  func()
+	done            chan struct{}
+	doneOnce        sync.Once
 }
 
 func newRun(id string, chatID int64, threadID int, userID int64, requestID string, limit int, now func() time.Time) *Run {
@@ -111,6 +112,24 @@ func (r *Run) isTerminal() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.terminal
+}
+
+func (r *Run) completionTime() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.completedAt
+}
+
+// lastMessageBody returns the final assistant message text emitted by the run.
+func (r *Run) lastMessageBody() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.events) - 1; i >= 0; i-- {
+		if r.events[i].Type == ipc.EventTypeMessage && strings.TrimSpace(r.events[i].Body) != "" {
+			return r.events[i].Body
+		}
+	}
+	return ""
 }
 
 // State returns the current lifecycle state.
@@ -194,4 +213,3 @@ func (r *Run) info() ipc.RunInfo {
 	}
 	return info
 }
-

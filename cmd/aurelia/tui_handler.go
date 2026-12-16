@@ -259,22 +259,44 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		return emit(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true, RequestID: msg.RequestID})
 	}
 
-	// Handle document attachments before reserving the run slot so I/O does
-	// not block another session's send.
+	// Handle attachments before reserving the run slot so I/O does not block
+	// another session's send. Documents keep requiring a project binding; images
+	// also materialize into uploads/ (or the session temp workspace) so the agent
+	// can reference them as files in addition to seeing the image.
 	var attachmentNote string
-	if len(msg.Attachments) > 0 {
-		chatKey := projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID}
-		resolved, err := a.bindings.Resolve(ctx, chatKey)
-		if err != nil || resolved == nil || resolved.Binding == nil || resolved.Binding.CWD == "" {
-			return emitSessionError(emit, msg.RequestID, "Set a project with /cwd first to attach documents")
+	if len(msg.Attachments) > 0 || len(msg.Images) > 0 {
+		var root string
+		if len(msg.Attachments) > 0 {
+			chatKey := projectbinding.ConversationKey{ChatID: chatID, ThreadID: threadID}
+			resolved, err := a.bindings.Resolve(ctx, chatKey)
+			if err != nil || resolved == nil || resolved.Binding == nil || resolved.Binding.CWD == "" {
+				return emitSessionError(emit, msg.RequestID, "Set a project with /cwd first to attach documents")
+			}
+			root = resolved.Binding.CWD
+		} else {
+			resolvedRoot, err := allowedDownloadRoot(ctx, a, chatID, threadID)
+			if err != nil {
+				return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to prepare image attachment: %s", err))
+			}
+			root = resolvedRoot
 		}
-
-		copied, err := copyAttachmentsToCWD(ctx, resolved.Binding.CWD, msg.Attachments, a.uploads)
-		if err != nil {
-			log.Printf("tui: attachment copy error: %s", err)
-			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to copy attachment: %s", err))
+		var copied []copiedAttachment
+		if len(msg.Attachments) > 0 {
+			docs, err := copyAttachmentsToCWD(ctx, root, msg.Attachments, a.uploads)
+			if err != nil {
+				log.Printf("tui: attachment copy error: %s", err)
+				return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to copy attachment: %s", err))
+			}
+			copied = append(copied, docs...)
 		}
-
+		if len(msg.Images) > 0 {
+			imagesCopied, err := materializeUploadedImages(ctx, root, msg.Images, a.uploads)
+			if err != nil {
+				log.Printf("tui: image materialize error: %s", images.SanitizedError(err))
+				return emitSessionError(emit, msg.RequestID, fmt.Sprintf("Failed to save image attachment: %s", images.SanitizedError(err)))
+			}
+			copied = append(copied, imagesCopied...)
+		}
 		attachmentNote = buildAttachmentNote(copied)
 	}
 

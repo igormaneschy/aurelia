@@ -51,7 +51,9 @@ func handleTUIFileList(ctx context.Context, a *app, msg ipc.IPCMessage, emit fun
 					continue
 				}
 				file.Size = info.Size()
-				file.ModTime = info.ModTime().UTC().Format(time.RFC3339)
+				if strings.TrimSpace(file.ModTime) == "" {
+					file.ModTime = info.ModTime().UTC().Format(time.RFC3339)
+				}
 				seen[file.Path] = true
 				files = append(files, file)
 				if len(files) >= 50 {
