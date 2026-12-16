@@ -22,6 +22,16 @@ func (s *Service) afterSuccessfulTurn(chatID int64, threadID int, userText strin
 	}) {
 		return
 	}
+	if s.onTurnComplete != nil {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("pipeline: onTurnComplete panic: %v", r)
+				}
+			}()
+			s.onTurnComplete(chatID, threadID, userID, isPrivateChat)
+		}()
+	}
 }
 
 // getRunID returns the current runID from runLogStates, or empty string.

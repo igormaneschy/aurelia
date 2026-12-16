@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use aurelia_ipc::{
     FileChunkPayload, FileEndPayload, FileStartPayload, GeneratedFile, HistoryMessage, IpcAttachment,
-    IpcClient, IpcError, IpcEvent, IpcImage, IpcMessage, ProgressPayload, ProjectStatePayload, RunGapPayload,
+    IpcClient, IpcError, IpcEvent, IpcImage, IpcMessage, ProgressPayload, ProjectStateContinuity,
+    ProjectStatePayload, RunGapPayload,
     RunInfo, RunStatePayload, SessionInfo, TuiModelEntry, EVENT_ACK, EVENT_COMMAND_RESULT, EVENT_ERROR,
     EVENT_FILE, EVENT_FILE_CHUNK, EVENT_FILE_END, EVENT_FILE_LIST, EVENT_FILE_START, EVENT_HISTORY,
     EVENT_MESSAGE, EVENT_MODELS, EVENT_PROGRESS, EVENT_PROJECT_STATE, EVENT_RUN_GAP, EVENT_RUN_LIST,
@@ -708,7 +709,12 @@ pub enum UiEvent {
         run_id: String,
         message: String,
     },
-    ProjectLoaded { cwd: String, model: String },
+    ProjectLoaded {
+        chat_id: i64,
+        cwd: String,
+        model: String,
+        continuity: Option<ProjectStateContinuity>,
+    },
     FileGenerated { chat_id: i64, file: FileEntry },
     FilesLoaded { chat_id: i64, files: Vec<FileEntry> },
     ModelsLoaded(Vec<ModelEntry>),
@@ -1458,8 +1464,10 @@ where
         };
         match parse_event::<ProjectStatePayload>(&events, EVENT_PROJECT_STATE) {
             Ok(state) => self.emit(UiEvent::ProjectLoaded {
+                chat_id,
                 cwd: state.cwd,
                 model: state.model,
+                continuity: state.continuity,
             }),
             Err(message) => self.emit(UiEvent::Failed { message }),
         }

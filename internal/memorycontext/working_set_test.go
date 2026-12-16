@@ -3,6 +3,7 @@ package memorycontext
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -103,5 +104,33 @@ func TestTruncateRunesDoesNotSplitUTF8(t *testing.T) {
 	}
 	if got := truncateRunes("ação", 0); got != "" {
 		t.Fatalf("truncateRunes(0) = %q, want empty", got)
+	}
+}
+
+func TestResolveContinuityDistinguishesCountMissingSignalAndAcceptance(t *testing.T) {
+	project := t.TempDir()
+	writeProjectMarker(t, project, "personal", "aurelia")
+	scope, err := ResolveScope(project, 7, 42, 0, "")
+	if err != nil {
+		t.Fatalf("ResolveScope: %v", err)
+	}
+	acceptedSession := writeContinuitySession(t, project, "pi")
+	emptySession := writeContinuitySession(t, project, "")
+
+	accepted := ResolveContinuity(scope, acceptedSession, Status{Available: true, PendingHandoffs: 2})
+	if accepted.State != ContinuityConfirmed || accepted.Origin != "pi" || accepted.PendingHandoffs != 2 {
+		t.Fatalf("accepted = %+v, want confirmed origin pi with separate pending count 2", accepted)
+	}
+	absent := ResolveContinuity(scope, emptySession, Status{Available: true})
+	if absent.State != ContinuityNone || absent.PendingHandoffs != 0 {
+		t.Fatalf("absent = %+v, want none with count 0", absent)
+	}
+	pending := ResolveContinuity(scope, emptySession, Status{Available: true, PendingHandoffs: 1})
+	if pending.State != ContinuityUnknown || pending.PendingHandoffs != 1 || pending.Origin != "" {
+		t.Fatalf("pending = %+v, want unknown with count 1 and no origin", pending)
+	}
+	missingSignal := ResolveContinuity(scope, filepath.Join(t.TempDir(), "missing.jsonl"), Status{Available: true})
+	if missingSignal.State != ContinuityUnknown || missingSignal.Origin != "" {
+		t.Fatalf("missing signal = %+v, want unknown without origin", missingSignal)
 	}
 }

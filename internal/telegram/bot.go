@@ -62,6 +62,8 @@ type BotController struct {
 	reconcilerStop     chan struct{}
 	reconcilerStopOnce sync.Once
 	memoryProvider     memorycontext.Provider
+	continuityMu       sync.Mutex
+	continuityStates   map[continuityNoticeKey]*continuityNoticeState
 	runLog             runlog.Store
 	pipeline           *pipelinepkg.Service
 	tokenGuard         *session.TokenGuard // shared across Telegram + TUI pipeline instances

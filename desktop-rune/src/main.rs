@@ -21,6 +21,7 @@ use std::process;
 
 use serde::{Deserialize, Serialize};
 
+use aurelia_ipc::ProjectStateContinuity;
 use bridge::{Bridge, Job, ModelEntry, SessionRow, UiEvent};
 use rune::{
     App, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, ScrollSpec, Spring, TextEdit, Tx,
@@ -374,6 +375,8 @@ struct State {
     live: Option<Bridge>,
     conn: Conn,
     project: Option<Project>,
+    /// Presentation-only resume state per chat; never shared across sessions.
+    continuity_by_chat: HashMap<i64, ProjectStateContinuity>,
     /// Generated files per chat, recovered via `file_list` and updated by live `file` events.
     files_by_chat: HashMap<i64, Vec<FileRow>>,
     models: Vec<ModelEntry>,
@@ -483,6 +486,7 @@ fn init() -> State {
         live: None,
         conn: Conn::Demo,
         project: None,
+        continuity_by_chat: HashMap::new(),
         files_by_chat,
         models: vec![
             ModelEntry { provider: "anthropic".into(), id: "claude-opus-4.5".into() },
@@ -599,6 +603,11 @@ impl State {
 
     fn selected_queue(&self) -> Option<&ChatQueue> {
         self.selected_chat().and_then(|chat_id| self.queues.get(&chat_id))
+    }
+
+    fn selected_continuity(&self) -> Option<&ProjectStateContinuity> {
+        self.selected_chat()
+            .and_then(|chat_id| self.continuity_by_chat.get(&chat_id))
     }
 
     fn next_item_id(&mut self) -> u64 {
@@ -1467,6 +1476,9 @@ impl State {
                 let effective = item_id.or(live.item_id);
                 self.record_terminal(chat_id, &run_id, effective, "concluiu");
                 follow.extend(self.finish_item(chat_id, effective, false));
+                // A first turn may have accepted a handoff; refresh its
+                // presentation state for this chat only.
+                follow.push(Job::ProjectState { chat_id });
             }
             UiEvent::StreamCancelled { chat_id, item_id, run_id } => {
                 let live = self.live_runs.get(&chat_id).cloned();
@@ -1571,8 +1583,15 @@ impl State {
                     self.notice = Some(format!("Parada não confirmada em outra sessão: {message}"));
                 }
             }
-            UiEvent::ProjectLoaded { cwd, model } => {
-                self.project = Some(Project { cwd, model });
+            UiEvent::ProjectLoaded { chat_id, cwd, model, continuity } => {
+                if self.selected_chat() == Some(chat_id) {
+                    self.project = Some(Project { cwd, model });
+                }
+                if let Some(continuity) = continuity {
+                    self.continuity_by_chat.insert(chat_id, continuity);
+                } else {
+                    self.continuity_by_chat.remove(&chat_id);
+                }
             }
             UiEvent::FileGenerated { chat_id, file } => {
                 if self.sessions.iter().any(|session| session.chat_id == chat_id) {
@@ -1602,6 +1621,7 @@ impl State {
                 self.models = models;
             }
             UiEvent::SessionCreated { chat_id, name } => {
+                self.continuity_by_chat.remove(&chat_id);
                 if !self.sessions.iter().any(|session| session.chat_id == chat_id) {
                     self.sessions.push(Session {
                         id: format!("c{chat_id}"),
@@ -1634,6 +1654,7 @@ impl State {
                 self.failed_by_chat.remove(&chat_id);
                 self.last_failed_by_chat.remove(&chat_id);
                 self.gaps_by_chat.remove(&chat_id);
+                self.continuity_by_chat.remove(&chat_id);
                 self.persisted_unread.remove(&chat_id);
                 self.seen_runs.remove(&chat_id);
                 self.latest_terminal_runs.remove(&chat_id);
@@ -1689,6 +1710,10 @@ impl State {
                             self.notice = Some(text);
                         }
                         if kind == "model" {
+                            follow.push(Job::ProjectState { chat_id });
+                        }
+                        if kind == "reset" || kind == "cwd" {
+                            self.continuity_by_chat.remove(&chat_id);
                             follow.push(Job::ProjectState { chat_id });
                         }
                         if kind == "cron_action" {
@@ -2651,6 +2676,59 @@ fn message_block(m: &Msg, i: usize, retry: bool, k: &Kit) -> El {
     block
 }
 
+/// Shows the selected conversation's continuity state. Metadata only: it never
+/// duplicates transcript content or reads another chat's state.
+fn continuity_banner(s: &State, k: &Kit) -> Option<El> {
+    if s.live.is_none() {
+        return None;
+    }
+    let continuity = s.selected_continuity()?;
+    let (label, color) = match continuity.state.as_str() {
+        "confirmed" => {
+            let mut label = format!("Retomada confirmada · projeto {}", continuity.project);
+            if !continuity.origin.is_empty() {
+                label.push_str(&format!(" · origem {}", continuity.origin));
+            }
+            (label, k.c.success.fg)
+        }
+        "unavailable" => (
+            "Contexto de memória indisponível — a conversa continua sem retomada".to_owned(),
+            k.c.warning.fg,
+        ),
+        "unknown" => {
+            let mut label = "Retomada sem confirmação".to_owned();
+            if !continuity.project.is_empty() {
+                label.push_str(&format!(" · projeto {}", continuity.project));
+            }
+            if continuity.pending_handoffs > 0 {
+                label.push_str(&format!(" · {} handoff(s) pendente(s)", continuity.pending_handoffs));
+            }
+            (label, k.c.text_muted)
+        }
+        "none" => {
+            let label = if continuity.project.is_empty() {
+                "Sem projeto vinculado — nenhum contexto externo carregado".to_owned()
+            } else {
+                format!("Sem contexto de retomada · projeto {}", continuity.project)
+            };
+            (label, k.c.text_muted)
+        }
+        _ => return None,
+    };
+    Some(
+        row()
+            .key("continuity-banner")
+            .w_full()
+            .max_w(COLUMN)
+            .min_w(0.0)
+            .padding(12.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(text(label).font(k.ty.small).color(color).wrap()),
+    )
+}
+
 fn transcript(s: &State, k: &Kit) -> El {
     let loading = s.loading_chat.is_some() && s.loading_chat == s.selected_chat();
     let empty = |label: &str, k: &Kit| {
@@ -3548,12 +3626,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let mut layer = Vec::new();
     let model_trigger = model_select(s, k, &mut layer);
-    let main = col()
+    let mut main_column = col()
         .w_full()
         .h_full()
         .on_drop_files(|s: &mut State, files, _: &mut Tx| stage_attachments(s, files.to_vec()))
         .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.drop_over = over)
-        .child(tab_strip(s, k, cx.layout_size("sessions").map(|z| z[0]).or(Some(640.0))))
+        .child(tab_strip(s, k, cx.layout_size("sessions").map(|z| z[0]).or(Some(640.0))));
+    if let Some(banner) = continuity_banner(s, k) {
+        main_column = main_column.child(banner);
+    }
+    let main = main_column
         .child(transcript(s, k))
         .child(composer(s, k, model_trigger));
     palette_dialog(s, k, &mut layer);
@@ -3858,7 +3940,7 @@ mod tests {
         let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(item_id), run_id: "run-1".into(), seq: 5 });
         assert!(s.selected_progress().is_none());
         assert!(!s.live_runs.contains_key(&DM));
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new(), item_id: Some(queued_id) }]);
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "próxima".into(), attachments: Vec::new(), item_id: Some(queued_id) }, Job::ProjectState { chat_id: DM }]);
         for job in follow {
             s.dispatch(job);
         }
@@ -3959,7 +4041,7 @@ mod tests {
         // Move the selection while the turn still runs, then finish it.
         s.selected = other_id;
         let follow = s.apply_bridge(UiEvent::StreamDone { chat_id: DM, item_id: Some(first_item), run_id: "run-dm".into(), seq: 1 });
-        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new(), item_id: Some(queued_id) }]);
+        assert_eq!(follow, vec![Job::Send { chat_id: DM, text: "enfileirada".into(), attachments: Vec::new(), item_id: Some(queued_id) }, Job::ProjectState { chat_id: DM }]);
         let _ = other;
     }
 
@@ -4511,7 +4593,10 @@ mod tests {
         });
         assert_eq!(
             follow,
-            vec![Job::Command { chat_id: DM, text: "/status".to_owned(), item_id: Some(cmd_id) }]
+            vec![
+                Job::Command { chat_id: DM, text: "/status".to_owned(), item_id: Some(cmd_id) },
+                Job::ProjectState { chat_id: DM },
+            ]
         );
         let follow = s.apply_bridge(UiEvent::CommandDone {
             chat_id: DM,
@@ -4728,7 +4813,7 @@ mod tests {
             run_id: "run-old".into(),
             seq: 1,
         });
-        assert!(done.is_empty());
+        assert_eq!(done, vec![Job::ProjectState { chat_id: DM }]);
 
         s.draft = TextEdit::new("novo");
         send_draft(&mut s);
@@ -4978,5 +5063,85 @@ mod tests {
         let current = s.selected_turn_files();
         assert_eq!(current.len(), 1);
         assert_eq!(current[0].name, "novo.txt");
+    }
+
+    fn continuity(state: &str, project: &str, origin: &str) -> ProjectStateContinuity {
+        ProjectStateContinuity {
+            state: state.into(),
+            project: project.into(),
+            origin: origin.into(),
+            pending_handoffs: 0,
+        }
+    }
+
+    #[test]
+    fn continuity_banner_is_scoped_and_copies_no_transcript() {
+        let (mut s, _jobs) = live_state();
+        let (other, other_id) = add_second_chat(&mut s);
+        s.messages.push(Msg { user: true, text: "histórico".into(), review: None });
+        let before_len = s.messages.len();
+        let before_text = s.messages.last().map(|m| m.text.clone());
+        s.apply_bridge(UiEvent::ProjectLoaded {
+            chat_id: other,
+            cwd: "/repo/other".into(),
+            model: "model".into(),
+            continuity: Some(continuity("confirmed", "personal/other", "open-code")),
+        });
+        assert_eq!(s.messages.len(), before_len, "continuity metadata never copies transcript");
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), before_text.as_deref());
+        assert!(s.selected_continuity().is_none(), "other chat continuity does not cross into DM");
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(s, view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements().iter().any(|e| e.key.as_deref() == Some("continuity-banner")),
+            "no banner for unrelated selected session"
+        );
+        rt.update(|s: &mut State, _: &mut Tx| s.select(&other_id));
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert!(
+            rt.elements().iter().any(|e| e.key.as_deref() == Some("continuity-banner")),
+            "confirmed banner belongs to the selected session"
+        );
+        assert!(
+            rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Retomada confirmada")
+                && t.contains("personal/other") && t.contains("open-code"))),
+            "confirmed banner shows project and origin"
+        );
+    }
+
+    #[test]
+    fn command_done_reset_and_cwd_clear_only_target_continuity_and_refresh_state() {
+        let (mut s, _jobs) = live_state();
+        let (other, _) = add_second_chat(&mut s);
+        for kind in ["reset", "cwd"] {
+            s.apply_bridge(UiEvent::ProjectLoaded {
+                chat_id: DM,
+                cwd: "/repo/aurelia".into(),
+                model: "model".into(),
+                continuity: Some(continuity("confirmed", "personal/aurelia", "pi")),
+            });
+            s.apply_bridge(UiEvent::ProjectLoaded {
+                chat_id: other,
+                cwd: "/repo/other".into(),
+                model: "model".into(),
+                continuity: Some(continuity("confirmed", "personal/other", "pi")),
+            });
+            assert!(s.continuity_by_chat.contains_key(&DM));
+            let follow = s.apply_bridge(UiEvent::CommandDone {
+                chat_id: DM,
+                item_id: None,
+                text: "ok".into(),
+                kind: kind.into(),
+                data: serde_json::Value::Null,
+            });
+            assert!(
+                follow.iter().any(|job| matches!(job, Job::ProjectState { chat_id } if *chat_id == DM)),
+                "{kind} refreshes the target project state"
+            );
+            assert!(!s.continuity_by_chat.contains_key(&DM), "{kind} clears target continuity");
+            assert!(s.continuity_by_chat.contains_key(&other), "{kind} keeps other session continuity");
+        }
     }
 }

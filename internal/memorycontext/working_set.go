@@ -16,13 +16,75 @@ const (
 
 // WorkingSet is the bounded project context injected into the prompt.
 type WorkingSet struct {
-	Content         string
-	Chars           int
-	Sources         []string
-	Degraded        bool
-	DegradedReason  string
+	Content        string
+	Chars          int
+	Sources        []string
+	Degraded       bool
+	DegradedReason string
+	// PendingHandoffs is only a count. It is never evidence that a handoff was
+	// accepted; acceptance is confirmed separately from PI session evidence.
 	PendingHandoffs int
 	GeneratedAt     time.Time
+}
+
+// ContinuityState is the presentation-only resume state for one conversation.
+type ContinuityState string
+
+const (
+	// ContinuityUnknown means there is no confirmation signal for this session
+	// (for example a pending count without accepted evidence, or unreadable
+	// session evidence). It must never be rendered as a confirmed resume.
+	ContinuityUnknown ContinuityState = "unknown"
+	// ContinuityNone means the memory source is available and this conversation
+	// has no continuity context to resume.
+	ContinuityNone ContinuityState = "none"
+	// ContinuityConfirmed means the PI extension accepted a handoff into this
+	// conversation's session for the matching project scope.
+	ContinuityConfirmed ContinuityState = "confirmed"
+	// ContinuityUnavailable means the memory source did not answer or is
+	// degraded; the conversation continues without claiming a resume.
+	ContinuityUnavailable ContinuityState = "unavailable"
+)
+
+// Continuity is the read-only presentation state for Telegram and Rune. It
+// carries metadata only, never handoff content or conversation history.
+type Continuity struct {
+	State           ContinuityState
+	Project         string
+	Origin          string
+	PendingHandoffs int
+}
+
+// ResolveContinuity maps read-only status and PI session evidence to the
+// presentation state. It never consumes, claims, or writes a handoff.
+func ResolveContinuity(scope Scope, sessionFile string, status Status) Continuity {
+	if !scope.HasProject() {
+		return Continuity{State: ContinuityNone}
+	}
+	continuity := Continuity{
+		Project:         scope.ProjectRef(),
+		PendingHandoffs: status.PendingHandoffs,
+	}
+	if status.Degraded || !status.Available {
+		continuity.State = ContinuityUnavailable
+		return continuity
+	}
+	confirmation, found, err := ReadHandoffConfirmation(sessionFile, scope)
+	if err != nil {
+		continuity.State = ContinuityUnknown
+		return continuity
+	}
+	if found {
+		continuity.State = ContinuityConfirmed
+		continuity.Origin = confirmation.Origin
+		return continuity
+	}
+	if status.PendingHandoffs > 0 {
+		continuity.State = ContinuityUnknown
+		return continuity
+	}
+	continuity.State = ContinuityNone
+	return continuity
 }
 
 // Status is the read-only memory status used by project state and /memory.
