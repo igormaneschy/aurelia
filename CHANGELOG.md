@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.66.0] - 2026-12-16
+
+### Added
+- **Recuperação de entregas no Telegram.** `/status` mostra o estado da última entrega e
+  oferece `/recuperar`; partes pendentes ficam em memória por até 15 min por
+  usuário/chat/tópico e são reenviadas sem repetir o agente. Entrega incerta exige
+  `/recuperar confirmar` por risco de duplicidade.
+- **Sessões independentes no Rune.** Compositor, anexos e fila ficam por sessão; A e B
+  progridem em paralelo, a fila avança item a item com destino/remover/retomar, e a
+  reconexão usa `run_list`/`run_attach` pela última sequência sem novo envio. Testes do
+  Rune e do cliente IPC rodam em CI macOS.
+
+### Fixed
+- **Confirmação de entrega no Telegram.** O 🎉 só aparece após todas as partes serem
+  confirmadas; falha total, parcial ou incerta é registrada no runlog separada da geração,
+  e o estado distingue erro de HTML (fallback legível), espera (`retry_after`) e resposta
+  de rede incerta.
+- **Parada e tela no Rune.** Cancelamento só é declarado após confirmação terminal da
+  execução correspondente; eventos atrasados/duplicados de outra geração não sobrescrevem
+  a conversa nem a edição atual.
+
 ## [0.65.3] - 2026-12-16
 
 ### Fixed
