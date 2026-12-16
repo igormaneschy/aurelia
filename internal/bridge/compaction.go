@@ -6,43 +6,42 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"time"
 )
 
-// forceTransportCleanup terminates the bridge process after a cancellation
-// handshake deadline. It deliberately does not detach the SDK operation: the
-// process that owns that operation is killed, pending streams are closed, and
-// the reader performs its bounded reap path.
-func (b *Bridge) forceTransportCleanup(requestID string) {
-	b.mu.Lock()
-	stdin := b.stdin
-	cmd := b.cmd
-	done := b.done
-	b.stopping = true
-	b.mu.Unlock()
+// forceTransportCleanup terminates the original compact-session child after a
+// cancellation handshake deadline. Retirement is shared with Stop: one owner
+// reaps the child, closes its streams on reset, and leaves the same Bridge
+// restartable. A target that was already retired or replaced is ignored.
+func (b *Bridge) forceTransportCleanup(child *exec.Cmd) {
+	if child == nil {
+		return
+	}
+	b.retireChild(child, true, cleanupReaderWait)
+}
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
-		if err := cmd.Process.Kill(); err != nil {
-			slog.Warn("bridge: forced compact-session process cleanup failed", "request_id", requestID,
-				"error", boundedEventText(err.Error(), 256))
+// dispatchCompactSession binds the request to the child chosen at dispatch so
+// later forced cleanup cannot target a replacement process.
+func (b *Bridge) dispatchCompactSession(ctx context.Context, requestID string, opts RequestOptions) (<-chan Event, *exec.Cmd, error) {
+	b.mu.Lock()
+	if !b.started {
+		if err := b.startLocked(); err != nil {
+			b.mu.Unlock()
+			return nil, nil, err
 		}
 	}
-	b.pendingMu.Lock()
-	for rid, stream := range b.pending {
-		stream.close()
-		delete(b.pending, rid)
+	process := b.cmd
+	b.mu.Unlock()
+	ch, err := b.execute(ctx, Request{
+		Command:   "compact-session",
+		RequestID: requestID,
+		Options:   opts,
+	}, process)
+	if err != nil {
+		return nil, nil, err
 	}
-	b.pendingMu.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(1 * time.Second):
-			slog.Warn("bridge: forced compact-session cleanup reader still stopping", "request_id", requestID)
-		}
-	}
+	return ch, process, nil
 }
 
 // CompactSessionResult holds the result of a compact-session command.
@@ -93,11 +92,7 @@ func (b *Bridge) CompactSessionWithEvents(ctx context.Context, opts RequestOptio
 	requestID := fmt.Sprintf("compact-%d", b.reqCounter.Add(1))
 	bridgeCtx, bridgeCancel := context.WithCancel(context.Background())
 	defer bridgeCancel()
-	ch, err := b.Execute(bridgeCtx, Request{
-		Command:   "compact-session",
-		RequestID: requestID,
-		Options:   opts,
-	})
+	ch, process, err := b.dispatchCompactSession(bridgeCtx, requestID, opts)
 	if err != nil {
 		return nil, fmt.Errorf("bridge: compact-session: %w", err)
 	}
@@ -267,7 +262,7 @@ func (b *Bridge) CompactSessionWithEvents(ctx context.Context, opts RequestOptio
 			if cancelErr != nil {
 				slog.Warn("bridge: compact-session cancellation request failed", "request_id", requestID,
 					"error", boundedEventText(cancelErr.Error(), 256))
-				b.forceTransportCleanup(requestID)
+				b.forceTransportCleanup(process)
 				ensureEnd(false)
 				return nil, ctx.Err()
 			}
@@ -279,7 +274,7 @@ func (b *Bridge) CompactSessionWithEvents(ctx context.Context, opts RequestOptio
 			// The protocol cancel handshake did not complete. Kill the bridge
 			// process so the SDK operation cannot continue detached after the
 			// caller returns; this is a cleanup failure, not cancellation success.
-			b.forceTransportCleanup(requestID)
+			b.forceTransportCleanup(process)
 			ensureEnd(false)
 			return nil, ctx.Err()
 		}
