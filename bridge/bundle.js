@@ -1682,19 +1682,20 @@ function createBridgeSessionRequestLifecycle() {
     cancel
   };
 }
-function queryCompletionErrorMessage(e, silent, noWork) {
-  if (e.piError) return e.piError;
-  if (e.lastErrorMsg) return e.lastErrorMsg;
+var PI_ABORT_STREAM_SIGNATURE = "OpenAI Responses stream ended before a terminal response event";
+function queryCompletionErrorMessage(e, realError) {
+  const explicit = realError || e.piError || e.lastErrorMsg;
+  if (explicit) return explicit;
   if (e.stopReason === "error") return "PI SDK error (stopReason=error, 0 tokens)";
-  return silent ? "PI SDK completed with 0 tokens \u2014 possible API error (check provider credits/auth)" : noWork ? "PI SDK completed with no work done" : void 0;
+  return !e.zeroTokens ? void 0 : e.turnCount > 0 || e.assistantMessages > 0 ? "PI SDK completed with 0 tokens \u2014 possible API error (check provider credits/auth)" : "PI SDK completed with no work done";
 }
 function classifyQueryCompletion(abortIntent, e) {
-  const explicit = e.piError || e.stopReason === "error" || e.lastErrorMsg;
-  if (abortIntent && e.stopReason === "aborted" && !explicit) return { intentionalAbort: true };
-  const silent = e.zeroTokens && (e.turnCount > 0 || e.assistantMessages > 0);
-  const noWork = e.zeroTokens && e.assistantMessages === 0 && e.turnCount === 0;
-  if (!explicit && !silent && !noWork) return { intentionalAbort: false };
-  return { intentionalAbort: false, errorMessage: queryCompletionErrorMessage(e, silent, noWork) || "PI SDK returned error state" };
+  const realError = [e.piError, e.lastErrorMsg].find(function isRealError(msg) {
+    return Boolean(msg) && msg !== PI_ABORT_STREAM_SIGNATURE;
+  });
+  if (abortIntent && e.stopReason === "aborted" && !realError) return { intentionalAbort: true };
+  if (!e.piError && !e.lastErrorMsg && e.stopReason !== "error" && !e.zeroTokens) return { intentionalAbort: false };
+  return { intentionalAbort: false, errorMessage: queryCompletionErrorMessage(e, realError) || "PI SDK returned error state" };
 }
 function createQueryCancellationLifecycle(deps) {
   let abortIntent = false, canceled = false, terminalClaimed = false;

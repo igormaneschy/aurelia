@@ -40,7 +40,7 @@ Chamadores concorrentes agrupados SHALL respeitar o deadline e o cancelamento de
 - **THEN** a nova chamada não herda o sucesso anterior e exige novo desfecho real do bridge
 
 ### Requirement: Intentional correlated abort is distinct from PI failure
-Quando um pedido PI termina com `stopReason=aborted` após intenção explícita de aborto/cancelamento correlacionada ao mesmo pedido e sessão, o bridge SHALL tratá-lo como encerramento intencional, sem emitir erro derivado de zero tokens ou ausência de trabalho. Evidência real de erro (`errorMessage`, `stopReason=error`, falha silenciosa ou aborto não correlacionado) SHALL continuar sendo reportada como erro.
+Quando um pedido PI termina com `stopReason=aborted` após intenção explícita de aborto/cancelamento correlacionada ao mesmo pedido e sessão, o bridge SHALL tratá-lo como encerramento intencional, sem emitir erro derivado de zero tokens ou ausência de trabalho. Evidência real de erro SHALL continuar sendo reportada como erro; a única exceção, sem outra evidência de falha, é a assinatura exata `OpenAI Responses stream ended before a terminal response event` em `errorMessage`.
 
 #### Scenario: Correlated abort during streaming
 - **WHEN** um aborto intencional correlacionado ao pedido ativo faz o PI terminar com `stopReason=aborted`, sem terminal do provedor e sem trabalho contabilizado
@@ -48,7 +48,7 @@ Quando um pedido PI termina com `stopReason=aborted` após intenção explícita
 - **AND** a query encerra com um único terminal e sem mascarar erro real inexistente
 
 #### Scenario: Real PI error is preserved
-- **WHEN** o término contém `errorMessage`, `stopReason=error` ou outra evidência de falha real, mesmo após um aborto correlacionado
+- **WHEN** o término contém `errorMessage` fora da exceção de aborto intencional, `stopReason=error` ou outra evidência de falha real, mesmo após um aborto correlacionado
 - **THEN** o bridge continua reportando erro
 - **AND** não converte a falha em resultado de cancelamento intencional
 

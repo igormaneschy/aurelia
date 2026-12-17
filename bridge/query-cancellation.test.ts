@@ -217,6 +217,129 @@ describe("query cancellation lifecycle", () => {
     assert.doesNotMatch(String(emitted[0].message), /no work|0 tokens|zero/i);
   });
 
+  it("correlated abort with exact PI stream-end signature stays intentional", () => {
+    const signature = "OpenAI Responses stream ended before a terminal response event";
+    const cases: Array<{ name: string; evidence: Record<string, unknown> }> = [
+      {
+        name: "piError",
+        evidence: { piError: signature, stopReason: "aborted", zeroTokens: true, turnCount: 0, assistantMessages: 0 },
+      },
+      {
+        name: "lastErrorMsg",
+        evidence: { lastErrorMsg: signature, stopReason: "aborted", zeroTokens: true, turnCount: 0, assistantMessages: 0 },
+      },
+      {
+        name: "both fields",
+        evidence: { piError: signature, lastErrorMsg: signature, stopReason: "aborted", zeroTokens: true, turnCount: 0, assistantMessages: 0 },
+      },
+      {
+        name: "with work counted",
+        evidence: { piError: signature, stopReason: "aborted", zeroTokens: false, turnCount: 1, assistantMessages: 1 },
+      },
+    ];
+    for (const testCase of cases) {
+      const emitted: CapturedEvent[] = [];
+      const lifecycle = newLifecycle({ emitted });
+      lifecycle.markAbortIntent();
+      const decision = lifecycle.classifyCompletion(testCase.evidence as never);
+      assert.strictEqual(decision.intentionalAbort, true, testCase.name);
+      assert.strictEqual(decision.errorMessage, undefined, testCase.name);
+      assert.strictEqual(lifecycle.emitTerminalOnce({ event: "error", message: "request canceled" }), true, testCase.name);
+      assert.strictEqual(lifecycle.emitTerminalOnce({ event: "error", message: "request canceled" }), false, testCase.name);
+      assert.strictEqual(emitted.length, 1, testCase.name);
+      assert.strictEqual(emitted[0].message, "request canceled", testCase.name);
+      assert.doesNotMatch(String(emitted[0].message), /no work|0 tokens|zero/i, testCase.name);
+    }
+  });
+
+  it("conflicting piError and lastErrorMsg preserve the real diagnostic in both orders", () => {
+    const signature = "OpenAI Responses stream ended before a terminal response event";
+    const cases = [
+      { name: "signature in piError", piError: signature, lastErrorMsg: "provider failed" },
+      { name: "signature in lastErrorMsg", piError: "provider failed", lastErrorMsg: signature },
+    ];
+    for (const testCase of cases) {
+      const emitted: CapturedEvent[] = [];
+      const lifecycle = newLifecycle({ emitted });
+      lifecycle.markAbortIntent();
+      const decision = lifecycle.classifyCompletion({
+        piError: testCase.piError,
+        lastErrorMsg: testCase.lastErrorMsg,
+        stopReason: "aborted",
+        zeroTokens: true,
+        turnCount: 0,
+        assistantMessages: 0,
+      });
+      assert.strictEqual(decision.intentionalAbort, false, testCase.name);
+      assert.strictEqual(decision.errorMessage, "provider failed", testCase.name);
+      assert.strictEqual(lifecycle.emitTerminalOnce({ event: "error", message: decision.errorMessage }), true, testCase.name);
+      assert.strictEqual(emitted.length, 1, testCase.name);
+      assert.strictEqual(emitted[0].message, "provider failed", testCase.name);
+    }
+  });
+
+  it("exact signature without correlation or with different stopReason stays an error", () => {
+    const signature = "OpenAI Responses stream ended before a terminal response event";
+    const uncorrelated = newLifecycle({ emitted: [] });
+    const uncorrelatedDecision = uncorrelated.classifyCompletion({
+      piError: signature,
+      stopReason: "aborted",
+      zeroTokens: true,
+      turnCount: 0,
+      assistantMessages: 0,
+    });
+    assert.strictEqual(uncorrelatedDecision.intentionalAbort, false);
+    assert.strictEqual(uncorrelatedDecision.errorMessage, signature);
+
+    for (const stopReason of ["error", "end_turn", undefined]) {
+      const lifecycle = newLifecycle({ emitted: [] });
+      lifecycle.markAbortIntent();
+      const decision = lifecycle.classifyCompletion({
+        piError: signature,
+        stopReason,
+        zeroTokens: false,
+        turnCount: 1,
+        assistantMessages: 1,
+      });
+      assert.strictEqual(decision.intentionalAbort, false, String(stopReason));
+      assert.strictEqual(decision.errorMessage, signature, String(stopReason));
+    }
+  });
+
+  it("similar messages and real rejections remain errors after correlated abort", () => {
+    const signature = "OpenAI Responses stream ended before a terminal response event";
+    const similar = [
+      `${signature}.`,
+      `${signature} `,
+      ` ${signature}`,
+      signature.toLowerCase(),
+      "OpenAI Responses stream ended before terminal response event",
+    ];
+    for (const message of similar) {
+      const lifecycle = newLifecycle({ emitted: [] });
+      lifecycle.markAbortIntent();
+      const decision = lifecycle.classifyCompletion({
+        lastErrorMsg: message,
+        stopReason: "aborted",
+        zeroTokens: true,
+        turnCount: 0,
+        assistantMessages: 0,
+      });
+      assert.strictEqual(decision.intentionalAbort, false, message);
+      assert.strictEqual(decision.errorMessage, message, message);
+    }
+
+    const emitted: CapturedEvent[] = [];
+    const logLines: string[] = [];
+    const lifecycle = newLifecycle({ emitted });
+    lifecycle.markAbortIntent();
+    emitQueryFailureTerminal(lifecycle, new Error(signature), (raw) => logLines.push(raw));
+    assert.deepStrictEqual(logLines, [signature]);
+    assert.strictEqual(emitted.length, 1);
+    assert.strictEqual(emitted[0].event, "error");
+    assert.strictEqual(emitted[0].message, signature);
+  });
+
   it("real error evidence wins over correlated abort", async () => {
     const cases: Array<{ name: string; evidence: Record<string, unknown>; pattern: RegExp }> = [
       {

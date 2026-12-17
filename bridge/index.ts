@@ -2689,20 +2689,20 @@ export interface QueryCancellationLifecycle {
   classifyCompletion(e: { piError?: string; stopReason?: string; lastErrorMsg?: string; zeroTokens: boolean; turnCount: number; assistantMessages: number }): { intentionalAbort: boolean; errorMessage?: string };
 }
 
-function queryCompletionErrorMessage(e: Parameters<QueryCancellationLifecycle["classifyCompletion"]>[0], silent: boolean, noWork: boolean): string | undefined {
-  if (e.piError) return e.piError;
-  if (e.lastErrorMsg) return e.lastErrorMsg;
+const PI_ABORT_STREAM_SIGNATURE = "OpenAI Responses stream ended before a terminal response event";
+
+function queryCompletionErrorMessage(e: Parameters<QueryCancellationLifecycle["classifyCompletion"]>[0], realError: string | undefined): string | undefined {
+  const explicit = realError || e.piError || e.lastErrorMsg;
+  if (explicit) return explicit;
   if (e.stopReason === "error") return `PI SDK error (stopReason=error, 0 tokens)`;
-  return silent ? `PI SDK completed with 0 tokens — possible API error (check provider credits/auth)` : noWork ? `PI SDK completed with no work done` : undefined;
+  return !e.zeroTokens ? undefined : e.turnCount > 0 || e.assistantMessages > 0 ? `PI SDK completed with 0 tokens — possible API error (check provider credits/auth)` : `PI SDK completed with no work done`;
 }
 
 function classifyQueryCompletion(abortIntent: boolean, e: Parameters<QueryCancellationLifecycle["classifyCompletion"]>[0]): { intentionalAbort: boolean; errorMessage?: string } {
-  const explicit = e.piError || e.stopReason === "error" || e.lastErrorMsg;
-  if (abortIntent && e.stopReason === "aborted" && !explicit) return { intentionalAbort: true };
-  const silent = e.zeroTokens && (e.turnCount > 0 || e.assistantMessages > 0);
-  const noWork = e.zeroTokens && e.assistantMessages === 0 && e.turnCount === 0;
-  if (!explicit && !silent && !noWork) return { intentionalAbort: false };
-  return { intentionalAbort: false, errorMessage: queryCompletionErrorMessage(e, silent, noWork) || `PI SDK returned error state` };
+  const realError = [e.piError, e.lastErrorMsg].find(function isRealError(msg) { return Boolean(msg) && msg !== PI_ABORT_STREAM_SIGNATURE; });
+  if (abortIntent && e.stopReason === "aborted" && !realError) return { intentionalAbort: true };
+  if (!e.piError && !e.lastErrorMsg && e.stopReason !== "error" && !e.zeroTokens) return { intentionalAbort: false };
+  return { intentionalAbort: false, errorMessage: queryCompletionErrorMessage(e, realError) || `PI SDK returned error state` };
 }
 
 export function createQueryCancellationLifecycle(deps: { emitTerminal: (event: OutEvent) => void; cleanup: () => Promise<void>; release: () => void }): QueryCancellationLifecycle {
