@@ -49,6 +49,10 @@ type Bridge struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	writeGate chan struct{} // serializes NDJSON writes without blocking Stop
+	// childGeneration increments whenever a new child process starts. It is
+	// part of cancellation flight identity so a replacement never inherits one.
+	childGeneration uint64
+	cancels         *cancelCoalescer
 
 	// Detached IDs stay reserved until cancellation or a terminal event is
 	// confirmed, so late events cannot be attributed to a different query.
@@ -103,6 +107,7 @@ func New(bridgeDir string, bundlePath string) *Bridge {
 		args:         args,
 		pending:      make(map[string]*requestStream),
 		done:         done,
+		cancels:      newCancelCoalescer(),
 		slots:        newRequestSlotTracker(),
 		streamBudget: newAggregateStreamBudget(),
 	}
@@ -165,6 +170,7 @@ func (b *Bridge) startLocked() error {
 	b.stdin = stdinPipe
 	b.started = true
 	b.stopping = false
+	b.childGeneration++
 	b.done = make(chan struct{})
 
 	go b.readLoop(cmd, stdoutPipe, b.done)
@@ -599,15 +605,19 @@ func (b *Bridge) cancelRequest(ctx context.Context, requestID string, process *e
 	if !validRequestID(requestID) {
 		return fmt.Errorf("bridge: invalid cancellation request_id")
 	}
-	ev, err := b.executeSync(ctx, Request{Command: "cancel", TargetRequestID: requestID}, process)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	child, generation, err := b.cancelChild(process)
 	if err != nil {
-		return fmt.Errorf("bridge: cancel request %s: %w", requestID, err)
+		return cancelRequestError(requestID, err)
 	}
-	if ev.Type == "error" {
-		return fmt.Errorf("bridge: cancel request %s: %s", requestID, ev.Message)
-	}
-	if ev.Type != "result" {
-		return fmt.Errorf("bridge: cancel request %s: expected result, got %q", requestID, ev.Type)
+	key := cancelFlightKey{generation: generation, target: requestID}
+	coalescer := b.cancelCoalescer()
+	if err := coalescer.do(ctx, key, func(flightCtx context.Context) error {
+		return b.sendCancelRequest(flightCtx, child, requestID)
+	}); err != nil {
+		return cancelRequestError(requestID, err)
 	}
 	return nil
 }

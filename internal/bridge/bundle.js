@@ -220,8 +220,8 @@ function validateBridgeRequest(value) {
   if ((command === "query" || command === "steer" || command === "follow-up") && (typeof raw.prompt !== "string" || raw.prompt.length === 0)) {
     return { ok: false, error: "missing 'prompt' field for ".concat(command, " command") };
   }
-  if (command === "cancel" && !safeRequestID(raw.target_request_id)) {
-    return { ok: false, error: "missing or invalid 'target_request_id' for cancel command" };
+  if (!safeRequestID(raw.target_request_id) && ["cancel", "abort"].includes(command)) {
+    return { ok: false, error: "missing or invalid 'target_request_id' for ".concat(command, " command") };
   }
   return {
     ok: true,
@@ -1682,6 +1682,67 @@ function createBridgeSessionRequestLifecycle() {
     cancel
   };
 }
+function queryCompletionErrorMessage(e, silent, noWork) {
+  if (e.piError) return e.piError;
+  if (e.lastErrorMsg) return e.lastErrorMsg;
+  if (e.stopReason === "error") return "PI SDK error (stopReason=error, 0 tokens)";
+  return silent ? "PI SDK completed with 0 tokens \u2014 possible API error (check provider credits/auth)" : noWork ? "PI SDK completed with no work done" : void 0;
+}
+function classifyQueryCompletion(abortIntent, e) {
+  const explicit = e.piError || e.stopReason === "error" || e.lastErrorMsg;
+  if (abortIntent && e.stopReason === "aborted" && !explicit) return { intentionalAbort: true };
+  const silent = e.zeroTokens && (e.turnCount > 0 || e.assistantMessages > 0);
+  const noWork = e.zeroTokens && e.assistantMessages === 0 && e.turnCount === 0;
+  if (!explicit && !silent && !noWork) return { intentionalAbort: false };
+  return { intentionalAbort: false, errorMessage: queryCompletionErrorMessage(e, silent, noWork) || "PI SDK returned error state" };
+}
+function createQueryCancellationLifecycle(deps) {
+  let abortIntent = false, canceled = false, terminalClaimed = false;
+  let cleanupPromise, cancelPromise;
+  const cleanupOnce = () => {
+    if (cleanupPromise) return cleanupPromise;
+    deps.release();
+    try {
+      cleanupPromise = deps.cleanup();
+    } catch (err) {
+      cleanupPromise = Promise.reject(err);
+    }
+    return cleanupPromise;
+  };
+  const emitTerminalOnce = (event) => {
+    if (terminalClaimed) return false;
+    terminalClaimed = true;
+    deps.emitTerminal(event);
+    return true;
+  };
+  const cancel = (reason) => {
+    if (cancelPromise) return cancelPromise;
+    canceled = true;
+    cancelPromise = cleanupOnce();
+    emitTerminalOnce({ event: "error", message: redactSDKError(reason) });
+    return cancelPromise;
+  };
+  const abort = async (runAbort) => {
+    if (canceled) return;
+    abortIntent = true;
+    try {
+      await runAbort();
+    } finally {
+      await cleanupOnce();
+    }
+  };
+  return {
+    markAbortIntent: () => {
+      abortIntent = true;
+    },
+    isAbortIntent: () => abortIntent,
+    classifyCompletion: (e) => classifyQueryCompletion(abortIntent, e),
+    emitTerminalOnce,
+    cancel,
+    abort,
+    isCanceled: () => canceled
+  };
+}
 function terminalErrorEvent(err) {
   if (err instanceof SessionResumeMissingError) {
     return { event: "error", code: SESSION_RESUME_MISSING, message: redactSDKError(err.message) };
@@ -1689,6 +1750,11 @@ function terminalErrorEvent(err) {
   const rawErrMsg = err instanceof Error ? err.message : String(err);
   const userFriendlyMsg = isBillingError(rawErrMsg) ? "Provider sem cr\xE9ditos suficientes. Troque o modelo com /model ou adicione cr\xE9ditos." : rawErrMsg;
   return { event: "error", message: redactSDKError(userFriendlyMsg) };
+}
+function emitQueryFailureTerminal(lifecycle, err, log2) {
+  const rawErrMsg = err instanceof Error ? err.message : String(err);
+  if (!lifecycle.emitTerminalOnce(terminalErrorEvent(err))) return;
+  if (log2) log2(rawErrMsg);
 }
 async function handleQuery(req) {
   const reqId = req.request_id || "";
@@ -1715,21 +1781,28 @@ async function handleQuery(req) {
   let healthTimer;
   const startedAt = Date.now();
   const sessionLifecycle = createBridgeSessionRequestLifecycle();
+  let activeRequest;
+  const queryLifecycle = createQueryCancellationLifecycle({
+    emitTerminal: (event) => {
+      terminalEmitted = true;
+      emitReq(event);
+    },
+    cleanup: () => Promise.all([cleanupChatSession(cKey, sessionOwner), sessionLifecycle.cancel()]).then(() => void 0),
+    release: () => {
+      if (activeRequest && activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId);
+    }
+  });
   const emitTerminalError = (message) => {
-    if (terminalEmitted) return;
-    terminalEmitted = true;
-    emitReq({ event: "error", message: redactSDKError(message) });
+    queryLifecycle.emitTerminalOnce({ event: "error", message: redactSDKError(message) });
   };
   const cancelActive = async (reason) => {
     if (canceled) return;
     canceled = true;
     redactedLog("query cancel \u2014 rid=".concat(reqId, " reason=").concat(reason));
-    const cleanup = cleanupChatSession(cKey, sessionOwner);
-    emitTerminalError(reason);
-    activeRequests.delete(reqId);
-    await Promise.all([cleanup, sessionLifecycle.cancel()]);
+    await queryLifecycle.cancel(reason);
   };
-  activeRequests.set(reqId, { cancel: cancelActive });
+  activeRequest = { cancel: cancelActive, abort: queryLifecycle.abort };
+  activeRequests.set(reqId, activeRequest);
   timeout = setTimeout(async () => {
     redactedLog("query timeout \u2014 rid=".concat(reqId, " no result after 30 minutes"));
     await cancelActive("query timeout: no result after 30 minutes");
@@ -2102,14 +2175,19 @@ async function handleQuery(req) {
           lastErrorMsg = lastMsg.errorMessage;
         }
       }
-      const hasExplicitError = piError || stopReason === "error" || lastErrorMsg;
-      const zeroTokens = stats.tokens.input === 0 && stats.tokens.output === 0 && stats.cost === 0;
-      const silentFailure = zeroTokens && (turnCount > 0 || stats.assistantMessages > 0);
-      const noWorkDone = zeroTokens && stats.assistantMessages === 0 && turnCount === 0;
-      if (hasExplicitError || silentFailure || noWorkDone) {
-        const errMsg = piError || lastErrorMsg || (stopReason === "error" ? "PI SDK error (stopReason=error, 0 tokens)" : "") || (silentFailure ? "PI SDK completed with 0 tokens \u2014 possible API error (check provider credits/auth)" : "") || (noWorkDone ? "PI SDK completed with no work done" : "") || "PI SDK returned error state";
-        redactedLog("query PI SDK error: rid=".concat(reqId, " stopReason=").concat(stopReason ?? "unknown", " ").concat(errMsg));
-        emitTerminalError(errMsg);
+      const decision = queryLifecycle.classifyCompletion({
+        piError,
+        stopReason,
+        lastErrorMsg,
+        zeroTokens: stats.tokens.input === 0 && stats.tokens.output === 0 && stats.cost === 0,
+        turnCount,
+        assistantMessages: stats.assistantMessages
+      });
+      if (decision.errorMessage) {
+        redactedLog("query PI SDK error: rid=".concat(reqId, " stopReason=").concat(stopReason ?? "unknown", " ").concat(decision.errorMessage));
+        emitTerminalError(decision.errorMessage);
+      } else if (decision.intentionalAbort) {
+        emitTerminalError("request canceled");
       }
     }
     if (!terminalEmitted && !canceled) {
@@ -2120,8 +2198,7 @@ async function handleQuery(req) {
         snapshotSessionUsage(stats),
         turnCount
       );
-      terminalEmitted = true;
-      emitReq({
+      queryLifecycle.emitTerminalOnce({
         event: "result",
         content,
         cost_usd: stats.cost,
@@ -2147,16 +2224,11 @@ async function handleQuery(req) {
         await disposeBridgeSession(session);
       }
     }
-    if (!terminalEmitted) {
-      const rawErrMsg = err instanceof Error ? err.message : String(err);
-      redactedLog("query error: rid=".concat(reqId, " ").concat(rawErrMsg));
-      terminalEmitted = true;
-      emitReq(terminalErrorEvent(err));
-    }
+    if (!terminalEmitted) emitQueryFailureTerminal(queryLifecycle, err, (raw) => redactedLog("query error: rid=".concat(reqId, " ").concat(raw)));
   } finally {
     if (timeout) clearTimeout(timeout);
     if (healthTimer) clearInterval(healthTimer);
-    activeRequests.delete(reqId);
+    if (activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId);
     toolDurations.clear();
     compactionStartAt = void 0;
     sessionLifecycle.markSessionCreationComplete();
@@ -2303,20 +2375,25 @@ async function handleAbort(req) {
   const cKey = chatKey(chatID, threadID, userID);
   const emitReq = (obj) => emit({ ...obj, request_id: reqId });
   const cs = chatSessions.get(cKey);
-  if (!cs) {
+  if (!cs || !req.target_request_id || cs.currentReqId !== req.target_request_id) {
     emitReq({ event: "result", content: "no active session" });
     return;
   }
   redactedLog("abort \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID));
+  const active = activeRequests.get(cs.currentReqId);
   try {
-    await cs.session.abort();
+    if (active?.abort) {
+      await active.abort(() => cs.session.abort());
+    } else {
+      await cs.session.abort();
+    }
     emitReq({ event: "result", content: "session aborted" });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     redactedLog("abort error: rid=".concat(reqId, " ").concat(errMsg));
     emitReq({ event: "error", message: redactSDKError(errMsg) });
   } finally {
-    await cleanupChatSession(cKey, cs.owner);
+    if (!active?.abort) await cleanupChatSession(cKey, cs.owner);
   }
 }
 async function handleGetState(req) {
@@ -2922,21 +2999,30 @@ export {
   SessionResumeMissingError,
   StdoutEmissionBudget,
   ToolDurationTracker,
+  activeRequests,
   bindBridgeSessionExtensions,
   boundSessionHistoryPayload,
   cancelActiveBridgeRequest,
+  chatKey,
+  chatSessionOwners,
+  chatSessions,
+  claimChatSessionOwner,
+  cleanupChatSession,
   compactionEndPayload,
   compactionReason,
   createBridgeSessionRequestLifecycle,
   createGetSessionStatsRequestLifecycle,
   createPiSessionSerializer,
+  createQueryCancellationLifecycle,
   deliverFollowUp,
   disposeBridgeSession,
+  emitQueryFailureTerminal,
   evaluateToolPolicy,
   executionMetricsForRequest,
   followUpReplyEvent,
   formatLogLine,
   gitHasSensitiveArgs,
+  handleAbort,
   healthDecisionFor,
   installSecurityHook,
   isDestructiveCommand,

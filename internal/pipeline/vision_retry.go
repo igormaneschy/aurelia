@@ -162,6 +162,9 @@ func (s *Service) retryVisionFallback(
 		fbReq.Options.Provider = fbProvider
 	}
 	fbReq.RequestID = fmt.Sprintf("run-%d", time.Now().UnixNano())
+	if ownership.owner != nil {
+		s.setActiveRunRequestID(chatID, threadID, userID, ownership.owner, fbReq.RequestID)
+	}
 
 	log.Printf("vision: refusal detected, transparent retry with fallback chat=%d model=%s", chatID, fbModel)
 	if runLogStarted {

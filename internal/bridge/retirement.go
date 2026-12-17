@@ -69,6 +69,8 @@ type processRetirement struct {
 }
 
 func (b *Bridge) completeRetirement(child *exec.Cmd, retireDone chan struct{}, onDeath func()) {
+	var invalidatedGeneration uint64
+	shouldInvalidate := false
 	b.mu.Lock()
 	if b.cmd == child && b.retireDone == retireDone {
 		b.started = false
@@ -78,8 +80,13 @@ func (b *Bridge) completeRetirement(child *exec.Cmd, retireDone chan struct{}, o
 		b.retiring = false
 		b.retireDone = nil
 		b.resetStreams()
+		invalidatedGeneration = b.childGeneration
+		shouldInvalidate = true
 	}
 	b.mu.Unlock()
+	if shouldInvalidate {
+		b.cancelCoalescer().invalidateGeneration(invalidatedGeneration, errCancelProcessGone)
+	}
 	close(retireDone)
 	if onDeath != nil {
 		notifyBridgeDeath(onDeath)

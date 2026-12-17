@@ -320,3 +320,131 @@ func TestCancellationReservationIdentityProtectsSuccessor(t *testing.T) {
 		t.Fatal("unconfirmed reservation was not released after terminal settled")
 	}
 }
+
+func waitForBridgeReservationTerminal(t *testing.T, ctx context.Context, b *Bridge, id string) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		b.pendingMu.Lock()
+		_, pending := b.pending[id]
+		reservation := b.canceling[id]
+		terminal := reservation != nil && reservation.terminal
+		b.pendingMu.Unlock()
+		if !pending && terminal {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("late terminal for %s was not routed to its reservation: %v", id, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestGetSessionStatsConcurrentCancelCoalescesAndKeepsReservation(t *testing.T) {
+	b := newCancelCoalesceBridge(t)
+	waitCtx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	if err := b.Ping(waitCtx); err != nil {
+		t.Fatalf("warm-up Ping() error: %v", err)
+	}
+	const target = "defer-ack-late-stats-1"
+
+	statsCtx, cancelStats := context.WithTimeout(waitCtx, 150*time.Millisecond)
+	defer cancelStats()
+	started := time.Now()
+	events, err := b.Execute(statsCtx, Request{
+		Command:   "get-session-stats",
+		RequestID: target,
+		Options:   RequestOptions{Resume: "/tmp/session.jsonl"},
+	})
+	if err != nil {
+		t.Fatalf("Execute(get-session-stats) error: %v", err)
+	}
+	select {
+	case ev, ok := <-events:
+		if !ok || ev.Type != "system" || ev.RequestID != target {
+			t.Fatalf("first stats event = (%+v, open=%v), want system for %s", ev, ok, target)
+		}
+	case <-waitCtx.Done():
+		t.Fatal("stats request did not start")
+	}
+	select {
+	case ev, ok := <-events:
+		if ok {
+			t.Fatalf("expected stats stream to close on caller timeout, got %+v", ev)
+		}
+	case <-waitCtx.Done():
+		t.Fatal("stats stream did not close on caller timeout")
+	}
+	elapsed := time.Since(started)
+	cancelStats()
+	if elapsed >= time.Second {
+		t.Fatalf("caller returned after %v, want prompt return without cancel ack", elapsed)
+	}
+
+	waitForControlSlotActive(t, waitCtx, b)
+	waitForBridgeCancelReservation(t, waitCtx, b, target)
+	waitForBridgeReservationTerminal(t, waitCtx, b, target)
+
+	watcherDone := make(chan error, 1)
+	go func() { watcherDone <- b.CancelRequest(waitCtx, target) }()
+	select {
+	case err := <-watcherDone:
+		t.Fatalf("concurrent CancelRequest for stats returned before deferred acknowledgement: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	reuseCtx, reuseCancel := context.WithTimeout(waitCtx, time.Second)
+	reusedBeforeAck, err := b.Execute(reuseCtx, Request{Command: "get-session-stats", RequestID: target})
+	if err == nil {
+		reuseCancel()
+		for range reusedBeforeAck {
+		}
+		t.Fatal("request ID was reusable before its cancellation acknowledgement")
+	}
+	reuseCancel()
+	if !strings.Contains(err.Error(), "duplicate pending request_id") {
+		t.Fatalf("reuse before acknowledgement error = %v, want duplicate pending request_id", err)
+	}
+
+	state, err := b.ExecuteSync(waitCtx, Request{Command: "ping"})
+	if err != nil {
+		t.Fatalf("ping to release deferred acknowledgement: %v", err)
+	}
+	if !strings.Contains(state.Content, "cancels="+target+"=1") {
+		t.Fatalf("ping state = %q, want exactly one cancel for %s", state.Content, target)
+	}
+	select {
+	case err := <-watcherDone:
+		if err != nil {
+			t.Fatalf("CancelRequest() error after acknowledged coalesced stats cancel: %v", err)
+		}
+	case <-waitCtx.Done():
+		t.Fatal("concurrent stats CancelRequest did not return after acknowledgement")
+	}
+	waitForBridgeReservationGone(t, waitCtx, b, target)
+
+	reuseCtx, reuseCancel = context.WithTimeout(waitCtx, 2*time.Second)
+	defer reuseCancel()
+	reusedEvents, err := b.Execute(reuseCtx, Request{
+		Command:   "get-session-stats",
+		RequestID: target,
+		Options:   RequestOptions{Resume: "/tmp/successor.jsonl"},
+	})
+	if err != nil {
+		t.Fatalf("stats reuse after acknowledged cancel error: %v", err)
+	}
+	var gotResult string
+	for ev := range reusedEvents {
+		if ev.Type == "error" {
+			t.Fatalf("reused stats request error: %+v", ev)
+		}
+		if ev.Type == "result" {
+			gotResult = ev.Content
+		}
+	}
+	if !strings.Contains(gotResult, "successor") {
+		t.Fatalf("reused stats result = %q, want successor result", gotResult)
+	}
+}

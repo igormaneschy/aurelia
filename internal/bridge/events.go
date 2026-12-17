@@ -171,8 +171,8 @@ func validateBridgeRequest(req Request) error {
 	default:
 		return fmt.Errorf("bridge: invalid command")
 	}
-	if req.Command == "cancel" && !validRequestID(req.TargetRequestID) {
-		return fmt.Errorf("bridge: cancel requires a valid target_request_id")
+	if (req.Command == "cancel" || req.Command == "abort") && !validRequestID(req.TargetRequestID) {
+		return fmt.Errorf("bridge: %s requires a valid target_request_id", req.Command)
 	}
 	if req.Options.Security != nil && req.Options.Security.RequestID != "" &&
 		!validRequestID(req.Options.Security.RequestID) {

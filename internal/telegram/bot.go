@@ -375,7 +375,7 @@ func (bc *BotController) ackMessage(msg *telebot.Message) {
 }
 
 func (bc *BotController) confirmMessage(msg *telebot.Message) {
-	bc.reactToUserMessage(msg, "✅")
+	bc.reactToUserMessage(msg, confirmationReactionEmoji)
 }
 
 func (bc *BotController) reactToUserMessage(msg *telebot.Message, emoji string) {
@@ -385,12 +385,7 @@ func (bc *BotController) reactToUserMessage(msg *telebot.Message, emoji string) 
 	if msg.Sender != nil && msg.Sender.IsBot {
 		return
 	}
-	err := bc.bot.React(msg.Chat, msg, telebot.ReactionOptions{
-		Reactions: []telebot.Reaction{{Type: "emoji", Emoji: emoji}},
-	})
-	if err != nil {
-		log.Printf("telegram reaction %q error: %v", emoji, err)
-	}
+	enqueueReaction(bc.bot, msg.Chat.ID, msg.ID, emoji)
 }
 
 // ProfileResolver returns the profile resolver for shared use (e.g. TUI).

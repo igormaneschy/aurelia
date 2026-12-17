@@ -246,6 +246,21 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 // path (success, Execute error, cooldown, cancel/timeout, new process death)
 // completes exactly one runlog, and events are never dropped for lack of a
 // RunID while the state is alive.
+// prepareRetryOwnership rejects lost owners and publishes the fresh retry
+// request ID as the run's cancellation-abort target while ownership persists.
+func (s *Service) prepareRetryOwnership(chatID int64, threadID int, userID int64, owners []runOwnership, ownership runOwnership, requestID string) bool {
+	if len(owners) == 0 {
+		return true
+	}
+	if !s.runOwnershipActive(chatID, threadID, userID, owners) {
+		return false
+	}
+	if ownership.owner == nil {
+		return true
+	}
+	return s.setActiveRunRequestID(chatID, threadID, userID, ownership.owner, requestID)
+}
+
 func (s *Service) retryAfterProcessDeath(
 	parentCtx context.Context,
 	ctx context.Context,
@@ -395,7 +410,7 @@ func (s *Service) retryAfterProcessDeath(
 	// The ownership check at the top of this function happened before several
 	// blocking steps (reconnect notice, recovery snapshot). A newer run may
 	// have taken over since then; it must keep its own tool state.
-	if len(owners) > 0 && !s.runOwnershipActive(chatID, threadID, userID, owners) {
+	if !s.prepareRetryOwnership(chatID, threadID, userID, owners, ownership, retryReq.RequestID) {
 		if runLogStarted {
 			s.cancelStartedRunLog(pipelineInput{chatID: chatID, threadID: threadID, userID: userID}, ownership)
 		}
