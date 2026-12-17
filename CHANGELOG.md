@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.1] - 2026-12-17
+
+### Fixed
+- AUR-103: consultas de estatísticas canceladas deixam de esperar pela limpeza da sessão.
+- Bridge: cancelamentos simultâneos do mesmo pedido compartilham um único comando. Abortos atrasados não interrompem a sessão seguinte, e o fim de stream esperado após aborto confirmado deixa de gerar falso erro do PI SDK.
+- Telegram: reações são assíncronas e falhas de reação não bloqueiam respostas.
+
 ## [0.70.0] - 2026-12-16
 
 ### Fixed
