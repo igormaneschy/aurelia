@@ -682,7 +682,7 @@ function serializedByteLength(value: string): number {
  * is exhausted; every stream retains a reserved terminal delivery path.
  */
 export class StdoutEmissionBudget {
-  private readonly streams = new Map<string, number>();
+  private readonly streams = new Map<string, { bytes: number; owner: symbol }>();
   private aggregateBytes = 0;
   private backpressured = false;
   private pendingBytes = 0;
@@ -698,15 +698,24 @@ export class StdoutEmissionBudget {
   register(requestID: string): boolean {
     if (this.streams.has(requestID)) return true;
     if (this.streams.size >= this.maxActiveStreams) return false;
-    this.streams.set(requestID, 0);
+    this.streams.set(requestID, { bytes: 0, owner: Symbol(requestID) });
     return true;
   }
 
+  begin(requestID: string): symbol | undefined {
+    const current = this.streams.get(requestID);
+    if (current !== undefined) this.aggregateBytes = Math.max(0, this.aggregateBytes - current.bytes);
+    else if (this.streams.size >= this.maxActiveStreams) return undefined;
+    const owner = Symbol(requestID);
+    this.streams.set(requestID, { bytes: 0, owner });
+    return owner;
+  }
+
   private release(requestID: string): void {
-    const bytes = this.streams.get(requestID);
-    if (bytes === undefined) return;
+    const entry = this.streams.get(requestID);
+    if (entry === undefined) return;
     this.streams.delete(requestID);
-    this.aggregateBytes = Math.max(0, this.aggregateBytes - bytes);
+    this.aggregateBytes = Math.max(0, this.aggregateBytes - entry.bytes);
   }
 
   private markBackpressure(bytes: number): void {
@@ -728,11 +737,11 @@ export class StdoutEmissionBudget {
     if (bytes > MAX_OUT_EVENT_BYTES) return false;
 
     if (!terminal) {
-      const streamBytes = this.streams.get(requestID);
-      if (streamBytes === undefined || this.backpressured) return false;
-      if (streamBytes + bytes > this.maxPerStreamBytes) return false;
+      const entry = this.streams.get(requestID);
+      if (entry === undefined || this.backpressured) return false;
+      if (entry.bytes + bytes > this.maxPerStreamBytes) return false;
       if (this.aggregateBytes + bytes > this.maxAggregateBytes - this.reservedTerminalBytes) return false;
-      this.streams.set(requestID, streamBytes + bytes);
+      entry.bytes += bytes;
       this.aggregateBytes += bytes;
     }
 
@@ -742,9 +751,9 @@ export class StdoutEmissionBudget {
       if (terminal) this.release(requestID);
       return true;
     } catch {
-      if (!terminal) {
-        const current = this.streams.get(requestID) ?? 0;
-        this.streams.set(requestID, Math.max(0, current - bytes));
+      const entry = this.streams.get(requestID);
+      if (!terminal && entry !== undefined) {
+        entry.bytes = Math.max(0, entry.bytes - bytes);
         this.aggregateBytes = Math.max(0, this.aggregateBytes - bytes);
       }
       return false;
@@ -752,6 +761,11 @@ export class StdoutEmissionBudget {
   }
 
   finish(requestID: string): void {
+    this.release(requestID);
+  }
+
+  finishOwned(requestID: string, owner: symbol): void {
+    if (this.streams.get(requestID)?.owner !== owner) return;
     this.release(requestID);
   }
 
@@ -2446,23 +2460,29 @@ async function resolveSessionManager(opts: RequestOptions | undefined): Promise<
 // Serialize createPiSession calls to prevent concurrent extension loading
 // (resourceLoader.reload, SQLite open, etc.) from crashing the bridge when
 // lifecycle get-session-stats runs while a query is in progress.
-let piSessionLock: Promise<void> = Promise.resolve();
-
-async function createPiSession(opts: RequestOptions | undefined) {
-  // Wait for any previous createPiSession to finish.
-  const prev = piSessionLock;
-  let release: () => void;
-  piSessionLock = new Promise<void>((resolve) => { release = resolve; });
-  await prev;
-
-  try {
-    const created = await createPiSessionInner(opts);
-    markBridgeSessionExtensionRuntimeLoaded(created.session);
-    return created;
-  } finally {
-    release!();
+export function createPiSessionSerializer(): <T>(create: () => Promise<T>, isCanceled?: () => boolean) => Promise<T> {
+  let piSessionLock: Promise<void> = Promise.resolve();
+  async function serialize<T>(create: () => Promise<T>, isCanceled?: () => boolean): Promise<T> {
+    const prev = piSessionLock;
+    let release: () => void;
+    piSessionLock = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await prev;
+      if (isCanceled?.()) throw new Error("request canceled");
+      return await create();
+    } finally { release!(); }
   }
+  return serialize;
 }
+async function createPiSessionSerialized(opts: RequestOptions | undefined) {
+  const created = await createPiSessionInner(opts);
+  markBridgeSessionExtensionRuntimeLoaded(created.session);
+  return created;
+}
+const serializePiSessionCreation = createPiSessionSerializer();
+
+const createPiSession = (opts: RequestOptions | undefined, isCanceled?: () => boolean) =>
+  serializePiSessionCreation(createPiSessionSerialized.bind(undefined, opts), isCanceled);
 
 async function createPiSessionInner(opts: RequestOptions | undefined) {
   const cwd = opts?.cwd || process.cwd();
@@ -3530,55 +3550,123 @@ async function handleGetState(req: Request): Promise<void> {
 }
 
 // ── Handle get-session-stats command ───────────────────────────────────────
+export interface GetSessionStatsLifecycleDeps<TSession> {
+  createSession: () => Promise<TSession>;
+  bindSession: (session: TSession) => Promise<void>;
+  readStats: (session: TSession) => Promise<string>;
+  disposeSession: (session: TSession) => Promise<void>;
+  emit: (event: OutEvent) => void;
+  requestId?: string;
+}
+export interface GetSessionStatsRequestLifecycle {
+  run(): Promise<void>;
+  cancel(reason?: string): Promise<void>;
+  isCanceled(): boolean;
+}
+export interface GetSessionStatsRequestRegistration { release(): void; }
 
+function statsErrorMessage(err: unknown): string { return err instanceof Error ? err.message : String(err); }
+
+async function safeDisposeStatsSession<TSession>(session: TSession, dispose: (session: TSession) => Promise<void>, requestId?: string): Promise<void> {
+  try { await dispose(session); }
+  catch (err: unknown) {
+    const rid = requestId ? ` rid=${requestId}` : "";
+    redactedLog(`get-session-stats dispose failed:${rid} ${statsErrorMessage(err)}`);
+  }
+}
+export function createGetSessionStatsRequestLifecycle<TSession>(
+  deps: GetSessionStatsLifecycleDeps<TSession>,
+): GetSessionStatsRequestLifecycle {
+  let canceled = false, started = false, terminalEmitted = false, disposed = false;
+  let session: TSession | undefined, cancelPromise: Promise<void> | undefined;
+  let resolveRunDone!: () => void;
+  const captureRunDone = (resolve: () => void): void => { resolveRunDone = resolve; };
+  const runDone = new Promise<void>(captureRunDone);
+  const emitOnce = (event: OutEvent): void => { if (!canceled && !terminalEmitted) { terminalEmitted = true; deps.emit(event); } };
+  const disposeTracked = async (): Promise<void> => {
+    if (session === undefined || disposed) return;
+    disposed = true;
+    await safeDisposeStatsSession(session, deps.disposeSession, deps.requestId);
+  };
+  const reportFailure = (err: unknown): void => {
+    if (canceled) return;
+    const message = statsErrorMessage(err);
+    redactedLog(`get-session-stats error:${deps.requestId ? ` rid=${deps.requestId}` : ""} ${message}`);
+    emitOnce({ event: "error", message: redactSDKError(message) });
+  };
+  const run = async (): Promise<void> => {
+    started = true;
+    try {
+      await Promise.resolve();
+      if (canceled) return;
+      const created = await deps.createSession();
+      session = created;
+      if (canceled) return;
+      await deps.bindSession(created);
+      if (canceled) return;
+      const content = await deps.readStats(created);
+      if (canceled) return;
+      emitOnce({ event: "result", content });
+    } catch (err: unknown) { reportFailure(err); }
+    finally { await disposeTracked(); resolveRunDone(); }
+  };
+  const cancel = (_reason?: string): Promise<void> => {
+    canceled = true;
+    cancelPromise ??= started ? runDone : Promise.resolve();
+    return cancelPromise;
+  };
+  return { run, cancel, isCanceled: () => canceled };
+}
+function sessionStatsPayload(session: PiAgentSession): string {
+  const stats = session.getSessionStats();
+  const usage = stats.contextUsage;
+  return JSON.stringify({
+    session_file: stats.sessionFile, session_id: stats.sessionId,
+    user_messages: stats.userMessages, assistant_messages: stats.assistantMessages,
+    tool_calls: stats.toolCalls, tool_results: stats.toolResults,
+    total_messages: stats.totalMessages, input_tokens: stats.tokens.input,
+    output_tokens: stats.tokens.output, cache_read_tokens: stats.tokens.cacheRead,
+    cache_write_tokens: stats.tokens.cacheWrite, total_tokens: stats.tokens.total,
+    cost: stats.cost,
+    // Current context size relative to the model window (not the
+    // cumulative billing tokens above). -1 marks "unknown" so the Go side
+    // never mistakes an unavailable estimate for an empty context.
+    context_usage_pct: usage?.percent ?? -1, context_tokens: usage?.tokens ?? 0,
+    context_window: usage?.contextWindow ?? 0,
+  });
+}
+export function signalGetSessionStatsCancel(reqId: string, lifecycle: GetSessionStatsRequestLifecycle, reason: string): void {
+  redactedLog(`get-session-stats cancel — rid=${reqId} reason=${reason}`);
+  const logFailure = (err: unknown): void => { redactedLog(`get-session-stats cancel cleanup failed — rid=${reqId} ${statsErrorMessage(err)}`); };
+  try { void lifecycle.cancel(reason).catch(logFailure); } catch (err: unknown) { logFailure(err); }
+}
+export function registerGetSessionStatsRequest(reqId: string, lifecycle: GetSessionStatsRequestLifecycle): GetSessionStatsRequestRegistration {
+  let active: ActiveRequest;
+  const cancel = (reason: string): Promise<void> => {
+    signalGetSessionStatsCancel(reqId, lifecycle, reason);
+    if (activeRequests.get(reqId) === active) activeRequests.delete(reqId);
+    return Promise.resolve();
+  };
+  const release = (): void => { if (activeRequests.get(reqId) === active) activeRequests.delete(reqId); };
+  active = { cancel };
+  activeRequests.set(reqId, active);
+  return { release };
+}
 async function handleGetSessionStats(req: Request): Promise<void> {
   const reqId = req.request_id || "";
   const emitReq = (obj: OutEvent) => emit({ ...obj, request_id: reqId });
-
-  let piSession: Awaited<ReturnType<typeof createPiSession>> | undefined;
-  try {
-    // Open or resolve session temporarily; do not retain in chatSessions.
-    piSession = await createPiSession(req.options);
-    const session = piSession.session;
-    await bindBridgeSessionExtensions(session);
-
-    const stats = session.getSessionStats();
-    const usage = stats.contextUsage;
-
-    emitReq({
-      event: "result",
-      content: JSON.stringify({
-        session_file: stats.sessionFile,
-        session_id: stats.sessionId,
-        user_messages: stats.userMessages,
-        assistant_messages: stats.assistantMessages,
-        tool_calls: stats.toolCalls,
-        tool_results: stats.toolResults,
-        total_messages: stats.totalMessages,
-        input_tokens: stats.tokens.input,
-        output_tokens: stats.tokens.output,
-        cache_read_tokens: stats.tokens.cacheRead,
-        cache_write_tokens: stats.tokens.cacheWrite,
-        total_tokens: stats.tokens.total,
-        cost: stats.cost,
-        // Current context size relative to the model window (not the
-        // cumulative billing tokens above). -1 marks "unknown" so the Go side
-        // never mistakes an unavailable estimate for an empty context.
-        context_usage_pct: usage?.percent ?? -1,
-        context_tokens: usage?.tokens ?? 0,
-        context_window: usage?.contextWindow ?? 0,
-      }),
-    });
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog(`get-session-stats error: rid=${reqId} ${errMsg}`);
-    emitReq({ event: "error", message: redactSDKError(errMsg) });
-  } finally {
-    // Dispose of the temporary session even on error paths.
-    if (piSession) {
-      await disposeBridgeSession(piSession.session);
-    }
-  }
+  let lifecycle: GetSessionStatsRequestLifecycle | undefined;
+  const isCanceled = (): boolean => lifecycle?.isCanceled() ?? false;
+  lifecycle = createGetSessionStatsRequestLifecycle({
+    createSession: () => createPiSession(req.options, isCanceled),
+    bindSession: (created) => bindBridgeSessionExtensions(created.session),
+    readStats: async (created) => sessionStatsPayload(created.session),
+    disposeSession: (created) => disposeBridgeSession(created.session),
+    emit: emitReq,
+    requestId: reqId,
+  });
+  const registration = registerGetSessionStatsRequest(reqId, lifecycle);
+  try { await lifecycle.run(); } finally { registration.release(); }
 }
 
 // ── Handle get-session-history command ─────────────────────────────────────
@@ -3903,6 +3991,13 @@ ${summary}
 
 // ── Handle incoming request ──────────────────────────────────────────────────
 
+export async function cancelActiveBridgeRequest(target: string, reason: string): Promise<boolean> {
+  const active = activeRequests.get(target);
+  if (!active) return false;
+  await active.cancel(reason);
+  return true;
+}
+
 async function handleRequest(line: string): Promise<void> {
 	if (serializedByteLength(line) > MAX_BRIDGE_REQUEST_BYTES) {
 		const requestID = safeRequestIDFromLine(line);
@@ -3949,16 +4044,12 @@ async function handleRequest(line: string): Promise<void> {
 	// bounded by emit(), while the target lifecycle owns the actual cleanup.
 	if (req.command === "cancel") {
 		const target = req.target_request_id!;
-		const active = activeRequests.get(target);
-		if (!active) {
-			emitReq({ event: "result", content: `request ${target} is not active` });
-			return;
-		}
-		await active.cancel("request canceled");
-		emitReq({ event: "result", content: `request ${target} canceled` });
+		const canceled = await cancelActiveBridgeRequest(target, "request canceled");
+		emitReq({ event: "result", content: canceled ? `request ${target} canceled` : `request ${target} is not active` });
 		return;
 	}
-	if (!stdoutEmissionBudget.register(reqId)) {
+	const budgetOwner = stdoutEmissionBudget.begin(reqId);
+	if (!budgetOwner) {
 		emitReq({ event: "error", message: "too many active bridge streams" });
 		return;
 	}
@@ -4077,7 +4168,7 @@ async function handleRequest(line: string): Promise<void> {
 			emitReq({ event: "error", message: "invalid command" });
 		}
 	} finally {
-		stdoutEmissionBudget.finish(reqId);
+		stdoutEmissionBudget.finishOwned(reqId, budgetOwner);
 	}
 }
 

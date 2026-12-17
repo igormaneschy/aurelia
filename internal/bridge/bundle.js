@@ -397,14 +397,22 @@ var StdoutEmissionBudget = class {
   register(requestID) {
     if (this.streams.has(requestID)) return true;
     if (this.streams.size >= this.maxActiveStreams) return false;
-    this.streams.set(requestID, 0);
+    this.streams.set(requestID, { bytes: 0, owner: Symbol(requestID) });
     return true;
   }
+  begin(requestID) {
+    const current = this.streams.get(requestID);
+    if (current !== void 0) this.aggregateBytes = Math.max(0, this.aggregateBytes - current.bytes);
+    else if (this.streams.size >= this.maxActiveStreams) return void 0;
+    const owner = Symbol(requestID);
+    this.streams.set(requestID, { bytes: 0, owner });
+    return owner;
+  }
   release(requestID) {
-    const bytes = this.streams.get(requestID);
-    if (bytes === void 0) return;
+    const entry = this.streams.get(requestID);
+    if (entry === void 0) return;
     this.streams.delete(requestID);
-    this.aggregateBytes = Math.max(0, this.aggregateBytes - bytes);
+    this.aggregateBytes = Math.max(0, this.aggregateBytes - entry.bytes);
   }
   markBackpressure(bytes) {
     this.backpressured = true;
@@ -423,11 +431,11 @@ var StdoutEmissionBudget = class {
     const bytes = serializedByteLength(line);
     if (bytes > MAX_OUT_EVENT_BYTES) return false;
     if (!terminal) {
-      const streamBytes = this.streams.get(requestID);
-      if (streamBytes === void 0 || this.backpressured) return false;
-      if (streamBytes + bytes > this.maxPerStreamBytes) return false;
+      const entry = this.streams.get(requestID);
+      if (entry === void 0 || this.backpressured) return false;
+      if (entry.bytes + bytes > this.maxPerStreamBytes) return false;
       if (this.aggregateBytes + bytes > this.maxAggregateBytes - this.reservedTerminalBytes) return false;
-      this.streams.set(requestID, streamBytes + bytes);
+      entry.bytes += bytes;
       this.aggregateBytes += bytes;
     }
     try {
@@ -436,15 +444,19 @@ var StdoutEmissionBudget = class {
       if (terminal) this.release(requestID);
       return true;
     } catch {
-      if (!terminal) {
-        const current = this.streams.get(requestID) ?? 0;
-        this.streams.set(requestID, Math.max(0, current - bytes));
+      const entry = this.streams.get(requestID);
+      if (!terminal && entry !== void 0) {
+        entry.bytes = Math.max(0, entry.bytes - bytes);
         this.aggregateBytes = Math.max(0, this.aggregateBytes - bytes);
       }
       return false;
     }
   }
   finish(requestID) {
+    this.release(requestID);
+  }
+  finishOwned(requestID, owner) {
+    if (this.streams.get(requestID)?.owner !== owner) return;
     this.release(requestID);
   }
   activeStreamCount() {
@@ -1519,22 +1531,31 @@ async function resolveSessionManagerWith(deps, opts, implicitTarget) {
 async function resolveSessionManager(opts) {
   return resolveSessionManagerWith(productionSessionManagerDeps(), opts, lastSessionID);
 }
-var piSessionLock = Promise.resolve();
-async function createPiSession(opts) {
-  const prev = piSessionLock;
-  let release;
-  piSessionLock = new Promise((resolve2) => {
-    release = resolve2;
-  });
-  await prev;
-  try {
-    const created = await createPiSessionInner(opts);
-    markBridgeSessionExtensionRuntimeLoaded(created.session);
-    return created;
-  } finally {
-    release();
+function createPiSessionSerializer() {
+  let piSessionLock = Promise.resolve();
+  async function serialize(create, isCanceled) {
+    const prev = piSessionLock;
+    let release;
+    piSessionLock = new Promise((resolve2) => {
+      release = resolve2;
+    });
+    try {
+      await prev;
+      if (isCanceled?.()) throw new Error("request canceled");
+      return await create();
+    } finally {
+      release();
+    }
   }
+  return serialize;
 }
+async function createPiSessionSerialized(opts) {
+  const created = await createPiSessionInner(opts);
+  markBridgeSessionExtensionRuntimeLoaded(created.session);
+  return created;
+}
+var serializePiSessionCreation = createPiSessionSerializer();
+var createPiSession = (opts, isCanceled) => serializePiSessionCreation(createPiSessionSerialized.bind(void 0, opts), isCanceled);
 async function createPiSessionInner(opts) {
   const cwd = opts?.cwd || process.cwd();
   const agentDir = piAgentDir() || getAgentDir();
@@ -2319,48 +2340,137 @@ async function handleGetState(req) {
     })
   });
 }
+function statsErrorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+async function safeDisposeStatsSession(session, dispose, requestId) {
+  try {
+    await dispose(session);
+  } catch (err) {
+    const rid = requestId ? " rid=".concat(requestId) : "";
+    redactedLog("get-session-stats dispose failed:".concat(rid, " ").concat(statsErrorMessage(err)));
+  }
+}
+function createGetSessionStatsRequestLifecycle(deps) {
+  let canceled = false, started = false, terminalEmitted = false, disposed = false;
+  let session, cancelPromise;
+  let resolveRunDone;
+  const captureRunDone = (resolve2) => {
+    resolveRunDone = resolve2;
+  };
+  const runDone = new Promise(captureRunDone);
+  const emitOnce = (event) => {
+    if (!canceled && !terminalEmitted) {
+      terminalEmitted = true;
+      deps.emit(event);
+    }
+  };
+  const disposeTracked = async () => {
+    if (session === void 0 || disposed) return;
+    disposed = true;
+    await safeDisposeStatsSession(session, deps.disposeSession, deps.requestId);
+  };
+  const reportFailure = (err) => {
+    if (canceled) return;
+    const message = statsErrorMessage(err);
+    redactedLog("get-session-stats error:".concat(deps.requestId ? " rid=".concat(deps.requestId) : "", " ").concat(message));
+    emitOnce({ event: "error", message: redactSDKError(message) });
+  };
+  const run = async () => {
+    started = true;
+    try {
+      await Promise.resolve();
+      if (canceled) return;
+      const created = await deps.createSession();
+      session = created;
+      if (canceled) return;
+      await deps.bindSession(created);
+      if (canceled) return;
+      const content = await deps.readStats(created);
+      if (canceled) return;
+      emitOnce({ event: "result", content });
+    } catch (err) {
+      reportFailure(err);
+    } finally {
+      await disposeTracked();
+      resolveRunDone();
+    }
+  };
+  const cancel = (_reason) => {
+    canceled = true;
+    cancelPromise ??= started ? runDone : Promise.resolve();
+    return cancelPromise;
+  };
+  return { run, cancel, isCanceled: () => canceled };
+}
+function sessionStatsPayload(session) {
+  const stats = session.getSessionStats();
+  const usage = stats.contextUsage;
+  return JSON.stringify({
+    session_file: stats.sessionFile,
+    session_id: stats.sessionId,
+    user_messages: stats.userMessages,
+    assistant_messages: stats.assistantMessages,
+    tool_calls: stats.toolCalls,
+    tool_results: stats.toolResults,
+    total_messages: stats.totalMessages,
+    input_tokens: stats.tokens.input,
+    output_tokens: stats.tokens.output,
+    cache_read_tokens: stats.tokens.cacheRead,
+    cache_write_tokens: stats.tokens.cacheWrite,
+    total_tokens: stats.tokens.total,
+    cost: stats.cost,
+    // Current context size relative to the model window (not the
+    // cumulative billing tokens above). -1 marks "unknown" so the Go side
+    // never mistakes an unavailable estimate for an empty context.
+    context_usage_pct: usage?.percent ?? -1,
+    context_tokens: usage?.tokens ?? 0,
+    context_window: usage?.contextWindow ?? 0
+  });
+}
+function signalGetSessionStatsCancel(reqId, lifecycle, reason) {
+  redactedLog("get-session-stats cancel \u2014 rid=".concat(reqId, " reason=").concat(reason));
+  const logFailure = (err) => {
+    redactedLog("get-session-stats cancel cleanup failed \u2014 rid=".concat(reqId, " ").concat(statsErrorMessage(err)));
+  };
+  try {
+    void lifecycle.cancel(reason).catch(logFailure);
+  } catch (err) {
+    logFailure(err);
+  }
+}
+function registerGetSessionStatsRequest(reqId, lifecycle) {
+  let active;
+  const cancel = (reason) => {
+    signalGetSessionStatsCancel(reqId, lifecycle, reason);
+    if (activeRequests.get(reqId) === active) activeRequests.delete(reqId);
+    return Promise.resolve();
+  };
+  const release = () => {
+    if (activeRequests.get(reqId) === active) activeRequests.delete(reqId);
+  };
+  active = { cancel };
+  activeRequests.set(reqId, active);
+  return { release };
+}
 async function handleGetSessionStats(req) {
   const reqId = req.request_id || "";
   const emitReq = (obj) => emit({ ...obj, request_id: reqId });
-  let piSession;
+  let lifecycle;
+  const isCanceled = () => lifecycle?.isCanceled() ?? false;
+  lifecycle = createGetSessionStatsRequestLifecycle({
+    createSession: () => createPiSession(req.options, isCanceled),
+    bindSession: (created) => bindBridgeSessionExtensions(created.session),
+    readStats: async (created) => sessionStatsPayload(created.session),
+    disposeSession: (created) => disposeBridgeSession(created.session),
+    emit: emitReq,
+    requestId: reqId
+  });
+  const registration = registerGetSessionStatsRequest(reqId, lifecycle);
   try {
-    piSession = await createPiSession(req.options);
-    const session = piSession.session;
-    await bindBridgeSessionExtensions(session);
-    const stats = session.getSessionStats();
-    const usage = stats.contextUsage;
-    emitReq({
-      event: "result",
-      content: JSON.stringify({
-        session_file: stats.sessionFile,
-        session_id: stats.sessionId,
-        user_messages: stats.userMessages,
-        assistant_messages: stats.assistantMessages,
-        tool_calls: stats.toolCalls,
-        tool_results: stats.toolResults,
-        total_messages: stats.totalMessages,
-        input_tokens: stats.tokens.input,
-        output_tokens: stats.tokens.output,
-        cache_read_tokens: stats.tokens.cacheRead,
-        cache_write_tokens: stats.tokens.cacheWrite,
-        total_tokens: stats.tokens.total,
-        cost: stats.cost,
-        // Current context size relative to the model window (not the
-        // cumulative billing tokens above). -1 marks "unknown" so the Go side
-        // never mistakes an unavailable estimate for an empty context.
-        context_usage_pct: usage?.percent ?? -1,
-        context_tokens: usage?.tokens ?? 0,
-        context_window: usage?.contextWindow ?? 0
-      })
-    });
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog("get-session-stats error: rid=".concat(reqId, " ").concat(errMsg));
-    emitReq({ event: "error", message: redactSDKError(errMsg) });
+    await lifecycle.run();
   } finally {
-    if (piSession) {
-      await disposeBridgeSession(piSession.session);
-    }
+    registration.release();
   }
 }
 async function handleGetSessionHistory(req) {
@@ -2605,6 +2715,12 @@ async function handleRotateSession(req) {
     }
   }
 }
+async function cancelActiveBridgeRequest(target, reason) {
+  const active = activeRequests.get(target);
+  if (!active) return false;
+  await active.cancel(reason);
+  return true;
+}
 async function handleRequest(line) {
   if (serializedByteLength(line) > MAX_BRIDGE_REQUEST_BYTES) {
     const requestID = safeRequestIDFromLine(line);
@@ -2638,16 +2754,12 @@ async function handleRequest(line) {
   }
   if (req.command === "cancel") {
     const target = req.target_request_id;
-    const active = activeRequests.get(target);
-    if (!active) {
-      emitReq({ event: "result", content: "request ".concat(target, " is not active") });
-      return;
-    }
-    await active.cancel("request canceled");
-    emitReq({ event: "result", content: "request ".concat(target, " canceled") });
+    const canceled = await cancelActiveBridgeRequest(target, "request canceled");
+    emitReq({ event: "result", content: canceled ? "request ".concat(target, " canceled") : "request ".concat(target, " is not active") });
     return;
   }
-  if (!stdoutEmissionBudget.register(reqId)) {
+  const budgetOwner = stdoutEmissionBudget.begin(reqId);
+  if (!budgetOwner) {
     emitReq({ event: "error", message: "too many active bridge streams" });
     return;
   }
@@ -2744,7 +2856,7 @@ async function handleRequest(line) {
         emitReq({ event: "error", message: "invalid command" });
     }
   } finally {
-    stdoutEmissionBudget.finish(reqId);
+    stdoutEmissionBudget.finishOwned(reqId, budgetOwner);
   }
 }
 function safeRequestIDFromLine(line) {
@@ -2812,9 +2924,12 @@ export {
   ToolDurationTracker,
   bindBridgeSessionExtensions,
   boundSessionHistoryPayload,
+  cancelActiveBridgeRequest,
   compactionEndPayload,
   compactionReason,
   createBridgeSessionRequestLifecycle,
+  createGetSessionStatsRequestLifecycle,
+  createPiSessionSerializer,
   deliverFollowUp,
   disposeBridgeSession,
   evaluateToolPolicy,
@@ -2837,12 +2952,14 @@ export {
   redactAuditPath,
   redactSDKError,
   redactedCommandExcerpt,
+  registerGetSessionStatsRequest,
   registerSessionIfOwner,
   removeSessionIfOwner,
   resolveModel,
   resolveSessionManagerWith,
   sanitizeBridgeText,
   serializeOutEvent,
+  signalGetSessionStatsCancel,
   snapshotSessionUsage,
   stallTelemetryFor,
   terminalErrorEvent,

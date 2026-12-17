@@ -504,9 +504,9 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 		defer close(out)
 
 		cancelPending := func() {
-			// Only queries are owned here. Manual compaction already has a
-			// cancellation handshake, and a cancel must not spawn another cancel.
-			reservation = b.detachPending(req.RequestID, stream, req.Command == "query")
+			// Queries and stats get asynchronous cancellation. Manual compaction
+			// has its own handshake; a cancel must not spawn another cancel.
+			reservation = b.detachPending(req.RequestID, stream, commandReservesCancel(req.Command))
 		}
 
 		// Hard timeout to prevent goroutine leak if bridge process hangs

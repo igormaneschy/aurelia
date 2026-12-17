@@ -14,6 +14,12 @@ const detachedQueryCancelTimeout = 5 * time.Second
 
 var errCancelProcessGone = errors.New("bridge: query's child is no longer running")
 
+// commandReservesCancel identifies commands whose caller cancellation sends a
+// best-effort cancel and keeps the request ID reserved until terminal/cancel settle.
+func commandReservesCancel(command string) bool {
+	return command == "query" || command == "get-session-stats"
+}
+
 func (b *Bridge) cancelDetachedQuery(process *exec.Cmd, id string, reservation *cancelReservation) {
 	var confirmed bool
 	defer func() { b.completeCancellation(id, reservation, confirmed) }()
@@ -23,7 +29,7 @@ func (b *Bridge) cancelDetachedQuery(process *exec.Cmd, id string, reservation *
 	confirmed = err == nil
 	if err != nil && !errors.Is(err, errCancelProcessGone) {
 		// The child may supply an error message; do not persist it here.
-		slog.Warn("bridge: best-effort query cancellation was not confirmed", "request_id", id)
+		slog.Warn("bridge: best-effort cancellation was not confirmed", "request_id", id)
 	}
 }
 

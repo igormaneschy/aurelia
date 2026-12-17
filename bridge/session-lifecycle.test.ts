@@ -1,0 +1,499 @@
+import { describe, it } from "node:test";
+import assert from "node:assert";
+import { StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
+import type { GetSessionStatsRequestLifecycle } from "./index.ts";
+interface FakeSession {
+  id: string;
+}
+type CapturedEvent = {
+  event: string;
+  request_id?: string;
+  content?: unknown;
+  message?: unknown;
+  [key: string]: unknown;
+};
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+}
+function deferred<T>(): Deferred<T> {
+  let resolve!: Deferred<T>["resolve"];
+  let reject!: Deferred<T>["reject"];
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+async function flushMicrotasks(count = 4): Promise<void> {
+  for (let i = 0; i < count; i += 1) await Promise.resolve();
+}
+async function cancelsStatsBeforeCreationStarts(): Promise<void> {
+  const emitted: CapturedEvent[] = [];
+  let createCalls = 0, bindCalls = 0, readCalls = 0, disposeCalls = 0;
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: async () => {
+      createCalls += 1;
+      return { id: "s1" };
+    },
+    bindSession: async () => { bindCalls += 1; },
+    readStats: async () => {
+      readCalls += 1;
+      return '{"session_id":"s1"}';
+    },
+    disposeSession: async () => { disposeCalls += 1; },
+    emit: (event) => emitted.push(event),
+  });
+  await lifecycle.cancel();
+  await lifecycle.run();
+  assert.strictEqual(createCalls, 0);
+  assert.strictEqual(bindCalls, 0);
+  assert.strictEqual(readCalls, 0);
+  assert.strictEqual(disposeCalls, 0);
+  assert.deepStrictEqual(emitted, []);
+}
+async function cancelsStatsDuringNonAbortableCreation(): Promise<void> {
+  const created = deferred<FakeSession>();
+  const createStarted = deferred<void>();
+  const emitted: CapturedEvent[] = [];
+  let bindCalls = 0, readCalls = 0, disposeCalls = 0;
+  let disposed: FakeSession | undefined;
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: () => {
+      createStarted.resolve();
+      return created.promise;
+    },
+    bindSession: async () => { bindCalls += 1; },
+    readStats: async () => {
+      readCalls += 1;
+      return "{}";
+    },
+    disposeSession: async (session) => {
+      disposeCalls += 1;
+      disposed = session;
+    },
+    emit: (event) => emitted.push(event),
+  });
+  const run = lifecycle.run();
+  await createStarted.promise;
+  let runSettled = false, cancelSettled = false;
+  void run.then(() => { runSettled = true; });
+  const cancel = lifecycle.cancel();
+  void cancel.then(() => { cancelSettled = true; });
+  await flushMicrotasks();
+  assert.strictEqual(runSettled, false, "run must wait for non-abortable creation");
+  assert.strictEqual(cancelSettled, false, "cancel must wait for non-abortable creation");
+  const session = { id: "non-abortable" };
+  created.resolve(session);
+  await Promise.all([run, cancel]);
+  assert.strictEqual(bindCalls, 0);
+  assert.strictEqual(readCalls, 0);
+  assert.strictEqual(disposeCalls, 1);
+  assert.strictEqual(disposed, session);
+  assert.deepStrictEqual(emitted, []);
+}
+async function dropsLateStatsResultAfterCancellation(): Promise<void> {
+  const readStarted = deferred<void>();
+  const readResult = deferred<string>();
+  const emitted: CapturedEvent[] = [];
+  let disposeCalls = 0;
+  let disposed: FakeSession | undefined;
+  const session = { id: "late-stats" };
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: async () => session,
+    bindSession: async () => {},
+    readStats: () => {
+      readStarted.resolve();
+      return readResult.promise;
+    },
+    disposeSession: async (target) => {
+      disposeCalls += 1;
+      disposed = target;
+    },
+    emit: (event) => emitted.push(event),
+  });
+  const run = lifecycle.run();
+  await readStarted.promise;
+  const cancel = lifecycle.cancel();
+  readResult.resolve('{"session_id":"late"}');
+  await Promise.all([run, cancel]);
+  assert.deepStrictEqual(emitted, []);
+  assert.strictEqual(disposeCalls, 1);
+  assert.strictEqual(disposed, session);
+}
+async function readsStatsOnDemandWithoutCache(): Promise<void> {
+  const emitted: CapturedEvent[] = [];
+  const created: FakeSession[] = [], disposed: FakeSession[] = [];
+  let readCalls = 0, sequence = 0;
+  const deps = {
+    createSession: async (): Promise<FakeSession> => {
+      const session = { id: `session-${created.length + 1}` };
+      created.push(session);
+      return session;
+    },
+    bindSession: async (): Promise<void> => {},
+    readStats: async (): Promise<string> => {
+      readCalls += 1;
+      sequence += 1;
+      return JSON.stringify({ session_id: `read-${sequence}` });
+    },
+    disposeSession: async (session: FakeSession): Promise<void> => { disposed.push(session); },
+    emit: (event: CapturedEvent): void => { emitted.push(event); },
+  };
+  const first = createGetSessionStatsRequestLifecycle(deps);
+  await first.run();
+  const second = createGetSessionStatsRequestLifecycle(deps);
+  await second.run();
+  assert.strictEqual(created.length, 2);
+  assert.strictEqual(readCalls, 2);
+  assert.strictEqual(emitted.length, 2);
+  assert.strictEqual(emitted[0].event, "result");
+  assert.strictEqual(emitted[1].event, "result");
+  assert.strictEqual(emitted[0].content, '{"session_id":"read-1"}');
+  assert.strictEqual(emitted[1].content, '{"session_id":"read-2"}');
+  assert.notStrictEqual(emitted[0].content, emitted[1].content);
+  assert.deepStrictEqual(disposed, created);
+}
+async function emitsSingleErrorTerminalOnStatsFailure(): Promise<void> {
+  for (const stage of ["create", "bind", "read"] as const) {
+    const emitted: CapturedEvent[] = [], disposed: FakeSession[] = [];
+    let createCalls = 0;
+    const failure = new Error(`${stage} failed`);
+    const session = { id: `failure-${stage}` };
+    const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => {
+        createCalls += 1;
+        if (stage === "create") throw failure;
+        return session;
+      },
+      bindSession: async () => { if (stage === "bind") throw failure; },
+      readStats: async () => {
+        if (stage === "read") throw failure;
+        return '{"session_id":"unexpected"}';
+      },
+      disposeSession: async (target) => { disposed.push(target); },
+      emit: (event) => emitted.push(event),
+    });
+    await lifecycle.run();
+    assert.strictEqual(emitted.length, 1, `${stage}: terminal count`);
+    assert.strictEqual(emitted[0].event, "error", `${stage}: terminal kind`);
+    assert.match(String(emitted[0].message), new RegExp(`${stage} failed`), `${stage}: message`);
+    assert.strictEqual(createCalls, 1, `${stage}: creation runs per request`);
+    if (stage === "create") assert.strictEqual(disposed.length, 0, "create failure has no session to dispose");
+    else assert.deepStrictEqual(disposed, [session], `${stage}: temporary session disposed once`);
+  }
+}
+async function acksStatsCancelBeforeBlockedCreationSettles(): Promise<void> {
+  const created = deferred<FakeSession>();
+  const createStarted = deferred<void>();
+  const emitted: CapturedEvent[] = [];
+  let disposeCalls = 0;
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: () => { createStarted.resolve(); return created.promise; },
+    bindSession: async () => {},
+    readStats: async () => "{}",
+    disposeSession: async () => { disposeCalls += 1; },
+    emit: (event) => emitted.push(event),
+    requestId: "stats-ack",
+  });
+  const registration = registerGetSessionStatsRequest("stats-ack", lifecycle);
+  const run = lifecycle.run();
+  await createStarted.promise;
+  let ackResult: boolean | undefined;
+  void cancelActiveBridgeRequest("stats-ack", "request canceled").then((canceled) => { ackResult = canceled; });
+  await flushMicrotasks();
+  assert.strictEqual(ackResult, true, "cancel ack must not await blocked creation");
+  assert.strictEqual(lifecycle.isCanceled(), true, "cancel signal must be synchronous");
+  assert.strictEqual(disposeCalls, 0);
+  assert.deepStrictEqual(emitted, []);
+  created.resolve({ id: "blocked" });
+  await Promise.all([run, lifecycle.cancel()]);
+  registration.release();
+  assert.strictEqual(disposeCalls, 1);
+  assert.deepStrictEqual(emitted, []);
+}
+async function reusesStatsRequestIdAfterImmediateCancel(): Promise<void> {
+  const oldCreated = deferred<FakeSession>();
+  const oldStarted = deferred<void>();
+  const oldLifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: () => { oldStarted.resolve(); return oldCreated.promise; },
+    bindSession: async () => {},
+    readStats: async () => "{}",
+    disposeSession: async () => {},
+    emit: () => {},
+  });
+  const oldRegistration = registerGetSessionStatsRequest("reused-stats", oldLifecycle);
+  const oldRun = oldLifecycle.run();
+  await oldStarted.promise;
+  await cancelActiveBridgeRequest("reused-stats", "request canceled");
+  const successorEmitted: CapturedEvent[] = [];
+  const successorLifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: async () => ({ id: "successor" }),
+    bindSession: async () => {},
+    readStats: async () => '{"session_id":"successor"}',
+    disposeSession: async () => {},
+    emit: (event) => successorEmitted.push(event),
+  });
+  const successorRegistration = registerGetSessionStatsRequest("reused-stats", successorLifecycle);
+  await successorLifecycle.run();
+  assert.strictEqual(successorEmitted.length, 1);
+  assert.strictEqual(successorEmitted[0].event, "result");
+  oldCreated.resolve({ id: "old" });
+  await oldRun;
+  oldRegistration.release();
+  const canceledSuccessor = await cancelActiveBridgeRequest("reused-stats", "cancel successor");
+  assert.strictEqual(canceledSuccessor, true, "predecessor cleanup must not remove successor");
+  assert.strictEqual(successorLifecycle.isCanceled(), true);
+  successorRegistration.release();
+}
+async function logsStatsFailuresWithRequestId(): Promise<void> {
+  const originalWrite = process.stderr.write;
+  const captured: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    captured.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  const secret = "sk-abcdefghijklmnopqrstuvwx123456";
+  try {
+    const createLifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => { throw new Error(secret); },
+      bindSession: async () => {},
+      readStats: async () => "{}",
+      disposeSession: async () => {},
+      emit: () => {},
+      requestId: "rid-create",
+    });
+    await createLifecycle.run();
+    const disposeLifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => ({ id: "session" }),
+      bindSession: async () => {},
+      readStats: async () => { throw new Error("read failed"); },
+      disposeSession: async () => { throw new Error(secret); },
+      emit: () => {},
+      requestId: "rid-dispose",
+    });
+    await disposeLifecycle.run();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  const output = captured.join("");
+  assert.match(output, /get-session-stats error: rid=rid-create/);
+  assert.match(output, /get-session-stats dispose failed: rid=rid-dispose/);
+  assert.ok(output.includes("[API_KEY_REDACTED]"));
+  assert.ok(!output.includes(secret));
+}
+function registerStatsLifecycleCases(): void {
+  it("cancels stats before creation starts without create, publish, or terminal", cancelsStatsBeforeCreationStarts);
+  it("cancels stats during non-abortable creation without new work and disposes session", cancelsStatsDuringNonAbortableCreation);
+  it("drops late stats result after cancellation without terminal", dropsLateStatsResultAfterCancellation);
+  it("reads stats on demand without cache and disposes temporary session", readsStatsOnDemandWithoutCache);
+  it("emits single error terminal and disposes temporary session on stats failure", emitsSingleErrorTerminalOnStatsFailure);
+  it("acks stats cancel before blocked creation settles without terminal", acksStatsCancelBeforeBlockedCreationSettles);
+  it("reuses stats request id after cancel without deleting successor handle", reusesStatsRequestIdAfterImmediateCancel);
+  it("logs stats errors and dispose failures with request id and redaction", logsStatsFailuresWithRequestId);
+}
+describe("get-session-stats request lifecycle", registerStatsLifecycleCases);
+type PiSessionSerializer = ReturnType<typeof createPiSessionSerializer>;
+interface SerializerProbe { active: number; maxActive: number; events: string[]; }
+async function failFirstSerializedCreation(serialize: PiSessionSerializer, probe: SerializerProbe): Promise<void> {
+  const failure = new Error("creation failed");
+  const gate = deferred<void>();
+  const started = deferred<void>();
+  const first = serialize(async () => {
+    probe.active += 1;
+    probe.maxActive = Math.max(probe.maxActive, probe.active);
+    probe.events.push("first:start");
+    started.resolve();
+    try {
+      await gate.promise;
+      throw failure;
+    } finally {
+      probe.active -= 1;
+      probe.events.push("first:end");
+    }
+  });
+  await started.promise;
+  assert.deepStrictEqual(probe.events, ["first:start"]);
+  gate.resolve();
+  await assert.rejects(first, failure);
+  await flushMicrotasks();
+  assert.deepStrictEqual(probe.events, ["first:start", "first:end"]);
+}
+async function serializeConcurrentQueryAndStats(serialize: PiSessionSerializer, probe: SerializerProbe): Promise<void> {
+  const queryGate = deferred<void>();
+  const queryStarted = deferred<void>();
+  const query = serialize(async () => {
+    probe.active += 1;
+    probe.maxActive = Math.max(probe.maxActive, probe.active);
+    probe.events.push("query:start");
+    queryStarted.resolve();
+    try {
+      await queryGate.promise;
+      return "query-result";
+    } finally {
+      probe.active -= 1;
+      probe.events.push("query:end");
+    }
+  });
+  const stats = serialize(async () => {
+    probe.active += 1;
+    probe.maxActive = Math.max(probe.maxActive, probe.active);
+    probe.events.push("stats:start");
+    try {
+      return "stats-result";
+    } finally {
+      probe.active -= 1;
+      probe.events.push("stats:end");
+    }
+  });
+  await queryStarted.promise;
+  await flushMicrotasks();
+  assert.strictEqual(probe.events.includes("stats:start"), false, "stats must wait for active query creation");
+  queryGate.resolve();
+  const [queryValue, statsValue] = await Promise.all([query, stats]);
+  assert.strictEqual(queryValue, "query-result");
+  assert.strictEqual(statsValue, "stats-result");
+}
+async function releasesSerializerAfterFailureAndSerializesConcurrentCreations(): Promise<void> {
+  const serialize = createPiSessionSerializer();
+  const probe: SerializerProbe = { active: 0, maxActive: 0, events: [] };
+  await failFirstSerializedCreation(serialize, probe);
+  await serializeConcurrentQueryAndStats(serialize, probe);
+  assert.strictEqual(probe.maxActive, 1);
+  assert.deepStrictEqual(probe.events, [
+    "first:start", "first:end", "query:start", "query:end", "stats:start", "stats:end",
+  ]);
+}
+async function keepsCreationSerializerLockedAfterCancellation(): Promise<void> {
+  const serialize = createPiSessionSerializer();
+  const firstGate = deferred<FakeSession>();
+  const createStarted = deferred<void>();
+  const emitted: CapturedEvent[] = [], events: string[] = [];
+  const firstSession = { id: "first" };
+  let active = 0, maxActive = 0, bindCalls = 0, readCalls = 0, disposeCalls = 0;
+  let disposed: FakeSession | undefined;
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: () =>
+      serialize(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        events.push("stats:create:start");
+        createStarted.resolve();
+        try { return await firstGate.promise; }
+        finally {
+          active -= 1;
+          events.push("stats:create:end");
+        }
+      }),
+    bindSession: async () => { bindCalls += 1; },
+    readStats: async () => { readCalls += 1; return "{}"; },
+    disposeSession: async (session) => {
+      disposeCalls += 1;
+      disposed = session;
+      events.push("stats:dispose");
+    },
+    emit: (event) => emitted.push(event),
+  });
+  const run = lifecycle.run();
+  await createStarted.promise;
+  const cancel = lifecycle.cancel();
+  const nextStarted = deferred<void>();
+  const next = serialize(async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    events.push("next:create:start");
+    nextStarted.resolve();
+    try { return { id: "next" }; }
+    finally {
+      active -= 1;
+      events.push("next:create:end");
+    }
+  });
+  await flushMicrotasks();
+  assert.strictEqual(events.includes("next:create:start"), false, "next creation must wait");
+  assert.strictEqual(maxActive, 1);
+  firstGate.resolve(firstSession);
+  await Promise.all([run, cancel, next]);
+  assert.strictEqual(maxActive, 1);
+  assert.strictEqual(bindCalls, 0);
+  assert.strictEqual(readCalls, 0);
+  assert.strictEqual(disposeCalls, 1);
+  assert.strictEqual(disposed, firstSession);
+  assert.deepStrictEqual(emitted, []);
+  assert.ok(events.indexOf("next:create:start") > events.indexOf("stats:create:end"));
+}
+async function skipsQueuedStatsCreationAfterCancel(): Promise<void> {
+  const serialize = createPiSessionSerializer();
+  const queryGate = deferred<void>();
+  const queryStarted = deferred<void>();
+  const probe: SerializerProbe = { active: 0, maxActive: 0, events: [] };
+  const query = serialize(async () => {
+    probe.active += 1;
+    probe.maxActive = Math.max(probe.maxActive, probe.active);
+    probe.events.push("query:start");
+    queryStarted.resolve();
+    try {
+      await queryGate.promise;
+      return "query";
+    } finally {
+      probe.active -= 1;
+      probe.events.push("query:end");
+    }
+  });
+  await queryStarted.promise;
+  const enqueued = deferred<void>();
+  const emitted: CapturedEvent[] = [];
+  let innerCalls = 0;
+  let lifecycle: GetSessionStatsRequestLifecycle | undefined;
+  const isCanceled = (): boolean => lifecycle?.isCanceled() ?? false;
+  lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: () => {
+      enqueued.resolve();
+      return serialize(async () => {
+        innerCalls += 1;
+        probe.events.push("stats:inner");
+        return { id: "stats" };
+      }, isCanceled);
+    },
+    bindSession: async () => {},
+    readStats: async () => "{}",
+    disposeSession: async () => {},
+    emit: (event) => emitted.push(event),
+  });
+  const registration = registerGetSessionStatsRequest("queued-stats", lifecycle);
+  const run = lifecycle.run();
+  await enqueued.promise;
+  const next = serialize(async () => {
+    probe.events.push("next:create");
+    return "next";
+  });
+  await cancelActiveBridgeRequest("queued-stats", "request canceled");
+  queryGate.resolve();
+  const [, , nextValue] = await Promise.all([query, run, next]);
+  await lifecycle.cancel();
+  registration.release();
+  assert.strictEqual(innerCalls, 0, "canceled queued stats must not start createPiSessionInner");
+  assert.strictEqual(nextValue, "next");
+  assert.strictEqual(probe.maxActive, 1);
+  assert.deepStrictEqual(emitted, []);
+  assert.deepStrictEqual(probe.events, ["query:start", "query:end", "next:create"]);
+}
+async function keepsReusedStreamBudgetOwnedBySuccessor(): Promise<void> {
+  const budget = new StdoutEmissionBudget(2);
+  const firstOwner = budget.begin("reused-stream");
+  assert.ok(firstOwner);
+  const successorOwner = budget.begin("reused-stream");
+  assert.ok(successorOwner);
+  budget.finishOwned("reused-stream", firstOwner);
+  assert.strictEqual(budget.activeStreamCount(), 1);
+  budget.finishOwned("reused-stream", successorOwner);
+  assert.strictEqual(budget.activeStreamCount(), 0);
+}
+function registerSerializerCases(): void {
+  it("releases creation serializer after failure and serializes concurrent query and stats creations without overlap", releasesSerializerAfterFailureAndSerializesConcurrentCreations);
+  it("keeps creation serializer locked until non-abortable creation settles after cancellation", keepsCreationSerializerLockedAfterCancellation);
+  it("does not start queued stats creation after cancel and drains serializer queue", skipsQueuedStatsCreationAfterCancel);
+  it("keeps reused stream budget owned by successor", keepsReusedStreamBudgetOwnedBySuccessor);
+}
+describe("PI session creation serializer", registerSerializerCases);

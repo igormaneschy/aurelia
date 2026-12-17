@@ -1,0 +1,32 @@
+# Design
+
+## Context
+
+Ver proposal.md — Why. `internal/bridge/bridge.go` `GetSessionStats` chama `ExecuteSync` com contexto de 15 s; o proxy `Bridge.execute` só reserva envio de cancelamento para `req.Command == "query"`, então um timeout de `get-session-stats` apenas destaca o stream Go. Em `bridge/index.ts`, `handleGetSessionStats` (49 linhas) chama `createPiSession` (envolto em `piSessionLock`, promise global) e `bindBridgeSessionExtensions`, depois lê `getSessionStats` e descarta a sessão em `finally`, mas não está registrado como pedido cancelável. `createPiSession` já usa `try/finally` para `release`; a concorrência e a liberação precisam ser provadas em todos os caminhos, sem transformar stats em cache.
+
+## Goals / Non-Goals
+
+**Goals:** sinalizar cancelamento assíncrono do timeout/cancelamento Go sem aguardar ack; impedir trabalho novo/resultado tardio e descartar a sessão temporária quando a etapa PI não abortável terminar; validar que `piSessionLock` serializa e liberta em sucesso/erro/cancelamento; manter stats on-demand.
+
+**Non-Goals:** cachear stats/sessões, alterar timeout de 15 s, mudar payload/schema do comando, criar sessão persistente ou alterar o comportamento de `/usage` além do cancelamento.
+
+## Decisions
+
+- **Cancelamento assíncrono no proxy Go.** Incluir `get-session-stats` no conjunto de comandos cujo contexto cancelado destaca o pending local e sinaliza cancelamento ao pedido no bridge sem aguardar acknowledgement; o chamador recebe erro de contexto dentro do timeout de 15 s e a identidade do pedido fica protegida contra reutilização enquanto o cancelamento/terminal tardio não resolve. Eventos tardios não chegam ao caller. O cancelamento é best-effort e não promete encerramento síncrono da operação TS.
+- **Operação TS cancelável e cooperativa.** Registrar `get-session-stats` num handle cancelável do bridge (equivalente ao `activeRequests` usado por query) para que o comando genérico de cancelamento o alcance sem duplicar outro cancel. `handleGetSessionStats` verifica o sinal de cancelamento antes e depois de cada etapa cooperativa: não inicia `createPiSession` se já cancelado, não chama `bindBridgeSessionExtensions` nem lê stats após cancelamento, e não emite resultado/erro terminal tardio. A operação terminal do pedido continua única quando não cancelado.
+- **Recursos e etapa PI não abortável.** Quando o cancelamento chega durante uma etapa PI não abortável (por exemplo `createPiSessionInner` já iniciado), o handler não tenta matar a promessa em curso; a sessão retornada é descartada em `finally`/ao retomar e nenhum trabalho novo é iniciado. Se o cancelamento chega antes de iniciar a criação, a espera termina sem chamar a criação. Não usar cache para contornar serialização.
+- **Lock de criação.** Manter `piSessionLock` como serializador de `createPiSessionInner` com aquisição e `release` em `finally`; em cancelamento, o lock é libertado quando a criação corrente termina (sem prometer abortar a etapa não abortável) e o handler cancelado não publica sessão temporária. Não usar cache para contornar serialização.
+- **Dono e testes.** `bridge/index.ts` é dono do lock e ciclo de vida temporário; `internal/bridge/bridge.go` é dono do timeout/cancelamento do chamador; `internal/pipeline/session_lifecycle.go` mantém timeout de 15 s e fail-open. Testes TS em `bridge/session.test.ts` (ou novo `bridge/session-lifecycle.test.ts` registrado no script `test`) usam sessão falsa com promessas controladas para provar retorno/descarte após cancelamento, bloqueio de trabalho novo, lock livre após erro/cancelamento, serialização sem sobreposição e ausência de cache; testes Go em `internal/bridge/bridge_test.go` com mock que ignora/expõe cancel de stats provam retorno sem aguardar ack, sinalização assíncrona e descarte de terminal tardio. Comandos: `cd bridge && npm test`, `npm run typecheck`, `go test ./internal/bridge ./internal/pipeline`.
+
+## Limites estruturais e invariantes
+
+- `handleGetSessionStats` permanece ≤60 linhas/CCN 15 (extrair helpers de registro/cancelamento/dispose se necessário); `handleQuery` não cresce; `Bridge.execute` (206/29) e `CompactSessionWithEvents` (214/22) sem aumento; novas helpers Go/TS ≤60/15.
+- Invariantes: um pedido de stats tem no máximo um terminal e não emite terminal tardio após cancelamento; cancelamento não inicia etapa cooperativa nova; sessão temporária sempre descartada após etapa não abortável; `piSessionLock` sempre liberado; duas criações nunca se sobrepõem; resultado de stats nunca é cacheado; timeout do chamador não espera ack nem além do prazo acordado.
+- `quality_diff.py 9c017f0` no filtro original (`bridge/index.ts`, `internal/bridge/bridge.go`, `internal/bridge/bridge_cancel.go`, `internal/bridge/pending.go`): zero REVIEW de funções e zero REVIEW nos outros arquivos; gerados `bundle.js`/`bundle.ts` e testes ficam separados do orçamento de produção. Exceção aprovada em 17/12/2026: apenas o REVIEW de tamanho de `bridge/index.ts` (4169→4260, +91 contra `9c017f0`) por lógica de cancelamento, proteção de ownership e serializer, sem sacrificar legibilidade e sem ampliar os limites numéricos desta seção; a redução futura fica referida à decomposição em `openspec/changes/bridge-responsibility-split` (não alterada por esta exceção). O exit 1 `REVIEW` por esse único achado é distinto de erro de execução (exit 2) e não equivale a aprovação automática: a aceitação é local e documentada por esta exceção; nenhum outro REVIEW é aceito.
+
+## Risks / Trade-offs
+
+- **[Criação PI não abortável no meio]** → cancelar encurta a espera e marca descarte; o lock só é libertado quando a criação corrente termina e não há promessa de encerramento síncrono, mas o handler cancelado não publica sessão nem resultado novo. O teste cobre que o lock não fica retido após a conclusão e que a sessão é descartada.
+- **[Cancelamento sem ack]** → o Go retorna no timeout/contexto e o cancelamento TS é cooperativo; o teste cobre pedido ignorado pelo mock sem bloquear o chamador e sem entregar evento tardio.
+- **[Compatibilidade com clientes antigos/requests sem cancel]** → cancelar stats é opt-in pelo request ID do próprio pedido; pedidos normais e payload de resposta ficam idênticos.
+- **[Corrida de terminal tardio]** → Go remove o pending/reserva ao cancelar e TS não emite resultado tardio após cancelamento; ambos os lados testam exatamente uma terminação.

@@ -25,8 +25,8 @@ func (b *Bridge) registerPending(child *exec.Cmd, req Request, stream *requestSt
 	}
 	// Don't accumulate unlimited retired IDs on an unresponsive child. The
 	// control plane remains available to settle existing reservations.
-	if req.Command == "query" && len(b.canceling) >= maxActiveRequestStreams {
-		return fmt.Errorf("bridge: too many unconfirmed query cancellations")
+	if commandReservesCancel(req.Command) && len(b.canceling) >= maxActiveRequestStreams {
+		return fmt.Errorf("bridge: too many unconfirmed cancellations")
 	}
 	b.pending[req.RequestID] = stream
 	return nil
