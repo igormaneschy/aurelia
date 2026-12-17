@@ -209,13 +209,7 @@ func ReactToMessage(bot *telebot.Bot, chat *telebot.Chat, messageID int, emoji s
 	if bot == nil || messageID == 0 || chat == nil {
 		return
 	}
-	msg := &telebot.Message{ID: messageID, Chat: chat}
-	err := bot.React(chat, msg, telebot.ReactionOptions{
-		Reactions: []telebot.Reaction{{Type: "emoji", Emoji: emoji}},
-	})
-	if err != nil {
-		log.Printf("React error: %v", err)
-	}
+	enqueueReaction(bot, chat.ID, messageID, emoji)
 }
 
 func SendError(bot *telebot.Bot, chat *telebot.Chat, errMsg string) error {

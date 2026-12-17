@@ -266,13 +266,15 @@ func (s *Service) Cancel(chatID int64, threadID int, userID ...int64) bool {
 	uid := firstUserID(userID)
 	key := sessionKey(chatID, threadID, uid)
 
-	// Stop the old goroutine so it doesn't retry after abort
+	// Stop the old goroutine so it doesn't retry after abort.
 	activeRunSlotMu.Lock()
 	val, loaded := s.activeSessions.LoadAndDelete(key)
+	abortTarget := ""
 	if loaded {
 		if oldRun, ok := val.(*activeRun); ok {
 			markRunSuperseded(oldRun)
 		}
+		abortTarget = abortTargetForValue(val)
 		if cancelFn := extractCancelFn(val); cancelFn != nil {
 			cancelFn()
 		}
@@ -281,10 +283,13 @@ func (s *Service) Cancel(chatID int64, threadID int, userID ...int64) bool {
 	if !loaded {
 		return false
 	}
+	if abortTarget == "" {
+		return true
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
 	defer cancel()
-	_, err := s.bridge.ExecuteSync(ctx, scopedAbortRequest(chatID, threadID, uid))
+	_, err := s.executeSync(ctx, scopedAbortRequest(chatID, threadID, uid, abortTarget))
 	return err == nil
 }
 
@@ -316,12 +321,14 @@ func (s *Service) CancelAllForUser(userID int64) bool {
 		}
 
 		// Cancel the local goroutine context and remove from active sessions.
+		abortTarget := ""
 		activeRunSlotMu.Lock()
 		val, loaded := deleteActiveSessionForCancel(&s.activeSessions, keyStr, value)
 		if loaded {
 			if oldRun, ok := val.(*activeRun); ok {
 				markRunSuperseded(oldRun)
 			}
+			abortTarget = abortTargetForValue(val)
 			if cancelFn := extractCancelFn(val); cancelFn != nil {
 				cancelFn()
 				cancelled = true
@@ -329,8 +336,10 @@ func (s *Service) CancelAllForUser(userID int64) bool {
 		}
 		activeRunSlotMu.Unlock()
 
-		// Send a scoped bridge abort so the bridge also cleans up this session.
-		s.sendScopedAbort(chatID, threadID, uid)
+		// Send a targeted abort only for the run actually removed from the slot.
+		if loaded && abortTarget != "" {
+			s.sendScopedAbort(chatID, threadID, uid, abortTarget)
+		}
 
 		return true
 	})
@@ -352,12 +361,11 @@ func deleteActiveSessionForCancel(sessions *sync.Map, key string, expected any) 
 	return sessions.LoadAndDelete(key)
 }
 
-// scopedAbortRequest builds a bridge abort request scoped to a specific
-// chat/thread/user session. This is a separate function so it can be
-// unit-tested for scope correctness without a bridge process.
-func scopedAbortRequest(chatID int64, threadID int, userID int64) bridge.Request {
+// scopedAbortRequest builds a targeted abort for the original query request ID.
+func scopedAbortRequest(chatID int64, threadID int, userID int64, targetRequestID string) bridge.Request {
 	return bridge.Request{
-		Command: "abort",
+		Command:         "abort",
+		TargetRequestID: targetRequestID,
 		Options: bridge.RequestOptions{
 			ChatID:   chatID,
 			ThreadID: threadID,
@@ -366,15 +374,50 @@ func scopedAbortRequest(chatID int64, threadID int, userID int64) bridge.Request
 	}
 }
 
-// sendScopedAbort sends an abort command scoped to a specific chat/thread/user.
-// Does nothing if s.bridge is nil.
-func (s *Service) sendScopedAbort(chatID int64, threadID int, userID int64) {
-	if s.bridge == nil {
+// abortTargetForValue extracts the original query request ID from an active
+// run. Legacy context.CancelFunc values have no target and return empty.
+func abortTargetForValue(v any) string {
+	run, ok := v.(*activeRun)
+	if !ok || run == nil {
+		return ""
+	}
+	run.mu.RLock()
+	defer run.mu.RUnlock()
+	return run.requestID
+}
+
+// setActiveRunRequestID updates the cancellation target after retries publish a
+// fresh bridge request ID, but only while owner still holds the chat slot.
+func (s *Service) setActiveRunRequestID(chatID int64, threadID int, userID int64, owner *activeRun, requestID string) bool {
+	if owner == nil || requestID == "" {
+		return false
+	}
+	activeRunSlotMu.Lock()
+	defer activeRunSlotMu.Unlock()
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.superseded || owner.finalized {
+		return false
+	}
+	current, ok := s.activeSessions.Load(sessionKey(chatID, threadID, userID))
+	if !ok || current != owner {
+		return false
+	}
+	owner.requestID = requestID
+	return true
+}
+
+// sendScopedAbort sends a targeted abort; without a known target it refuses to
+// fall back to a chat-wide abort.
+func (s *Service) sendScopedAbort(chatID int64, threadID int, userID int64, targetRequestID string) {
+	if s.bridge == nil || targetRequestID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
 	defer cancel()
-	_, _ = s.bridge.ExecuteSync(ctx, scopedAbortRequest(chatID, threadID, userID))
+	if _, err := s.executeSync(ctx, scopedAbortRequest(chatID, threadID, userID, targetRequestID)); err != nil {
+		log.Printf("pipeline: abort failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+	}
 }
 
 // WorkStatus returns the active session status from the bridge.

@@ -87,6 +87,6 @@ func (t *TelegramTransport) React(ctx context.Context, chatID int64, messageID i
 	if t.bot == nil || messageID == 0 {
 		return nil
 	}
-	ReactToMessage(t.bot, &telebot.Chat{ID: chatID}, messageID, "🎉")
+	ReactToMessage(t.bot, &telebot.Chat{ID: chatID}, messageID, confirmationReactionEmoji)
 	return nil
 }

@@ -341,30 +341,20 @@ func (s *Service) process(chatID int64, threadID int, messageID int, text string
 	}
 	switch messageKind {
 	case concurrentCancel:
-		// Stop the old goroutine so it doesn't retry after abort
+		// Stop the old goroutine so it doesn't retry after abort.
+		abortTarget := ""
 		activeRunSlotMu.Lock()
 		if val, loaded := s.activeSessions.LoadAndDelete(key); loaded {
 			if oldRun, ok := val.(*activeRun); ok {
 				markRunSuperseded(oldRun)
 			}
+			abortTarget = abortTargetForValue(val)
 			if cancelFn := extractCancelFn(val); cancelFn != nil {
 				cancelFn()
 			}
 		}
 		activeRunSlotMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), bridgeCommandTimeout)
-		defer cancel()
-		_, err := s.bridge.ExecuteSync(ctx, bridge.Request{
-			Command: "abort",
-			Options: bridge.RequestOptions{
-				ChatID:   chatID,
-				ThreadID: threadID,
-				UserID:   userID,
-			},
-		})
-		if err != nil {
-			log.Printf("pipeline: abort failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
-		}
+		s.sendScopedAbort(chatID, threadID, userID, abortTarget)
 		if _, err := s.output.SendText(chatID, threadID, "🛑 Interrompendo o pedido anterior."); err != nil {
 			log.Printf("pipeline: SendText(cancel) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		}

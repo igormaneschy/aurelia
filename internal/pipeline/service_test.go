@@ -74,7 +74,7 @@ func addActiveSession(s *Service, chatID int64, threadID int, userID int64) cont
 }
 
 func TestScopedAbortRequest_SetsCommandAndOptions(t *testing.T) {
-	req := scopedAbortRequest(42, 7, 100)
+	req := scopedAbortRequest(42, 7, 100, "run-target")
 
 	if req.Command != "abort" {
 		t.Errorf("Command = %q, want %q", req.Command, "abort")
@@ -88,10 +88,13 @@ func TestScopedAbortRequest_SetsCommandAndOptions(t *testing.T) {
 	if req.Options.UserID != 100 {
 		t.Errorf("UserID = %d, want %d", req.Options.UserID, 100)
 	}
+	if req.TargetRequestID != "run-target" {
+		t.Errorf("TargetRequestID = %q, want run-target", req.TargetRequestID)
+	}
 }
 
 func TestScopedAbortRequest_ZeroOptions(t *testing.T) {
-	req := scopedAbortRequest(0, 0, 0)
+	req := scopedAbortRequest(0, 0, 0, "run-zero")
 
 	if req.Command != "abort" {
 		t.Errorf("Command = %q, want %q", req.Command, "abort")
