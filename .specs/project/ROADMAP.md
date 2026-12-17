@@ -1,31 +1,45 @@
 # Roadmap da Aurelia
 
-**15/12/2026 · base v0.65.2 (`fd536d4`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
+**17/12/2026 · base v0.70.0 (`33234ff`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
 
 ## Prioridades e critérios de conclusão
 
-A prioridade imediata é preservar arquivos e eliminar a corrida de dados reproduzida no Telegram. A tabela define a ordem vigente. Os números #1–#11 identificam os achados da revisão de 15/12; os IDs AUR pertencem à revisão de novembro. As propostas têm tarefas abertas e só contam como entregues após validação.
+O ciclo anterior (v0.65.3–v0.69.0) foi encerrado e arquivado. A tabela define a ordem vigente do ciclo aprovado a partir da auditoria; as linhas 1–3 foram entregues em v0.70.0 e arquivadas, a linha 4 (AUR-005) foi concluída em 17/12/2026 e arquivada (sem release), e as linhas 5–9 permanecem ativas, com a linha 5 como próxima prioridade, ainda sem início. Os itens AUR-101–AUR-108 são achados estáticos da auditoria aprovada — reproduzíveis por testes — e não são apresentados como incidentes de produção sem evidência operacional própria. As propostas 5–9 têm tarefas abertas e só contam como entregues após validação.
 
 | Ordem | Prioridade | OpenSpec | Escopo e critério de saída |
 |---|---|---|---|
-| 1 | P0 | [desktop-download-integrity](../../openspec/changes/desktop-download-integrity/tasks.md) | #1. Recusa, interrupção e erro de disco preservam o destino; só publicar bytes completos e validados. |
-| 2 | P0 | [telegram-renderer-concurrency](../../openspec/changes/telegram-renderer-concurrency/tasks.md) | #11. Formatação determinística em paralelo e `go test -race ./internal/telegram` limpo. Elevado de P1 por falha reproduzida. Pode avançar junto com 1. |
-| 3 | P1 | [message-delivery-reliability](../../openspec/changes/message-delivery-reliability/tasks.md) | #2 e #7. Após 2, identificar falha total, parcial e incerta, respeitar espera e cancelamento, recuperar sem repetir ferramentas. |
-| 4 | P1 | [desktop-rune-session-reliability](../../openspec/changes/desktop-rune-session-reliability/tasks.md) | #3–6. Após P0, separar anexos, rascunhos e fila; confirmar parada e reanexar execuções. Abrir B enquanto A trabalha. Incluir testes Rust na CI. |
-| 4a | P1 | [desktop-improvements](../../openspec/changes/desktop-improvements/tasks.md) | AUR-012/013/017/019. Aceitação no Rune após 4: duas sessões no NAS, reconexão, anexos, comandos, notificações e não lidos. Distribuição externa condicionada, sem bloquear uso pessoal. |
-| 5 | P2 | [runtime-observability-corrections](../../openspec/changes/runtime-observability-corrections/tasks.md) | #8–10. Separar turnos, tokens e entrega ignorada; permitir nova tentativa de onboarding com prazo. Validar cron e onboarding separadamente. |
-| 6 | P2 | [cross-surface-continuity](../../openspec/changes/cross-surface-continuity/tasks.md) | Após 3 e aceitação funcional de 4a, confirmar uma única retomada por projeto via ai-memory nas duas direções Telegram ↔ Rune. |
+| ~~1~~ | ~~P1~~ | ~~[bridge-process-recovery](../../openspec/changes/archive/2026-12-16-bridge-process-recovery/tasks.md)~~ | ~~AUR-101. Recuperação do processo após limpeza forçada da compactação: `forceTransportCleanup`/`finishReader` repõem estado reiniciável; Stop concorrente é idempotente, `onDeath` é chamado uma única vez apenas na morte inesperada e zero vezes em Stop/limpeza intencional (conforme delta da spec), e leitor antigo não derruba processo novo; novo Ping/query sem reiniciar o daemon.~~ **✅ v0.70.0** |
+| ~~2~~ | ~~P1~~ | ~~[cron-memory-boundary](../../openspec/changes/archive/2026-12-16-cron-memory-boundary/tasks.md)~~ | ~~AUR-102. Remover `MEMORY.md`/`*.md` duráveis do system prompt de cron; preservar persona, playbook intencional e arquivos.~~ **✅ v0.70.0** |
+| ~~3~~ | ~~P2~~ | ~~[continuity-correctness](../../openspec/changes/archive/2026-12-16-continuity-correctness/tasks.md)~~ | ~~AUR-104/105/106 (P2) e AUR-107 (P3: `/status` DM com DefaultCWD igual a `/memory`, sem herança de grupo). Ramo ativo vs `firstAssistantOrder` global, janela 64/1MiB truncada inconclusiva/unknown, snapshot `before` por turno Telegram concorrente e cache/reconexão/eventos obsoletos/cancelamento-falha no Rune.~~ **✅ v0.70.0** |
+| ~~4~~ | ~~P2~~ | ~~[runtime-performance-baseline](../../openspec/changes/archive/2026-12-17-runtime-performance-baseline/tasks.md)~~ | ~~AUR-005. Medição 24–48 h concluída (8/8 tarefas), com agregados sem dados pessoais de tentativas, falhas e latência da chamada `GetSessionStats` por tentativa — não do turno. Arquivada em 17/12/2026; sem release. Não inventar dados nem otimizar antes de evidência posterior.~~ **✅ 17/12** |
+| 5 | P2 | [bridge-session-lifecycle](../../openspec/changes/bridge-session-lifecycle/tasks.md) | AUR-103. Próxima prioridade, ainda sem início. Timeout Go de 15 s de `get-session-stats` com cancelamento assíncrono sem aguardar ack; impedir trabalho novo, descartar resultado tardio e liberar recursos após etapa PI não abortável; validar `piSessionLock`, sem cache. |
+| 6 | P3 | [continuity-read-efficiency](../../openspec/changes/continuity-read-efficiency/tasks.md) | AUR-108. Medir o scan pré-turno de continuidade; otimização somente com evidência. |
+| 7 | P3 | [rune-state-decomposition](../../openspec/changes/rune-state-decomposition/tasks.md) | Separar `apply_bridge` (547 linhas, CCN 174) em estado/sessões/fila/eventos, preservando os contratos da base após continuity-correctness (AUR-106/107). |
+| 8 | P3 | [bridge-responsibility-split](../../openspec/changes/bridge-responsibility-split/tasks.md) | Separar `handleQuery` (603 linhas, CCN 80) preservando protocolo, PI SDK externo e banner/createRequire; base após continuity-correctness. |
+| 9 | P3 | [telegram-command-boundaries](../../openspec/changes/telegram-command-boundaries/tasks.md) | Separar `commands.go` (2042 linhas) por domínio preservando eventos e assinaturas da base após continuity-correctness (AUR-106/107). |
 
-**Execução:** 3 e 4 podem avançar em paralelo após os P0. Fazer as extrações de código junto às respectivas correções: gravador em 1, política de entrega em 3 e fila em 4. Acompanhar os testes de regressão em cada change. Para Go/bridge, seguir a validação do daemon no NAS e a promoção descritas em `AGENTS.md`; para o cliente, testar no Mac contra esse daemon. Não promover com falhas de validação.
+**Execução:** após as entregas 1–4 (linhas 1–3 em v0.70.0 e linha 4 concluída/arquivada em 17/12/2026, sem release), seguir a ordem 5–9; as extrações 7–9 são estruturais e preservam os contratos estabilizados por continuity-correctness (AUR-106/107, v0.70.0). A linha 4 (AUR-005) verificou os limites estruturais contra a base v0.70.0 (`33234ff`), tem 8/8 tarefas com medição concluída e foi arquivada em 17/12/2026; a base `33234ff` aplica-se somente a AUR-005. As demais changes (linhas 5–9) seguem os critérios próprios registrados em seus `tasks.md`/`design.md` (testes de regressão, `openspec validate <name> --strict` e limites estruturais medidos contra `9c017f0` quando assim definidos). Para Go/bridge, cumprir a validação do daemon no NAS e a promoção descritas em `AGENTS.md`; para o cliente, testar no Mac contra esse daemon. Não promover com falhas de validação.
 
-**P3 e decisões futuras:** depois da estabilização, avaliar Long-flow UX v2 e a eficiência do índice de projetos e da rotação de recibos. Confirmar a amostra de 24–48 h do AUR-005 (tentativas, falhas e latência por turno) antes de propor otimização. Reavaliar Multi-SDK só após a fase 6 e com necessidade demonstrada de outro motor. Fases B–D permanecem adiadas. A fase A foi removida em 08/11/2026. Não há implementação agendada para estes itens.
+**Ciclo encerrado e pendências externas:** `desktop-improvements` permanece ativo apenas para as pendências externas **5.5** e **7.5** (validação Gatekeeper em Mac limpo e distribuição externa do Rune quando houver Developer ID); o aceite funcional 7.1–7.4 foi concluído. Arquivar apenas após fechar ou transferir formalmente essas pendências; não bloquear o uso pessoal.
+
+**Fase 4 — somente backlog, sem implementação agendada:** Long-flow UX v2, favoritos/histórico de `/cwd` e Multi-SDK condicionado à necessidade demonstrada de outro motor. Fases B–D de Multi-SDK permanecem adiadas; a fase A foi removida em 08/11/2026. Nenhuma otimização de runtime é agendada antes da medição AUR-108 e de evidência posterior à baseline AUR-005.
 
 ## Entregas de referência
 
-- v0.55.6–v0.59.3: integridade e recuperação de sessão, aprovação e resiliência do cron, contexto e observabilidade da [revisão de novembro](REVIEW_2026_11.md). A instrumentação do AUR-005 foi entregue; o resultado da medição ainda precisa de confirmação.
+- v0.55.6–v0.59.3: integridade e recuperação de sessão, aprovação e resiliência do cron, contexto e observabilidade da [revisão de novembro](REVIEW_2026_11.md). A instrumentação e a medição do AUR-005 foram concluídas (8/8 tarefas); a change foi arquivada em 17/12/2026 ([runtime-performance-baseline](../../openspec/changes/archive/2026-12-17-runtime-performance-baseline/tasks.md), sem release).
 - v0.60.0–v0.63.0: paridade inicial e melhorias do desktop (PR #107). A evidência da interface Tauri é histórica.
-- v0.64.0–v0.64.1: [downloads](../../openspec/specs/desktop-file-downloads/spec.md), intenção explícita e persistência de cartões (PRs #108 e #109). A etapa 1 cobre a integridade da escrita local.
+- v0.64.0–v0.64.1: [downloads](../../openspec/specs/desktop-file-downloads/spec.md), intenção explícita e persistência de cartões (PRs #108 e #109).
 - v0.65.0–v0.65.2: tópicos por grupo no Telegram, Rune como cliente principal, retirada do Tauri e PI SDK 1.9.1.
+- Ciclo encerrado em 16/12/2026 (changes arquivadas em `openspec/changes/archive/2026-12-16-*`):
+  - [desktop-download-integrity](../../openspec/changes/archive/2026-12-16-desktop-download-integrity/tasks.md) e [telegram-renderer-concurrency](../../openspec/changes/archive/2026-12-16-telegram-renderer-concurrency/tasks.md) — integridade de downloads e formatação concorrente.
+  - [message-delivery-reliability](../../openspec/changes/archive/2026-12-16-message-delivery-reliability/tasks.md) e [desktop-rune-session-reliability](../../openspec/changes/archive/2026-12-16-desktop-rune-session-reliability/tasks.md) — entrega/recuperação e sessões independentes no Rune.
+  - [runtime-observability-corrections](../../openspec/changes/archive/2026-12-16-runtime-observability-corrections/tasks.md) — métricas de cron, entrega separada e onboarding recuperável (v0.68.0).
+  - [cross-surface-continuity](../../openspec/changes/archive/2026-12-16-cross-surface-continuity/tasks.md) — retomada visível Telegram ↔ Rune (v0.69.0).
+  - [desktop-improvements](../../openspec/changes/desktop-improvements/tasks.md) — ativo; aceitação funcional 7.1–7.4 concluída e pendências externas 5.5/7.5.
+- v0.70.0 — entregas 1–3 (changes arquivadas em `openspec/changes/archive/2026-12-16-*`):
+  - [bridge-process-recovery](../../openspec/changes/archive/2026-12-16-bridge-process-recovery/tasks.md) — AUR-101: recuperação do bridge após compactação forçada sem reiniciar o daemon.
+  - [cron-memory-boundary](../../openspec/changes/archive/2026-12-16-cron-memory-boundary/tasks.md) — AUR-102: cron sem injeção de memória durável legada; persona e playbook preservados.
+  - [continuity-correctness](../../openspec/changes/archive/2026-12-16-continuity-correctness/tasks.md) — AUR-104–107: evidência no ramo ativo/janela inconclusiva, snapshot por turno no Telegram, `/status` DM com `DefaultCWD` de `/memory` e reconexão/eventos/cancelamento no Rune.
 
 ## Arquitetura e histórico
 
@@ -427,7 +441,7 @@ boundary established in Sprint 0 (Delegate to PI SDK).
 
 ## 13. Decisões de sequência
 
-A [tabela de prioridades](#prioridades-e-critérios-de-conclusão) substitui a ordem de novembro. Se o Multi-SDK for aprovado após a reavaliação, considerar B (Bridge Adapter Interface), C (Prompt Profiles Phase 3) e depois D (segundo motor). O desenho histórico está em `.specs/features/multi-sdk/`.
+A [tabela de prioridades](#prioridades-e-critérios-de-conclusão) substitui a ordem de novembro e a ordem das fases anteriores. A sequência vigente é 1–9 (linhas 1–3 entregues em v0.70.0; linha 4 concluída e arquivada em 17/12/2026, sem release; linhas 5–9 pendentes); as extrações 7–9 preservam os contratos da base após continuity-correctness (AUR-106/107). Multi-SDK permanece condicionado à necessidade demonstrada de outro motor; o desenho histórico está em `.specs/features/multi-sdk/`.
 
 **Superseded specs (do not implement):** `agent-orchestration-execution/`, `plan-mode-architecture/`, `auto-skills/`, `agent-comms/`, `wiki-memory/` (gateway interno).
 
@@ -614,16 +628,20 @@ migração CLI
 active run / Bridge commands user-scoped
 ```
 
-A remediação de novembro está registrada nas entregas de referência. A próxima etapa é preservar os arquivos do usuário e corrigir a corrida no Telegram.
+A remediação de novembro está registrada nas entregas de referência. O ciclo anterior foi encerrado em v0.69.0; em v0.70.0 foram entregues as linhas 1–3 (AUR-101, AUR-102 e AUR-104–107). A linha 4 (AUR-005) foi concluída em 17/12/2026 (8/8 tarefas, change arquivada sem release); a próxima prioridade pendente é a linha 5 (bridge-session-lifecycle, AUR-103), ainda sem início. Não reabrir changes arquivadas.
 
-## Backlog futuro
+## Fase 4 — Backlog (sem implementação agendada)
 
-- **Multi-SDK Phase D:** segundo harness (escolha pendente)
+- **Long-flow UX v2:** evolução de UX de sessões longas após as medições do ciclo atual.
+- **Favoritos/histórico de `/cwd`:** seleção de projetos recorrentes.
+- **Multi-SDK:** somente com necessidade demonstrada de outro motor (Fase D; Fases B–D adiadas).
+
+## Backlog histórico não agendado
+
 - **ai-memory UX:** reforço handoff/long-flow; comando `/handoff` opcional (sem gateway Go)
 - **Sensores/evidência** inspirados em dotcontext (cron, validação pós-turno) — não PREVC
 - Human approval flow para guard-rails ambíguos
 - OS sandbox para Bridge
-- Project history/favorites para `/cwd`
 - TUI: gRPC local para múltiplas surfaces (desktop app, VS Code extension)
 
 **Backlog descartado:** Cross-device Agent Comms, Auto-Skills, Plan Mode, Aurelia orchestrator, Wiki MCP interno.

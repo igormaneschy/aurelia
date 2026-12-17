@@ -207,20 +207,165 @@ evento `session_lifecycle` registra o resultado limitado dessa recolha:
 |---|---|
 | `stats_attempted` | A recolha correu (sessão com `session_file`) |
 | `stats_ok` | A recolha devolveu stats utilizáveis |
-| `stats_ms` | Duração da chamada, limitada (só quando tentada) |
+| `stats_ms` | Duração da chamada `GetSessionStats` em ms, incluindo espera/fila no bridge, limitada (só quando tentada); não é a duração do turno |
 | `stats_err` | `timeout`, `bridge_error` ou `nil`; texto cru fica no journal |
 
 Uma falha é fail-open: a decisão usa os sinais do store e o TokenGuard não escala
-com contexto desconhecido. Para medir p50/p95 e taxa de falha:
+com contexto desconhecido. A linha de base abaixo usa somente eventos já
+persistidos em `run_events`; eventos são gravados em lote na conclusão do run
+(`Complete`/`RecordEvents`), então runs ainda não finalizados podem não aparecer.
+Não se infere estado ou atividade a partir de `run_journal.status`.
+
+### Baseline reproduzível (AUR-005)
+
+A medição usa uma janela UTC fechada/half-open `:start`–`:end` de 24–48 h,
+filtrando `phase='session_lifecycle'`, `ts >= :start AND ts < :end` e
+`json_extract(metadata_json,'$.stats_attempted') = 1`. Somente `stats_ms`,
+`stats_ok` e `stats_err` são extraídos; nenhum prompt, ID, caminho, mensagem ou
+texto cru de erro é selecionado. Os contadores `invalid_*` validam tipo, faixa
+(`stats_ms` entre 0 e 100000000) e allowlist a partir desses três campos, sem
+expor valores brutos.
+
+**Percentis e insuficiência:** nearest-rank determinístico, 1-based após ordenar
+os valores, com `índice = ceil(q * N)`. Se a janela tiver zero eventos tentados
+ou não houver valores válidos de `stats_ms` (`N = 0`), declarar
+`amostra insuficiente` e não calcular p50/p95 nem estimar valores. Reportar
+sempre `N` junto dos percentis; amostra pequena não autoriza conclusão de
+otimização.
+
+Conexão e consulta executadas (repetir exatamente para a mesma janela):
 
 ```bash
-sqlite3 ~/.aurelia/data/runlog.db \
-  "SELECT json_extract(metadata_json,'$.stats_ms') AS ms,
-          json_extract(metadata_json,'$.stats_ok') AS ok
-     FROM run_events
-    WHERE phase='session_lifecycle' AND ts >= strftime('%s','now','-24 hours')
-      AND json_extract(metadata_json,'$.stats_attempted') = 1;"
+DB="$HOME/.aurelia/data/runlog.db"
+sha256sum "$DB"   # arquivo principal; não cobre -wal/-shm
+
+run_baseline() {
+  sqlite3 "file:$DB?mode=ro" <<'SQL_BASE'
+.headers on
+.mode list
+.separator |
+PRAGMA temp_store=MEMORY;
+.parameter init
+.parameter set :start 1797292800
+.parameter set :end 1797465600
+PRAGMA query_only=ON;
+PRAGMA query_only;
+WITH params AS (
+  SELECT :start AS start_ts, :end AS end_ts
+),
+filtered AS (
+  SELECT
+    json_extract(e.metadata_json, '$.stats_ms') AS ms_raw,
+    json_extract(e.metadata_json, '$.stats_ok') AS ok,
+    json_extract(e.metadata_json, '$.stats_err') AS err
+  FROM run_events AS e
+  JOIN params AS p ON e.ts >= p.start_ts AND e.ts < p.end_ts
+  WHERE e.phase = 'session_lifecycle'
+    AND json_extract(e.metadata_json, '$.stats_attempted') = 1
+),
+samples AS (
+  SELECT CAST(ms_raw AS INTEGER) AS ms
+  FROM filtered
+  WHERE typeof(ms_raw) IN ('integer', 'real')
+    AND ms_raw >= 0
+    AND ms_raw <= 100000000
+),
+counts AS (
+  SELECT
+    (SELECT COUNT(*) FROM filtered) AS attempts,
+    (SELECT COUNT(*) FROM filtered WHERE ok = 1) AS successes,
+    (SELECT COUNT(*) FROM filtered WHERE ok = 0) AS failures,
+    (SELECT COUNT(*) FROM filtered WHERE err = 'timeout') AS timeout,
+    (SELECT COUNT(*) FROM filtered WHERE err = 'bridge_error') AS bridge_error,
+    (SELECT COUNT(*) FROM filtered WHERE err = 'nil') AS nil,
+    (SELECT COUNT(*) FROM filtered WHERE ok IS NULL OR ok NOT IN (0, 1)) AS invalid_ok,
+    (SELECT COUNT(*) FROM filtered WHERE err IS NOT NULL
+      AND err NOT IN ('timeout', 'bridge_error', 'nil')) AS invalid_err,
+    (SELECT COUNT(*) FROM filtered WHERE ms_raw IS NULL
+      OR typeof(ms_raw) NOT IN ('integer', 'real')
+      OR ms_raw < 0 OR ms_raw > 100000000) AS invalid_ms,
+    (SELECT COUNT(*) FROM samples) AS n_ms
+),
+ranked AS (
+  SELECT ms, ROW_NUMBER() OVER (ORDER BY ms) AS rn
+  FROM samples
+)
+SELECT
+  c.attempts,
+  c.successes,
+  c.failures,
+  c.timeout,
+  c.bridge_error,
+  c.nil,
+  c.invalid_ok,
+  c.invalid_err,
+  c.invalid_ms,
+  c.n_ms AS n_ms,
+  CASE WHEN c.n_ms = 0 THEN NULL
+       ELSE (SELECT ms FROM ranked WHERE rn = (50 * c.n_ms + 99) / 100) END AS p50_ms,
+  CASE WHEN c.n_ms = 0 THEN NULL
+       ELSE (SELECT ms FROM ranked WHERE rn = (95 * c.n_ms + 99) / 100) END AS p95_ms,
+  CASE WHEN c.n_ms = 0 THEN 'insufficient' ELSE 'ok' END AS sample_status
+FROM counts AS c;
+SQL_BASE
+}
+
+out1=$(run_baseline)
+out2=$(run_baseline)
+[ "$out1" = "$out2" ] && echo baseline_equal=yes
+
+sha256sum "$DB"   # arquivo principal; não cobre -wal/-shm
 ```
+
+Consulta de cobertura executada na mesma URI `mode=ro` e com
+`PRAGMA query_only=ON` (depois dos mesmos `.parameter`):
+
+```sql
+WITH params AS (SELECT :start AS start_ts, :end AS end_ts)
+SELECT
+  (SELECT COUNT(*) FROM run_events) AS run_events_total,
+  strftime('%Y-%m-%dT%H:%M:%SZ', (SELECT MIN(ts) FROM run_events), 'unixepoch') AS min_ts_utc,
+  strftime('%Y-%m-%dT%H:%M:%SZ', (SELECT MAX(ts) FROM run_events), 'unixepoch') AS max_ts_utc,
+  (SELECT COUNT(*) FROM run_events AS e, params AS p
+    WHERE e.phase='session_lifecycle' AND e.ts >= p.start_ts AND e.ts < p.end_ts) AS lifecycle_in_window,
+  (SELECT COUNT(*) FROM run_events AS e, params AS p
+    WHERE e.phase='session_lifecycle' AND e.ts >= p.start_ts AND e.ts < p.end_ts
+      AND json_extract(e.metadata_json,'$.stats_attempted') = 1) AS attempted_in_window,
+  strftime('%Y-%m-%dT%H:%M:%SZ', (
+    SELECT MIN(e.ts) FROM run_events AS e, params AS p
+    WHERE e.phase='session_lifecycle' AND e.ts >= p.start_ts AND e.ts < p.end_ts
+      AND json_extract(e.metadata_json,'$.stats_attempted') = 1), 'unixepoch') AS attempted_min_ts_utc,
+  strftime('%Y-%m-%dT%H:%M:%SZ', (
+    SELECT MAX(e.ts) FROM run_events AS e, params AS p
+    WHERE e.phase='session_lifecycle' AND e.ts >= p.start_ts AND e.ts < p.end_ts
+      AND json_extract(e.metadata_json,'$.stats_attempted') = 1), 'unixepoch') AS attempted_max_ts_utc;
+```
+
+**Evidência (2026-12-17, UTC).** Coleta somente leitura no runlog persistido do
+NAS; nenhum banco local foi usado.
+
+- Janela UTC half-open de 48 h: `[2026-12-15T00:00:00Z, 2026-12-17T00:00:00Z)`
+  (`:start=1797292800`, `:end=1797465600`).
+- Cobertura: `run_events_total=5399`; `min_ts=2026-11-17T19:09:19Z`;
+  `max_ts=2026-12-16T21:44:43Z`; `lifecycle_in_window=39`;
+  `attempted_in_window=35`; eventos tentados entre
+  `2026-12-15T18:44:53Z` e `2026-12-16T21:44:21Z`. Esses timestamps descrevem
+  apenas eventos persistidos; não se infere atividade ou inatividade.
+- Agregado: `tentativas=35`, `sucessos=35`, `falhas=0`
+  (`timeout=0`, `bridge_error=0`, `nil=0`); integridade `invalid_ok=0`,
+  `invalid_err=0`, `invalid_ms=0`; `N=35`; `p50=116 ms` (18º de 35);
+  `p95=230 ms` (34º de 35); `sample_status=ok` (não insuficiente).
+- Reexecuções: duas execuções independentes na mesma janela devolveram
+  agregados idênticos (`baseline_equal=yes`).
+- Somente leitura: `PRAGMA query_only` retornou `1` (verificação); URI `mode=ro`;
+  apenas `SELECT` e os pragmas de sessão `PRAGMA temp_store=MEMORY` e
+  `PRAGMA query_only=ON`; nenhuma migração, schema ou configuração foi alterada.
+  SHA256 do arquivo principal antes/depois idêntico:
+  `52765b92f57577497e952bedeabe3193993a20b5f1d4c5a2105bd696d60459cd`.
+  O hash cobre apenas o arquivo principal `runlog.db`, não `-wal`/`-shm`.
+- Escopo: N=35 é modesto (p95 é o 34º de 35 valores) e os números medem apenas
+  a chamada `GetSessionStats` nos eventos persistidos da janela; não medem turnos
+  nem autorizam inferir atividade, otimização, cache ou mudança de timeout.
 
 ## Privacy & redaction
 
@@ -233,12 +378,17 @@ sqlite3 ~/.aurelia/data/runlog.db \
 
 ## Data retention
 
-For the MVP, run data is kept indefinitely. A future release will add
-configurable retention pruning:
+Terminal runs older than `observability.retention_days` are pruned once at
+startup and then daily while the daemon runs; running runs and runs inside the
+retention window are preserved. When unset, `retention_days` defaults to 30
+days (`runlog.DefaultRetentionDays`); explicit `0` disables automatic pruning.
+Pruning removes terminal runs (`status != running`) and their events; events are
+buffered and persisted in batch when a run completes (`Complete`/`RecordEvents`).
+Manual pruning is available with `aurelia debug prune [--days N] [--dry-run]`
+(omitting `--days` uses the configured/default window).
 ```
 "observability": {
-  "retention_days": 30,
-  "max_event_metadata_bytes": 4096
+  "retention_days": 30
 }
 ```
 
