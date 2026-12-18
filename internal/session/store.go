@@ -148,7 +148,7 @@ func (s *Store) Set(chatID int64, threadID int, sessionFile string) {
 	} else {
 		s.sessions[key] = &entry{sessionFile: sessionFile, active: true, lastSeen: time.Now()}
 	}
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // Clear removes session and cwd for a specific chat thread.
@@ -160,7 +160,7 @@ func (s *Store) Clear(chatID int64, threadID int) {
 	delete(s.sessions, sk)
 	delete(s.cwds, ck)
 	delete(s.cwdSeen, ck)
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // ClearSession removes only the session ID for a specific chat thread.
@@ -169,7 +169,7 @@ func (s *Store) ClearSession(chatID int64, threadID int) {
 	defer s.mu.Unlock()
 	key := SessionKeyFor(chatID, threadID, 0)
 	delete(s.sessions, key)
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // ClearAll removes all sessions and cwds for a chat (all threads, all users).
@@ -189,7 +189,7 @@ func (s *Store) ClearAll(chatID int64) {
 			delete(s.cwdSeen, key)
 		}
 	}
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // DeactivateAll marks all sessions as inactive (cold). Used when the bridge
@@ -201,7 +201,7 @@ func (s *Store) DeactivateAll() {
 	for _, e := range s.sessions {
 		e.active = false
 	}
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // Deactivate marks a single session as inactive (cold). Used when a run times
@@ -213,7 +213,7 @@ func (s *Store) Deactivate(chatID int64, threadID int) {
 	key := SessionKeyFor(chatID, threadID, 0)
 	if e, ok := s.sessions[key]; ok {
 		e.active = false
-		s.persistLocked()
+		s.persistBestEffortLocked()
 	}
 }
 
@@ -241,7 +241,7 @@ func (s *Store) GC(maxAge time.Duration) {
 			delete(s.cwds, key)
 		}
 	}
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 func (s *Store) GetCwd(chatID int64, threadID int) string {
@@ -272,7 +272,7 @@ func (s *Store) SetCwd(chatID int64, threadID int, cwd string) {
 	key := ConversationKey{ChatID: chatID, ThreadID: threadID}
 	s.cwds[key] = cwd
 	s.cwdSeen[key] = time.Now()
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 func (s *Store) ClearCwd(chatID int64, threadID int) {
@@ -281,7 +281,7 @@ func (s *Store) ClearCwd(chatID int64, threadID int) {
 	key := ConversationKey{ChatID: chatID, ThreadID: threadID}
 	delete(s.cwds, key)
 	delete(s.cwdSeen, key)
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // GetSession returns the session ID for a specific chat, thread, and user.
@@ -391,7 +391,7 @@ func (s *Store) SetSession(chatID int64, threadID int, userID int64, sessionFile
 	} else {
 		s.sessions[key] = &entry{sessionFile: sessionFile, active: true, lastSeen: time.Now()}
 	}
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // MarkLongSessionNudged claims the one-shot long-session nudge for a session.
@@ -419,7 +419,7 @@ func (s *Store) ClaimLongSessionNudge(chatID int64, threadID int, userID int64) 
 	e.longSessionNudged = true
 	e.nudgeClaim++
 	token := e.nudgeClaim
-	s.persistLocked()
+	s.persistBestEffortLocked()
 	return token, true
 }
 
@@ -435,7 +435,7 @@ func (s *Store) ReleaseLongSessionNudge(chatID int64, threadID int, userID int64
 		return
 	}
 	e.longSessionNudged = false
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // ClearSessionForUser removes the session for a specific chat, thread, and user.
@@ -444,7 +444,7 @@ func (s *Store) ClearSessionForUser(chatID int64, threadID int, userID int64) {
 	defer s.mu.Unlock()
 	key := SessionKey{ChatID: chatID, ThreadID: threadID, UserID: userID}
 	delete(s.sessions, key)
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // MarkFailure records a failure event for a session and deactivates it.
@@ -462,7 +462,7 @@ func (s *Store) MarkFailure(chatID int64, threadID int, userID int64, reason str
 	e.lastFailure = reason
 	e.lastFailureAt = time.Now()
 	e.suspectCount++
-	s.persistLocked()
+	s.persistBestEffortLocked()
 	return true
 }
 
@@ -480,7 +480,7 @@ func (s *Store) MarkProcessDeath(chatID int64, threadID int, userID int64) {
 	e.lastFailure = "process death"
 	e.lastFailureAt = time.Now()
 	e.suspectCount++
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // MarkEmptyResult increments the empty result counter for a session.
@@ -497,7 +497,7 @@ func (s *Store) MarkEmptyResult(chatID int64, threadID int, userID int64) {
 	e.lastFailure = "empty result after work"
 	e.lastFailureAt = time.Now()
 	e.suspectCount++
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // ClearFailureState resets failure/suspect metadata for a session.
@@ -516,7 +516,7 @@ func (s *Store) ClearFailureState(chatID int64, threadID int, userID int64) {
 	e.emptyResults = 0
 	e.processDeaths = 0
 	e.lastLifecycleAction = ""
-	s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // GetHealthSignals returns the health signals for a session for lifecycle evaluation.
@@ -556,6 +556,6 @@ func (s *Store) DeactivateSession(chatID int64, threadID int, userID int64) {
 	key := SessionKey{ChatID: chatID, ThreadID: threadID, UserID: userID}
 	if e, ok := s.sessions[key]; ok {
 		e.active = false
-		s.persistLocked()
+		s.persistBestEffortLocked()
 	}
 }

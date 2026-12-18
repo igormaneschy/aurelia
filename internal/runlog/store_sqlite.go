@@ -1058,26 +1058,6 @@ type recordScanner interface {
 	Scan(dest ...any) error
 }
 
-// scanRecord reads the base (pre-migration) column set.
-// Used by Latest for backward compatibility.
-func scanRecord(row recordScanner) (*RunRecord, error) {
-	var r RunRecord
-	var status string
-	var startedAt, updatedAt, completedAt int64
-	err := row.Scan(&r.RunID, &r.ChatID, &r.ThreadID, &r.RequestID,
-		&r.SessionID, &r.CWD, &r.Prompt,
-		&status, &r.Checkpoint, &r.ToolSummary, &r.Error,
-		&startedAt, &updatedAt, &completedAt)
-	if err != nil {
-		return nil, err
-	}
-	r.Status = RunStatus(status)
-	r.StartedAt = fromUnix(startedAt)
-	r.UpdatedAt = fromUnix(updatedAt)
-	r.CompletedAt = fromUnix(completedAt)
-	return &r, nil
-}
-
 // scanRecordFull reads the full column set including extended observability
 // fields (with COALESCE defaults for old rows).
 func scanRecordFull(row recordScanner) (*RunRecord, error) {

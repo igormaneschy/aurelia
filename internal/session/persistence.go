@@ -123,7 +123,7 @@ func (s *Store) maybePersistTouchLocked() {
 	// touchDirty only after a successful serialize and re-arms it on write
 	// failure, so a failed write is retried by Flush instead of being lost.
 	s.lastTouchPersist = now
-	_ = s.persistLocked()
+	s.persistBestEffortLocked()
 }
 
 // Flush persists any touch update coalesced by the throttling interval. It is
@@ -136,7 +136,16 @@ func (s *Store) Flush() {
 		return
 	}
 	s.lastTouchPersist = time.Now()
-	_ = s.persistLocked()
+	s.persistBestEffortLocked()
+}
+
+// persistBestEffortLocked logs persistence failures for fire-and-forget store
+// mutations. In-memory state stays authoritative and persistLocked re-arms
+// touchDirty so a later Flush can retry the failed snapshot.
+func (s *Store) persistBestEffortLocked() {
+	if err := s.persistLocked(); err != nil {
+		log.Printf("Warning: failed to persist session snapshot: %v", err)
+	}
 }
 
 func (s *Store) persistLocked() error {
@@ -150,8 +159,7 @@ func (s *Store) persistLocked() error {
 	if err != nil {
 		// Nothing was serialized, so any pending touch is still unwritten.
 		s.touchDirty = true
-		log.Printf("Warning: failed to serialize session snapshot: %v", err)
-		return err
+		return fmt.Errorf("serialize session snapshot: %w", err)
 	}
 	// The serialized snapshot includes every touch made so far. A touch that
 	// lands while s.mu is released for disk I/O sets touchDirty again and is
@@ -174,8 +182,7 @@ func (s *Store) persistLocked() error {
 	if err != nil {
 		// Keep the coalesced touch pending so Flush can retry the write.
 		s.touchDirty = true
-		log.Printf("Warning: failed to persist session snapshot: %v", err)
-		return err
+		return fmt.Errorf("write session snapshot: %w", err)
 	}
 	return nil
 }

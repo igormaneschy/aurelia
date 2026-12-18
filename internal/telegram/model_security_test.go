@@ -515,7 +515,7 @@ func TestHandleModelCallback_OwnerRefreshSendsNewMessage(t *testing.T) {
 	bc := testModelController(session.NewStore())
 	bc.modelLister = fake
 	bc.bot = newOfflineTestBot(t)
-	c := newTestTelegramContext(42, 0, 100, "mdl_refresh")
+	c := newTestTelegramContext(42, 0, 100, "\fmdl_refresh")
 
 	// The offline bot cannot deliver the new menu message; the assertion is
 	// that the callback result is not edited into the original message.

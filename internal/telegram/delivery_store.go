@@ -104,15 +104,6 @@ func (s *pendingDeliveryStore) discard(scope deliveryScope) {
 	delete(s.items, scope)
 }
 
-func (s *pendingDeliveryStore) discardAll() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.items = make(map[deliveryScope]*pendingDelivery)
-}
-
 func (bc *BotController) deliveryStore() *pendingDeliveryStore {
 	if bc == nil {
 		return nil

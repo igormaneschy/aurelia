@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -90,7 +91,28 @@ func handleTUIFileDownload(ctx context.Context, a *app, msg ipc.IPCMessage, emit
 	if err != nil {
 		return emitSessionError(emit, msg.RequestID, fmt.Sprintf("não foi possível abrir o ficheiro: %v", err))
 	}
-	defer file.Close()
+	return streamTUIFileDownload(ctx, file, msg, path, size, emit)
+}
+
+func streamTUIFileDownload(ctx context.Context, file io.ReadCloser, msg ipc.IPCMessage, path string, size int64, emit func(ipc.IPCEvent) error) (retErr error) {
+	closed := false
+	closeFile := func() error {
+		if closed {
+			return nil
+		}
+		closed = true
+		return sanitizeCloseError(file.Close())
+	}
+	defer func() {
+		if closeErr := closeFile(); closeErr != nil {
+			closeErr = fmt.Errorf("não foi possível fechar o ficheiro: %w", closeErr)
+			if retErr == nil {
+				retErr = closeErr
+			} else {
+				retErr = errors.Join(retErr, closeErr)
+			}
+		}
+	}()
 
 	startBody, err := json.Marshal(ipc.FileStartPayload{Path: path, Name: filepath.Base(path), Size: size})
 	if err != nil {
@@ -100,6 +122,36 @@ func handleTUIFileDownload(ctx context.Context, a *app, msg ipc.IPCMessage, emit
 		return err
 	}
 
+	if err := emitFileChunks(ctx, file, msg, emit); err != nil {
+		return err
+	}
+
+	if err := closeFile(); err != nil {
+		return emitSessionError(emit, msg.RequestID, fmt.Sprintf("não foi possível fechar o ficheiro: %v", err))
+	}
+
+	endBody, err := json.Marshal(ipc.FileEndPayload{Path: path, Size: size})
+	if err != nil {
+		return emitSessionError(emit, msg.RequestID, "não foi possível terminar o download")
+	}
+	return emit(ipc.IPCEvent{Type: ipc.EventTypeFileEnd, Body: string(endBody), RequestID: msg.RequestID})
+}
+
+// sanitizeCloseError keeps the useful close cause while exposing only the
+// file basename, matching the attachment error policy.
+func sanitizeCloseError(err error) error {
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		return err
+	}
+	sanitized := &os.PathError{Op: pathErr.Op, Err: pathErr.Err}
+	if pathErr.Path != "" {
+		sanitized.Path = filepath.Base(pathErr.Path)
+	}
+	return sanitized
+}
+
+func emitFileChunks(ctx context.Context, file io.Reader, msg ipc.IPCMessage, emit func(ipc.IPCEvent) error) error {
 	buffer := make([]byte, ipc.FileChunkBytes)
 	seq := 0
 	for {
@@ -121,18 +173,12 @@ func handleTUIFileDownload(ctx context.Context, a *app, msg ipc.IPCMessage, emit
 			}
 		}
 		if readErr == io.EOF {
-			break
+			return nil
 		}
 		if readErr != nil {
 			return emitSessionError(emit, msg.RequestID, fmt.Sprintf("erro ao ler o ficheiro: %v", readErr))
 		}
 	}
-
-	endBody, err := json.Marshal(ipc.FileEndPayload{Path: path, Size: size})
-	if err != nil {
-		return emitSessionError(emit, msg.RequestID, "não foi possível terminar o download")
-	}
-	return emit(ipc.IPCEvent{Type: ipc.EventTypeFileEnd, Body: string(endBody), RequestID: msg.RequestID})
 }
 
 func allowedDownloadRoot(ctx context.Context, a *app, chatID int64, threadID int) (string, error) {
