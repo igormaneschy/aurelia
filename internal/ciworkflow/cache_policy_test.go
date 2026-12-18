@@ -54,6 +54,81 @@ func TestSetupNodeCacheDisabledSafely(t *testing.T) {
 	}
 }
 
+func TestGoJobsCacheModulesAndBuild(t *testing.T) {
+	wf, _ := loadWorkflow(t, "ci-next.yml")
+	jobs := workflowJobs(t, wf)
+	expected := map[string]string{
+		"next-lint":             "1.27.0",
+		"next-security":         "1.27.5",
+		"next-test-build":       "1.27.5",
+		"next-tui-linux-amd64":  "1.27.5",
+		"next-tui-linux-arm64":  "1.27.5",
+		"next-tui-darwin-amd64": "1.27.5",
+		"next-tui-darwin-arm64": "1.27.5",
+	}
+	for id, version := range expected {
+		assertGoJobCachesModulesAndBuild(t, jobs, id, version)
+	}
+	for id, rawJob := range jobs {
+		if _, isGo := expected[id]; isGo {
+			continue
+		}
+		assertNonGoCachesExcludeGoBuild(t, id, asMap(t, rawJob, "jobs."+id))
+	}
+}
+
+func assertGoJobCachesModulesAndBuild(t *testing.T, jobs map[string]any, id, version string) {
+	t.Helper()
+	rawJob, ok := jobs[id]
+	if !ok {
+		t.Fatalf("ci-next.yml missing Go job %q", id)
+	}
+	job := asMap(t, rawJob, "jobs."+id)
+	var cacheStep map[string]any
+	cacheCount := 0
+	for _, step := range jobSteps(t, job, "jobs."+id) {
+		if strings.HasPrefix(stepUses(step), "actions/cache@") {
+			cacheCount++
+			cacheStep = step
+		}
+	}
+	if cacheCount != 1 || cacheStep == nil {
+		t.Fatalf("%s actions/cache steps = %d, want 1", id, cacheCount)
+	}
+	with := asMap(t, cacheStep["with"], id+".cache.with")
+	path := fmt.Sprint(with["path"])
+	for _, want := range []string{"~/go/pkg/mod", "~/.cache/go-build"} {
+		if !strings.Contains(path, want) {
+			t.Errorf("%s cache path = %q, missing %q", id, path, want)
+		}
+	}
+	key := asString(t, with["key"], id+".cache.key")
+	for _, want := range []string{"runner.os", "go-build-" + version + "-", "hashFiles('**/go.sum')"} {
+		if !strings.Contains(key, want) {
+			t.Errorf("%s cache key %q missing %q", id, key, want)
+		}
+	}
+	restore := fmt.Sprint(with["restore-keys"])
+	for _, want := range []string{"runner.os", "go-build-" + version + "-"} {
+		if !strings.Contains(restore, want) {
+			t.Errorf("%s restore-keys %q missing %q", id, restore, want)
+		}
+	}
+}
+
+func assertNonGoCachesExcludeGoBuild(t *testing.T, id string, job map[string]any) {
+	t.Helper()
+	for index, step := range jobSteps(t, job, "jobs."+id) {
+		if !strings.HasPrefix(stepUses(step), "actions/cache@") {
+			continue
+		}
+		with := asMap(t, step["with"], fmt.Sprintf("jobs.%s.steps[%d].with", id, index))
+		if path := fmt.Sprint(with["path"]); strings.Contains(path, "go-build") {
+			t.Errorf("%s step %d non-Go cache path = %q must not include go-build", id, index, path)
+		}
+	}
+}
+
 func TestNonLintGoPinsUsePatchedToolchain(t *testing.T) {
 	wf, _ := loadWorkflow(t, "ci-next.yml")
 	for id, rawJob := range workflowJobs(t, wf) {

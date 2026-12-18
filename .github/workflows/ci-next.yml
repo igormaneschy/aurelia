@@ -66,13 +66,15 @@ jobs:
           # Keep lint on 1.27.0 until a golangci-lint release catches up.
           go-version: '1.27.0'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.0-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.0-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.0-
+            ${{ runner.os }}-go-build-1.27.0-
       - name: Lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -96,13 +98,15 @@ jobs:
           # keeps 1.27.0 for golangci-lint export-data compatibility.
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Install gosec
         run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
       - name: Run gosec
@@ -125,13 +129,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Configure git
         run: |
           git config --global user.email "ci@aurelia.test"
@@ -242,13 +248,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Build aurelia-tui (linux/amd64)
         env:
           GOOS: linux
@@ -278,13 +286,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Build aurelia-tui (linux/arm64)
         env:
           GOOS: linux
@@ -314,13 +324,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Build aurelia-tui (darwin/amd64)
         env:
           GOOS: darwin
@@ -350,13 +362,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cache Go modules
+      - name: Cache Go modules and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-1.27.5-${{ hashFiles('**/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-1.27.5-
+            ${{ runner.os }}-go-build-1.27.5-
       - name: Build aurelia-tui (darwin/arm64)
         env:
           GOOS: darwin
@@ -379,7 +393,6 @@ jobs:
       - next-security
       - next-test-build
       - next-bridge-typecheck
-      - next-desktop-rune
       - next-tui-linux-amd64
       - next-tui-linux-arm64
       - next-tui-darwin-amd64

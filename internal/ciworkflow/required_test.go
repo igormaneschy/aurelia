@@ -12,7 +12,6 @@ var nextProfileJobs = []string{
 	"next-security",
 	"next-test-build",
 	"next-bridge-typecheck",
-	"next-desktop-rune",
 	"next-tui-linux-amd64",
 	"next-tui-linux-arm64",
 	"next-tui-darwin-amd64",
@@ -25,7 +24,6 @@ var finalProfileJobs = []string{
 	"security",
 	"test-build",
 	"bridge-typecheck",
-	"desktop-rune",
 	"tui-linux-amd64",
 	"tui-linux-arm64",
 	"tui-darwin-amd64",
@@ -215,7 +213,7 @@ func TestRequiredMalformedSelectionAndSelectorFailure(t *testing.T) {
 
 func TestRequiredExpectedFailureSkipCancel(t *testing.T) {
 	selection := selectionJSON(t, "full", wantJobs(allScopeJobs...))
-	selectedJobs := []string{"next-lint", "next-security", "next-test-build", "next-bridge-typecheck", "next-desktop-rune"}
+	selectedJobs := []string{"next-lint", "next-security", "next-test-build", "next-bridge-typecheck"}
 	for _, job := range selectedJobs {
 		for _, result := range []string{"skipped", "failure", "cancelled"} {
 			t.Run(job+"_"+result, func(t *testing.T) {
@@ -321,7 +319,7 @@ func TestRequiredTUIResultsIndividual(t *testing.T) {
 
 	partialSelection := wantJobs("tui")
 	partialNeeds := allSuccessResults(nextProfileJobs)
-	for _, job := range []string{"next-lint", "next-security", "next-test-build", "next-bridge-typecheck", "next-desktop-rune"} {
+	for _, job := range []string{"next-lint", "next-security", "next-test-build", "next-bridge-typecheck"} {
 		partialNeeds[job] = "skipped"
 	}
 	code, stdout, stderr = runRequired(t, "next", selectionJSON(t, "selected", partialSelection), needsJSON(t, nextProfileJobs, partialNeeds))
@@ -334,6 +332,28 @@ func TestRequiredProfileMappingMismatch(t *testing.T) {
 	assertRequiredFail(t, code, stdout, stderr, "needs")
 	code, stdout, stderr = runRequired(t, "next", selection, needsJSON(t, finalProfileJobs, allSuccessResults(finalProfileJobs)))
 	assertRequiredFail(t, code, stdout, stderr, "needs")
+}
+
+func TestRequiredRuneNotRequiredForNextAndFinal(t *testing.T) {
+	profiles := []struct {
+		name    string
+		runeJob string
+		jobs    []string
+	}{
+		{"next", "next-desktop-rune", nextProfileJobs},
+		{"final", "desktop-rune", finalProfileJobs},
+	}
+	for _, profile := range profiles {
+		t.Run(profile.name, func(t *testing.T) {
+			selection := selectionJSON(t, "full", wantJobs(allScopeJobs...))
+			code, stdout, stderr := runRequired(t, profile.name, selection, needsJSON(t, profile.jobs, allSuccessResults(profile.jobs)))
+			assertRequiredPass(t, code, stdout, stderr)
+
+			withRune := allSuccessResults(append(append([]string(nil), profile.jobs...), profile.runeJob))
+			code, stdout, stderr = runRequired(t, profile.name, selection, needsJSON(t, profile.jobs, withRune))
+			assertRequiredFail(t, code, stdout, stderr, "unexpected jobs")
+		})
+	}
 }
 
 func TestRequiredCLIJSONFlags(t *testing.T) {

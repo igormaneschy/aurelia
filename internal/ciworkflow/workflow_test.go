@@ -615,7 +615,7 @@ func assertCachesReviewed(t *testing.T, wf map[string]any, label string) {
 				t.Errorf("%s: cache key %q must include runner.os, tool version and lock hash", stepLabel, key)
 			}
 			path := fmt.Sprint(with["path"])
-			for _, forbidden := range []string{"target", "desktop-rune/target", ".cache/go-build", "dist/", "node_modules"} {
+			for _, forbidden := range []string{"target", "desktop-rune/target", "dist/", "node_modules"} {
 				if strings.Contains(path, forbidden) {
 					t.Errorf("%s: cache path %q includes forbidden build output %q", stepLabel, path, forbidden)
 				}
@@ -1032,7 +1032,6 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 		"next-security",
 		"next-test-build",
 		"next-bridge-typecheck",
-		"next-desktop-rune",
 		"next-tui-linux-amd64",
 		"next-tui-linux-arm64",
 		"next-tui-darwin-amd64",
@@ -1059,6 +1058,7 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 			t.Errorf("ci-required needs contains unexpected %q", id)
 		}
 	}
+	assertRuneNonBlockingAggregator(t, wf, gotNeeds)
 
 	assertWorkflowPermissionsReadOnly(t, wf, label)
 	assertCheckoutNoPersistence(t, job, "ci-required")

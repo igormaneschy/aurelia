@@ -18,7 +18,7 @@ O CI SHALL ser definido por exatamente dois workflows no estado final: `ci.yml` 
 - **THEN** os checks legados continuam sendo emitidos e nenhum workflow legado é removido antes da verificação dos novos checks em SHA real
 
 ### Requirement: Single lint and vulnerability gate with pinned tools
-`ci.yml` SHALL executar um único lint Go com golangci-lint e um único gate de govulncheck, preservando gosec e seu conjunto atual de regras. Toolchains, ferramentas e actions SHALL ter versões fixas; `latest` e versões flutuantes SHALL NOT ser usados. Caches SHALL ter chaves e escopos revisados.
+`ci.yml` SHALL executar um único lint Go com golangci-lint e um único gate de govulncheck, preservando gosec e seu conjunto atual de regras. Toolchains, ferramentas e actions SHALL ter versões fixas; `latest` e versões flutuantes SHALL NOT ser usados. Caches SHALL ter chaves e escopos revisados, sem scripts, segredos, build outputs ou artefatos.
 
 #### Scenario: Single lint
 - **WHEN** o gate de lint é selecionado
@@ -30,7 +30,7 @@ O CI SHALL ser definido por exatamente dois workflows no estado final: `ci.yml` 
 
 #### Scenario: Tools and cache reviewed
 - **WHEN** os workflows são inspecionados estruturalmente
-- **THEN** todas as actions e ferramentas instaladas usam versões fixas e cada cache declara chaves e caminhos derivados dos arquivos de lock correspondentes
+- **THEN** todas as actions e ferramentas instaladas usam versões fixas e cada cache declara chaves por OS, versão da ferramenta e hash do lock correspondente; jobs Go podem incluir `~/go/pkg/mod` e `~/.cache/go-build`, e nenhum cache inclui `desktop-rune/target`, `dist/`, `node_modules`, scripts, segredos ou artefatos
 
 ### Requirement: Go, bridge, Rune and IPC gates remain
 `ci.yml` SHALL manter testes Go com coverage e build, testes `-race` incluindo `internal/bridge`, typecheck/build/test do bridge com verificação de sincronia do bundle, e testes do Rune e do cliente IPC. Nenhum gate SHALL usar `continue-on-error`.
@@ -45,7 +45,7 @@ O CI SHALL ser definido por exatamente dois workflows no estado final: `ci.yml` 
 
 #### Scenario: Rune and IPC gate
 - **WHEN** mudanças no Rune, IPC ou dependências correspondentes selecionam o gate
-- **THEN** os testes Rust do Rune e do crate IPC executam e qualquer falha reprova
+- **THEN** os testes Rust do Rune e do crate IPC executam quando o job visível `desktop-rune`/`next-desktop-rune` é selecionado; falha desse check visível reprova o próprio job, sem bloquear o `ci-required` (não obrigatório)
 
 ### Requirement: Conservative impact selection
 `ci.yml` SHALL selecionar jobs por impacto com regras conservadoras, sem filtro de paths que impeça o workflow de iniciar. A seleção SHALL cobrir docs-only, dependências compartilhadas, IPC Rust e manifests Cargo, arquivos embarcados, renomes, deleções, diff incompleto ou desconhecido e mudanças no próprio CI; incerteza SHALL resultar em execução completa.
@@ -90,10 +90,10 @@ O CI SHALL definir quatro jobs TUI explícitos, com ids e nomes visíveis distin
 - **THEN** ids, nomes visíveis e pares de alvo dos quatro jobs TUI são únicos e completos, todos usam a mesma lógica comum, e ausência ou duplicação de alvo reprova a validação estrutural
 
 ### Requirement: Fail-closed ci-required aggregator
-`ci-required` SHALL executar em toda execução de `ci.yml`, inclusive após falha ou cancelamento de jobs. Ele SHALL aprovar somente quando a seleção for válida e todo job esperado tiver resultado `success`, avaliando individualmente os quatro resultados TUI no `needs`. Seleção inválida, skip indevido, falha, cancelamento ou resultado TUI ausente, duplicado ou não-success SHALL reprovar.
+`ci-required` SHALL executar em toda execução de `ci.yml`, inclusive após falha ou cancelamento de jobs. Ele SHALL aprovar somente com seleção válida, jobs bloqueantes do perfil em `success` e os quatro resultados TUI individuais em `success`. `next-desktop-rune`/`desktop-rune` é visível/condicional, mas não bloqueante e fora do `needs`/perfil. Seleção inválida, skip indevido, falha ou cancelamento de job bloqueante do perfil, ou resultado TUI ausente, duplicado ou não-success SHALL reprovar.
 
 #### Scenario: Success
-- **WHEN** a seleção é válida e todos os jobs esperados terminam com sucesso e jobs não esperados ficam skip
+- **WHEN** a seleção é válida e todos os jobs bloqueantes esperados terminam com sucesso e jobs não esperados ficam skip
 - **THEN** `ci-required` termina com sucesso
 
 #### Scenario: Selection failure
@@ -101,8 +101,12 @@ O CI SHALL definir quatro jobs TUI explícitos, com ids e nomes visíveis distin
 - **THEN** `ci-required` executa e termina com falha
 
 #### Scenario: Undue skip, failure or cancellation
-- **WHEN** um job esperado é pulado, falha ou é cancelado
+- **WHEN** um job bloqueante esperado é pulado, falha ou é cancelado
 - **THEN** `ci-required` termina com falha
+
+#### Scenario: Non-blocking Rune unavailable or cancelled
+- **WHEN** o job visível/condicional `next-desktop-rune` ou `desktop-rune` é cancelado, falha ou fica indisponível por capacidade de runner macOS
+- **THEN** `ci-required` não depende desse resultado e aprova quando a seleção é válida e todos os jobs bloqueantes do perfil e os quatro resultados TUI esperados estão em `success`
 
 #### Scenario: Missing or duplicate individual TUI result
 - **WHEN** a seleção espera TUI e um dos quatro resultados TUI individuais no `needs` falta, está duplicado no contrato ou não é `success`
@@ -135,7 +139,7 @@ Os workflows SHALL cancelar execuções obsoletas somente em `pull_request`, agr
 - **THEN** a execução em andamento não é cancelada pela execução mais nova
 
 ### Requirement: Staged migration uses unique next- identities
-Durante a migração, o workflow temporário `ci-next.yml` SHALL definir todo job provisório com id e nome visível prefixados `next-`, exceto `ci-required`. O `ci-required` SHALL referenciar esses ids distintos no `needs`; evidências SHALL identificar checks por workflow + nome + SHA. O cleanup SHALL remover legados e renomear jobs no mesmo passo sem reutilizar nomes provisórios nem colidir contextos.
+Durante a migração, o workflow temporário `ci-next.yml` SHALL definir todo job provisório com id e nome visível prefixados `next-`, exceto `ci-required`. O `ci-required` SHALL referenciar no `needs` os ids dos jobs bloqueantes do perfil, exceto `next-desktop-rune`/`desktop-rune` (visível/condicional, não bloqueante); evidências SHALL identificar checks por workflow + nome + SHA. O cleanup SHALL remover legados e renomear jobs no mesmo passo sem reutilizar nomes provisórios ou colidir contextos.
 
 #### Scenario: Staging identities
 - **WHEN** `ci-next.yml` executa ao lado dos workflows legados

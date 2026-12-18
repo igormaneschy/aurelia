@@ -4,6 +4,12 @@
 Receives only the selector's logical JSON contract and the GitHub ``needs``
 results. Pure Python standard library: no network, no repository secrets and
 no execution of repository build code.
+
+The selector still emits the `desktop-rune` boolean because it drives the
+visible, conditional macOS Rune/IPC job. That job is intentionally outside both
+profiles and ``needs``: it is non-blocking, like the legacy non-required
+`desktop-rune`, so its cancellation or runner unavailability never fails the
+aggregator.
 """
 
 from __future__ import annotations
@@ -14,6 +20,8 @@ import os
 import sys
 from typing import Any
 
+# `desktop-rune` stays a valid selector key for the visible conditional job
+# even though it is deliberately absent from every profile below.
 ALLOWED_SELECTION_KEYS = frozenset(
     {
         "lint",
@@ -38,7 +46,6 @@ PROFILES: dict[str, dict[str, Any]] = {
             "security": "next-security",
             "test-build": "next-test-build",
             "bridge-typecheck": "next-bridge-typecheck",
-            "desktop-rune": "next-desktop-rune",
         },
         "tui": [
             "next-tui-linux-amd64",
@@ -54,7 +61,6 @@ PROFILES: dict[str, dict[str, Any]] = {
             "security": "security",
             "test-build": "test-build",
             "bridge-typecheck": "bridge-typecheck",
-            "desktop-rune": "desktop-rune",
         },
         "tui": [
             "tui-linux-amd64",
