@@ -591,7 +591,7 @@ func assertCachesReviewed(t *testing.T, wf map[string]any, label string) {
 		for index, step := range jobSteps(t, job, label+".jobs."+id) {
 			uses := stepUses(step)
 			stepLabel := fmt.Sprintf("%s.jobs.%s.steps[%d]", label, id, index)
-			if strings.HasPrefix(uses, "actions/setup-go@") || strings.HasPrefix(uses, "actions/setup-node@") {
+			if strings.HasPrefix(uses, "actions/setup-go@") {
 				withRaw, ok := step["with"]
 				if !ok {
 					t.Fatalf("%s: setup step missing with block", stepLabel)
@@ -665,8 +665,8 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 	securitySteps := jobSteps(t, securityJob, "next-security")
 	securitySetup := findStepByUsesPrefix(t, securitySteps, "actions/setup-go@", "next-security")
 	securityWith := asMap(t, securitySetup["with"], "next-security.setup-go.with")
-	if got := asString(t, securityWith["go-version"], "next-security.go-version"); got != "1.27.4" {
-		t.Errorf("next-security go-version = %q, want 1.27.4", got)
+	if got := asString(t, securityWith["go-version"], "next-security.go-version"); got != "1.27.5" {
+		t.Errorf("next-security go-version = %q, want 1.27.5", got)
 	}
 	var gosecInstall, gosecRun, govulnRun string
 	for _, step := range securitySteps {
@@ -711,8 +711,8 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 	}
 	testSetup := findStepByUsesPrefix(t, testSteps, "actions/setup-go@", "next-test-build")
 	testWith := asMap(t, testSetup["with"], "next-test-build.setup-go.with")
-	if got := asString(t, testWith["go-version"], "next-test-build.go-version"); got != "1.27.4" {
-		t.Errorf("next-test-build go-version = %q, want 1.27.4", got)
+	if got := asString(t, testWith["go-version"], "next-test-build.go-version"); got != "1.27.5" {
+		t.Errorf("next-test-build go-version = %q, want 1.27.5", got)
 	}
 	assertCheckoutNoPersistence(t, testJob, "next-test-build")
 

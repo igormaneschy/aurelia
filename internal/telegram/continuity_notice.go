@@ -22,11 +22,6 @@ type continuityNoticeKey struct {
 	userID   int64
 }
 
-type continuityBeforeSnapshot struct {
-	sessionFile string
-	evidence    bool
-}
-
 type continuityNoticeState struct {
 	inflightSession string
 	notifiedSession string

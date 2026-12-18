@@ -35,14 +35,20 @@ type fakeTelegramAPI struct {
 	server              *httptest.Server
 }
 
+func reactionErrorDescription(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "Bad Request: REACTION_INVALID"
+	case http.StatusInternalServerError:
+		return "Internal Server Error"
+	default:
+		return ""
+	}
+}
+
 func newFakeTelegramAPI(t *testing.T, status int) *fakeTelegramAPI {
 	t.Helper()
-	api := &fakeTelegramAPI{reactionStatus: status}
-	if status == http.StatusBadRequest {
-		api.reactionDescription = "Bad Request: REACTION_INVALID"
-	} else if status == http.StatusInternalServerError {
-		api.reactionDescription = "Internal Server Error"
-	}
+	api := &fakeTelegramAPI{reactionStatus: status, reactionDescription: reactionErrorDescription(status)}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -133,14 +139,6 @@ func (a *fakeTelegramAPI) lastReaction() fakeReactionCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.reactionCalls[len(a.reactionCalls)-1]
-}
-
-func (a *fakeTelegramAPI) reactions() []fakeReactionCall {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	out := make([]fakeReactionCall, len(a.reactionCalls))
-	copy(out, a.reactionCalls)
-	return out
 }
 
 func newReactionTestBot(t *testing.T, serverURL string) *telebot.Bot {

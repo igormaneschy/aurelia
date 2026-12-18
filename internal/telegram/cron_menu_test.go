@@ -256,12 +256,12 @@ func TestTelebotUniqueCronMenuDeliversBarePayload(t *testing.T) {
 	}
 	token := cronMenuToken("job-1")
 	var received string
-	bot.Handle("cron_menu", func(c telebot.Context) error {
+	bot.Handle("\fcron_menu", func(c telebot.Context) error {
 		received = c.Data()
 		return nil
 	})
 	bot.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{
-		Data: "cron_menu|pause|" +
+		Data: "\fcron_menu|pause|" +
 			token,
 		Sender: &telebot.User{ID: 100},
 		Message: &telebot.Message{ID: 1,

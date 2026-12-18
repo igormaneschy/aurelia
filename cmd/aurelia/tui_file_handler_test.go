@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,5 +231,67 @@ func TestTUIFileDownloadDesktopTempRoot(t *testing.T) {
 	}
 	if len(events) < 3 || events[len(events)-1].Type != ipc.EventTypeFileEnd {
 		t.Fatalf("events = %#v", events)
+	}
+}
+
+type closeErrorReader struct {
+	io.Reader
+	err    error
+	closes int
+}
+
+func (r *closeErrorReader) Close() error {
+	r.closes++
+	return r.err
+}
+
+func TestTUIFileDownloadCloseFailureReportsError(t *testing.T) {
+	emitter := &testEmit{}
+	msg := ipc.IPCMessage{RequestID: "req-close"}
+	reader := &closeErrorReader{
+		Reader: strings.NewReader("conteudo"),
+		err:    &os.PathError{Op: "close", Path: "/x/segredo", Err: errors.New("close failed")},
+	}
+	err := streamTUIFileDownload(context.Background(), reader, msg, "/tmp/relatorio.md", 8, emitter.emit)
+	if err != nil {
+		t.Fatalf("streamTUIFileDownload returned transport error: %v", err)
+	}
+	if len(emitter.events) == 0 {
+		t.Fatal("download emitted no events")
+	}
+	var errorEvent *ipc.IPCEvent
+	for i := range emitter.events {
+		if emitter.events[i].Type == ipc.EventTypeError {
+			errorEvent = &emitter.events[i]
+		}
+	}
+	if errorEvent == nil || !strings.Contains(errorEvent.Error, "close failed") || !strings.Contains(errorEvent.Error, "segredo") {
+		t.Fatalf("events = %#v, want close failure error event with basename", emitter.events)
+	}
+	if strings.Contains(errorEvent.Error, "/x/segredo") {
+		t.Fatalf("close error leaked full path: %q", errorEvent.Error)
+	}
+	if reader.closes != 1 {
+		t.Fatalf("Close calls = %d, want 1", reader.closes)
+	}
+	for _, event := range emitter.events {
+		if event.Type == ipc.EventTypeFileEnd {
+			t.Fatalf("close failure must not emit FileEnd: %#v", emitter.events)
+		}
+	}
+}
+
+func TestTUIFileDownloadClosesExactlyOnce(t *testing.T) {
+	emitter := &testEmit{}
+	msg := ipc.IPCMessage{RequestID: "req-close-once"}
+	reader := &closeErrorReader{Reader: strings.NewReader("conteudo")}
+	if err := streamTUIFileDownload(context.Background(), reader, msg, "/tmp/relatorio.md", 8, emitter.emit); err != nil {
+		t.Fatalf("streamTUIFileDownload: %v", err)
+	}
+	if reader.closes != 1 {
+		t.Fatalf("Close calls = %d, want 1", reader.closes)
+	}
+	if len(emitter.events) == 0 || emitter.events[len(emitter.events)-1].Type != ipc.EventTypeFileEnd {
+		t.Fatalf("events = %#v, want FileEnd", emitter.events)
 	}
 }
