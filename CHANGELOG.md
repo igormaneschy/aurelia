@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.2] - 2026-12-18
+
+### Added
+- CI: workflow de staging `ci-next.yml` com seleção conservadora por impacto, agregador `ci-required` fail-closed (Rune não bloqueante), quatro jobs TUI explícitos e verificação de sincronia dos bundles JS/TS.
+
+### Changed
+- CI: `govulncheck` fixado em Go 1.27.5 e v1.11.0, `golang.org/x/net` atualizado para v0.64.0 e cache de compilação Go restaurado nos jobs novos; `gitleaks` endurecido mantendo o único job `scan`.
+
+### Fixed
+- Lint: 12 achados do golangci-lint v2.13.2 corrigidos (errcheck, staticcheck, unused), incluindo fechamento único e erro sanitizado no download de arquivos TUI e registro de falhas de persistência de sessão.
+
 ## [0.70.1] - 2026-12-17
 
 ### Fixed
