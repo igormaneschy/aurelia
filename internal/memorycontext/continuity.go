@@ -85,13 +85,13 @@ type handoffWindow struct {
 // handoff. Invalid headers or inconclusive windows return an error so callers
 // report unknown instead of absence.
 func ReadHandoffConfirmation(sessionFile string, scope Scope) (HandoffConfirmation, bool, error) {
-	confirmation, found, err, _ := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	confirmation, found, _, err := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 	return confirmation, found, err
 }
 
 // ReadHandoffConfirmationWithMetrics performs the same read-only bounded scan
 // and also returns aggregate telemetry without paths, identifiers, or content.
-func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confirmation HandoffConfirmation, found bool, err error, metrics ContinuityScanMetrics) {
+func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confirmation HandoffConfirmation, found bool, metrics ContinuityScanMetrics, err error) {
 	started := time.Now()
 	metrics.Outcome = continuityScanOutcomeUnknown
 	defer func() {
@@ -99,12 +99,12 @@ func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confir
 	}()
 	if !scope.HasProject() || strings.TrimSpace(sessionFile) == "" {
 		metrics.Outcome = continuityScanOutcomeNone
-		return HandoffConfirmation{}, false, nil, metrics
+		return HandoffConfirmation{}, false, metrics, nil
 	}
 	file, err := os.Open(sessionFile)
 	if err != nil {
 		metrics.Errors = 1
-		return HandoffConfirmation{}, false, fmt.Errorf("open pi session: %w", err), metrics
+		return HandoffConfirmation{}, false, metrics, fmt.Errorf("open pi session: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	window, err := readHandoffWindow(file, scope)
@@ -113,11 +113,11 @@ func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confir
 	metrics.Truncated = window.truncated
 	if err != nil {
 		metrics.Errors = 1
-		return HandoffConfirmation{}, false, err, metrics
+		return HandoffConfirmation{}, false, metrics, err
 	}
 	if !window.projectMatches {
 		metrics.Outcome = continuityScanOutcomeNone
-		return HandoffConfirmation{}, false, nil, metrics
+		return HandoffConfirmation{}, false, metrics, nil
 	}
 	confirmation, found, err = evaluateHandoffWindow(window, scope)
 	switch {
@@ -129,7 +129,7 @@ func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confir
 	default:
 		metrics.Outcome = continuityScanOutcomeNone
 	}
-	return confirmation, found, err, metrics
+	return confirmation, found, metrics, err
 }
 
 func readHandoffWindow(file io.Reader, scope Scope) (window handoffWindow, err error) {
