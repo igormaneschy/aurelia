@@ -367,6 +367,148 @@ NAS; nenhum banco local foi usado.
   a chamada `GetSessionStats` nos eventos persistidos da janela; não medem turnos
   nem autorizam inferir atividade, otimização, cache ou mudança de timeout.
 
+## Continuity scan telemetry (AUR-108)
+
+O scan pré-turno de evidência de handoff em `rememberContinuityBeforeTurn` é
+medido com um único registro `slog.Info` (`msg="continuity pre-turn scan"`)
+emitido por scan, antes de qualquer otimização. A instrumentação é somente
+agregada: não persiste estado, não cria cache e não lê nem consome o handoff
+além do scan limitado existente.
+
+### Contrato de telemetria
+
+Campos permitidos (exatamente estes seis):
+
+| Campo | Tipo | Significado |
+|---|---|---|
+| `duration_ms` | inteiro | duração do scan em milissegundos (`>= 0`) |
+| `bytes_read` | inteiro | bytes lidos na janela limitada (64 entradas / 1 MiB) |
+| `entries_read` | inteiro | entradas JSONL decodificadas na janela |
+| `truncated` | booleano | `true` se a janela excedeu 64 entradas ou 1 MiB |
+| `outcome` | string | `confirmed`, `none` ou `unknown` |
+| `errors` | inteiro | `0` ou `1` (scan retornou erro inconclusivo) |
+
+Nunca registrar caminho de sessão, workspace/projeto, chat/user, prompt,
+identificador de sessão/entrada, origem ou corpo de handoff. O mecanismo é o
+log estruturado já existente (`slog`: texto por padrão, incluindo o daemon no
+NAS via `journalctl -o cat`; JSON quando `log_format="json"`), sem contador em
+memória nem armazenamento novo. Exemplo sintético do formato real do handler
+`slog.NewTextHandler` (uma linha por registro):
+`time=2026-12-19T16:12:15.123Z level=INFO msg="continuity pre-turn scan" duration_ms=17 bytes_read=234 entries_read=4 truncated=false outcome=confirmed errors=0`;
+o handler JSON emite os mesmos campos como objeto JSONL. Em truncamento o scan
+mantém o limite e retorna `unknown`; leitura repetida permanece somente leitura
+e sem cache.
+
+### Janela, agregação e regra de decisão
+
+- Janela de observação: 24–48 h UTC half-open `[start, end)`, com mínimo de 100
+  registros de scan (`sample_status="ok"` somente com `N >= 100`).
+- Agregados permitidos: `p50`/`p95` de `duration_ms` (nearest-rank 1-based,
+  `índice = ceil(q * N)`), totais de `bytes_read` e `entries_read`, contagem de
+  `truncated`, contagem de `outcome` (`confirmed`/`none`/`unknown`) e total de
+  `errors`. Com `N = 0` ou `N < 100`, declarar `amostra insuficiente` e não
+  calcular p50/p95.
+- Regra de decisão: somente autorizar otimização futura (ex.: cache ou redução
+  de leitura) se a amostra suficiente mostrar custo mensurável de latência,
+  truncamento ou volume. Sem essa evidência, registrar `sem evidência para
+  otimizar` e manter o comportamento atual; qualquer otimização exige nova
+  change/proposal.
+
+### Consulta reproduzível (testada com fixture)
+
+O daemon no NAS usa o formato texto padrão do `slog` (salvo
+`log_format="json"`); `journalctl --user -u aurelia.service -o cat --no-pager`
+entrega uma linha `time=... msg="continuity pre-turn scan" ...` por scan. A
+consulta canônica é `scripts/scan_window.py` (no checkout), que aceita linhas
+texto do `slog` e JSONL, inclusive misturadas no mesmo arquivo/stream, e
+descarta ruído/linhas malformadas sem expor conteúdo:
+
+- aceita somente registros cujo `msg` seja exatamente
+  `continuity pre-turn scan`, com os seis campos do contrato e tipos válidos
+  (inteiros não negativos no intervalo de um `int64` assinado, ou seja,
+  `0..9223372036854775807`; inclusive `truncated` booleano; no texto,
+  `truncated=false` é falso, não string);
+- aplica a janela UTC half-open `[start, end)` a partir do `time` de cada
+  registro (offsets de fuso são convertidos para UTC; não confia apenas no
+  recorte do `journalctl`);
+- imprime somente agregados JSON (nenhuma linha, caminho ou campo extra é
+  ecoado); campos extras de um registro válido são descartados e o registro
+  conta normalmente; linhas inválidas não contam;
+- com `N < 100` (incluindo `N = 0`), imprime `duration_ms_p50` e
+  `duration_ms_p95` como `null` e `sample_status="amostra insuficiente"`;
+  somente com `N >= 100` calcula p50/p95 nearest-rank (`ceil(q * N)`, 1-based);
+- erro de leitura do arquivo/entrada ou argumento inválido sai com status
+  diferente de zero e sem imprimir `N=0`.
+
+A partir do checkout (por exemplo, no Mac), para um arquivo local texto/JSONL
+(ou misto):
+
+```bash
+python3 scripts/scan_window.py \
+  2026-12-17T00:00:00Z 2026-12-19T00:00:00Z \
+  ~/.aurelia/logs/aurelia.stderr.log
+```
+
+Do Mac para o journal do NAS (coleta em arquivo antes de agregar; o recorte
+`--since/--until` é apenas pré-filtro UTC e a janela exata é aplicada pelo
+script). Se `ssh` ou `journalctl` falhar, o comando para antes da agregação —
+falha de coleta não é reportada como `N=0`:
+
+```bash
+set -euo pipefail
+raw=$(mktemp "${TMPDIR:-/tmp}/aurelia-scan-journal.XXXXXX")
+trap 'rm -f "$raw"' EXIT
+ssh <nas-host> 'journalctl --user -u aurelia.service \
+  --since "2026-12-17 00:00:00 UTC" --until "2026-12-19 00:00:00 UTC" \
+  -o cat --no-pager' > "$raw"
+python3 scripts/scan_window.py \
+  2026-12-17T00:00:00Z 2026-12-19T00:00:00Z "$raw"
+```
+
+Se o stream for lido via pipe, use um shell com `pipefail` e trate o status do
+produtor antes de confiar no agregado; o caminho acima evita mascarar falha do
+`journalctl`/`ssh` como zero registros. Um arquivo vazio entregue por coleta
+bem-sucedida é o único caso que produz `N=0` por ausência de linhas; falha de
+coleta/leitura não imprime agregado. Para validar a consulta e o parser sem
+dados live:
+
+```bash
+python3 scripts/scan_window_test.py
+```
+
+A consulta foi validada com fixtures sintéticas locais em texto, JSONL e
+mistos (sem dados live/identificadores) e reexecutada com saída idêntica;
+nenhuma coleta de produção foi feita nesta correção.
+
+### Evidência (2026-12-19) — amostra insuficiente (registro histórico)
+
+- Janela registrada: `[2026-12-17T00:00:00Z, 2026-12-19T00:00:00Z)`
+  (24–48 h, mínimo 100 scans).
+- Limitação original: a instrumentação desta change está apenas na branch
+  `feature/continuity-read-efficiency`; não houve deploy nem acesso ao NAS, e
+  não existem registros `msg="continuity pre-turn scan"` no daemon ativo.
+- Resultado histórico: `N=0` registros na janela; **amostra insuficiente**;
+  `p50`/`p95` não calculados; `bytes_read=0`, `entries_read=0`,
+  `truncated=0`, `errors=0`.
+- Reexecução histórica do comando na mesma janela: mesma saída determinística
+  (`sample_status="amostra insuficiente"`). Nenhum dado live foi inventado.
+- Correção de coleta (sem nova coleta live): o comando anterior aceitava
+  somente JSONL; como o daemon no NAS usa `slog` texto e o `journalctl -o cat`
+  entrega linhas texto, aquele `N=0` não distingue ausência de scans de
+  incompatibilidade de formato. O histórico acima permanece registrado, mas
+  não é evidência de ausência; a amostra continua insuficiente até uma coleta
+  futura com `scripts/scan_window.py` após deploy.
+
+### Decisão (AUR-108)
+
+**Sem evidência para otimizar.** A amostra é insuficiente (sem coleta válida
+da janela; o registro histórico `N=0` foi obtido com consulta somente JSONL) e
+não mostra custo mensurável de latência, truncamento ou volume;
+`ReadHandoffConfirmation` e o comportamento atual permanecem inalterados, sem
+cache, redução de leitura, novo campo persistido ou mudança de protocolo. A
+coleta live permanece pendente para uma janela futura após deploy; qualquer
+otimização exige nova proposal com evidência suficiente.
+
 ## Privacy & redaction
 
 - All secrets (API keys, tokens, passwords) are redacted before storage
