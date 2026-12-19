@@ -61,7 +61,7 @@ func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int
 	hadEvidence := false
 	if scope, linkedSession, ok := bc.continuityNoticeScope(chatID, threadID, userID, isPrivateChat); ok {
 		sessionFile = linkedSession
-		_, found, err, metrics := memorycontext.ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+		_, found, metrics, err := memorycontext.ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 		if err == nil && found {
 			hadEvidence = true
 		}
