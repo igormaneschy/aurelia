@@ -6,6 +6,7 @@ import (
 )
 
 func TestCycleTheme_RotatesDarkLightAuto(t *testing.T) {
+	isolateTUIHome(t)
 	m := NewModel("/tmp/test.sock", ThemeDark)
 	(&m).cycleTheme()
 	if m.theme != ThemeLight {
@@ -22,6 +23,7 @@ func TestCycleTheme_RotatesDarkLightAuto(t *testing.T) {
 }
 
 func TestToggleTransparency_StripsStatusBarBackground(t *testing.T) {
+	isolateTUIHome(t)
 	m := NewModel("/tmp/test.sock", ThemeDark)
 	if m.transparent {
 		t.Fatal("expected opaque by default")
@@ -37,6 +39,7 @@ func TestToggleTransparency_StripsStatusBarBackground(t *testing.T) {
 }
 
 func TestThemeToggleKey_CtrlT(t *testing.T) {
+	isolateTUIHome(t)
 	m := NewModel("/tmp/test.sock", ThemeDark)
 	m.state = stateChat
 	updated, _ := m.Update(keyCtrl('t'))
@@ -47,8 +50,7 @@ func TestThemeToggleKey_CtrlT(t *testing.T) {
 }
 
 func TestSaveAndLoadTUIPrefs(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	isolateTUIHome(t)
 
 	if err := saveTUIPrefs(TUIPrefs{Theme: ThemeLight, Transparent: true}); err != nil {
 		t.Fatal(err)

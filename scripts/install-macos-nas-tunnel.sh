@@ -4,26 +4,52 @@
 set -eu
 
 LABEL="com.aurelia.nas-tunnel"
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET="$HOME/.aurelia/bin/aurelia-nas-tunnel"
+REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ENV_HELPER="$REPO_ROOT/scripts/macos/env-nas.sh"
+ENV_FILE="${AURELIA_ENV_FILE:-$HOME/aurelia/.env.nas}"
+APP_SUPPORT="$HOME/Library/Application Support/Aurelia"
+TARGET_DIR="$APP_SUPPORT/bin"
+TARGET="$TARGET_DIR/aurelia-nas-tunnel"
+HELPER_TARGET="$TARGET_DIR/aurelia-env-nas"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG_DIR="$HOME/.aurelia/logs"
-MARKER="$HOME/.aurelia/nas-tunnel.enabled"
-ENV_FILE="$HOME/.aurelia/nas-tunnel.env"
-# Reuse the installed values so a plain reinstall does not overwrite the real
-# host/user with the generic repository defaults.
-if [ -f "$ENV_FILE" ]; then
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-fi
-NAS_HOST="${AURELIA_NAS_HOST:-aurelia-nas}"
-NAS_USER="${AURELIA_NAS_USER:-aurelia}"
-LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-$HOME/.aurelia/nas.sock}"
-REMOTE_SOCKET="${AURELIA_NAS_REMOTE_SOCKET:-/home/$NAS_USER/.aurelia/aurelia.sock}"
+LOG_DIR="$HOME/Library/Logs/Aurelia"
+LOCAL_SOCKET_DEFAULT="$HOME/Library/Caches/Aurelia/nas.sock"
 
 usage() {
     echo "usage: $0 [--uninstall]" >&2
     exit 2
+}
+
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+env_nas_get() {
+    sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --get "$1"
+}
+
+env_nas_get_tolerant() {
+    sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --get "$1" 2>/dev/null || true
+}
+
+remove_socket() {
+    path="$1"
+    [ -n "$path" ] || return 0
+    if [ -L "$path" ]; then
+        echo "refusing to remove symlink: $path" >&2
+        return 0
+    fi
+    [ -e "$path" ] || return 0
+    if [ ! -S "$path" ]; then
+        echo "refusing to remove non-socket: $path" >&2
+        return 0
+    fi
+    owner=$(/usr/bin/stat -f '%u' "$path" 2>/dev/null || true)
+    if [ "$owner" != "$(id -u)" ]; then
+        echo "refusing to remove socket not owned by current user: $path" >&2
+        return 0
+    fi
+    rm -f "$path"
 }
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -34,7 +60,11 @@ fi
 case "${1:-}" in
     --uninstall)
         launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-        rm -f "$AGENT" "$TARGET" "$MARKER" "$ENV_FILE" "$LOCAL_SOCKET"
+        rm -f "$AGENT" "$TARGET" "$HELPER_TARGET"
+        local_socket="$(env_nas_get_tolerant AURELIA_NAS_LOCAL_SOCKET)"
+        [ -n "$local_socket" ] && remove_socket "$local_socket"
+        remove_socket "$LOCAL_SOCKET_DEFAULT"
+        remove_socket "$HOME/.aurelia/nas.sock"
         echo "removed $LABEL"
         exit 0
         ;;
@@ -45,18 +75,39 @@ case "${1:-}" in
         ;;
 esac
 
-mkdir -p "$HOME/.aurelia/bin" "$LOG_DIR" "$HOME/Library/LaunchAgents"
-install -m 755 "$REPO_ROOT/scripts/macos/aurelia-nas-tunnel.sh" "$TARGET"
+# Validate/reuse existing settings without sourcing the file. When the new
+# file is absent, the validated legacy tunnel config is used only for the
+# transition; incomplete/invalid files fail closed before any writes.
+sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --check
+file_host="$(env_nas_get AURELIA_NAS_HOST)"
+file_user="$(env_nas_get AURELIA_NAS_USER)"
+file_remote="$(env_nas_get AURELIA_NAS_REMOTE_SOCKET)"
+file_local="$(env_nas_get AURELIA_NAS_LOCAL_SOCKET)"
+NAS_HOST="${AURELIA_NAS_HOST:-${file_host:-aurelia-nas}}"
+NAS_USER="${AURELIA_NAS_USER:-${file_user:-aurelia}}"
+LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-${file_local:-$LOCAL_SOCKET_DEFAULT}}"
+REMOTE_SOCKET="${AURELIA_NAS_REMOTE_SOCKET:-${file_remote:-/home/$NAS_USER/.aurelia/aurelia.sock}}"
 
-cat >"$ENV_FILE" <<EOF
+mkdir -p "$APP_SUPPORT" "$TARGET_DIR" "$LOG_DIR" "$HOME/Library/LaunchAgents" "$(dirname "$LOCAL_SOCKET")"
+chmod 700 "$APP_SUPPORT" "$TARGET_DIR" "$LOG_DIR"
+if [ "$LOCAL_SOCKET" = "$LOCAL_SOCKET_DEFAULT" ]; then
+    chmod 700 "$(dirname "$LOCAL_SOCKET")"
+fi
+install -m 755 "$REPO_ROOT/scripts/macos/aurelia-nas-tunnel.sh" "$TARGET"
+install -m 755 "$ENV_HELPER" "$HELPER_TARGET"
+
+mkdir -p "$(dirname "$ENV_FILE")"
+tmp_env="$(mktemp "$(dirname "$ENV_FILE")/.env.nas.XXXXXX")"
+trap 'rm -f "$tmp_env"' EXIT HUP INT TERM
+chmod 600 "$tmp_env"
+cat >"$tmp_env" <<EOF
 AURELIA_NAS_HOST=$NAS_HOST
 AURELIA_NAS_USER=$NAS_USER
 AURELIA_NAS_REMOTE_SOCKET=$REMOTE_SOCKET
 AURELIA_NAS_LOCAL_SOCKET=$LOCAL_SOCKET
 EOF
-chmod 600 "$ENV_FILE"
-: >"$MARKER"
-chmod 600 "$MARKER"
+sh "$ENV_HELPER" --file "$tmp_env" --check
+mv "$tmp_env" "$ENV_FILE"
 
 cat >"$AGENT" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,14 +118,16 @@ cat >"$AGENT" <<PLIST
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/sh</string>
-        <string>-c</string>
-        <string>exec "$TARGET"</string>
+        <string>$(xml_escape "$TARGET")</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
+        <key>HOME</key>
+        <string>$(xml_escape "$HOME")</string>
         <key>PATH</key>
         <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>AURELIA_ENV_FILE</key>
+        <string>$(xml_escape "$ENV_FILE")</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -87,9 +140,9 @@ cat >"$AGENT" <<PLIST
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
     <key>StandardOutPath</key>
-    <string>$LOG_DIR/nas-tunnel.launchd.log</string>
+    <string>$(xml_escape "$LOG_DIR")/nas-tunnel.launchd.log</string>
     <key>StandardErrorPath</key>
-    <string>$LOG_DIR/nas-tunnel.launchd.log</string>
+    <string>$(xml_escape "$LOG_DIR")/nas-tunnel.launchd.log</string>
 </dict>
 </plist>
 PLIST
@@ -102,6 +155,9 @@ if ! /usr/bin/ssh -o BatchMode=yes -o UseKeychain=yes -o ConnectTimeout=10 \
 fi
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+# Retire only a legacy socket residue (type-checked); legacy config files are
+# preserved.
+remove_socket "$HOME/.aurelia/nas.sock"
 launchctl bootstrap "gui/$(id -u)" "$AGENT"
 launchctl kickstart -k "gui/$(id -u)/$LABEL"
 

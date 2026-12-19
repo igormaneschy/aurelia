@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
 	"github.com/igormaneschy/aurelia/internal/ipc"
 )
 
@@ -27,7 +28,7 @@ func runBatchCmd(cmd tea.Cmd) []tea.Msg {
 }
 
 func TestOpenModelSelect_LiveCatalogUpdatesProviders(t *testing.T) {
-	path, err := ipc.DefaultSocketPath()
+	path, err := clientpaths.SocketPath()
 	if err != nil {
 		t.Skip(err)
 	}

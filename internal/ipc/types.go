@@ -70,8 +70,10 @@ func IsDefaultTUISession(chatID int64) bool {
 	return chatID == ReservedTUIChatID
 }
 
-// DefaultSocketPath returns the default socket path under the Aurelia data
-// directory (~/.aurelia).
+// DefaultSocketPath returns the daemon bind socket path under the Aurelia
+// data directory (~/.aurelia). Client socket selection (including the macOS
+// tunnel path and AURELIA_IPC_SOCKET override) is owned by
+// internal/clientpaths so the daemon bind is never redirected by client env.
 func DefaultSocketPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

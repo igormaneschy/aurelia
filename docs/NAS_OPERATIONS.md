@@ -19,7 +19,8 @@ runbook. Section 19 is a post-cutover resolved configuration gap
 Private identifiers (Telegram IDs, hostnames, Tailscale addresses and
 personal paths) are intentionally placeholders in this public repository; the
 real values live in `~/.aurelia/config/app.json` on the NAS and
-`~/.aurelia/nas-tunnel.env` on the Mac.
+`~/aurelia/.env.nas` on the Mac (legacy `~/.aurelia/nas-tunnel.env` is only a
+transition fallback).
 
 Related change: `openspec/changes/nas-personal-assistant/`.
 
@@ -294,6 +295,14 @@ excluded from agent file access wherever the runtime allows it.
 | SSH forwarding | `AllowTcpForwarding local` and `AllowStreamLocalForwarding yes` (required for the desktop Unix-socket tunnel); drop-in `/etc/ssh/sshd_config.d/10-aurelia-forwarding.conf` + enabled system unit `aurelia-ssh-forwarding.service` reapply it after UGREEN rewrites `sshd_config` on boot; original config backed up at `/etc/ssh/sshd_config.aurelia-backup-20261107` |
 | TUI | Client disabled; the desktop still uses the TUI session namespace (`~/.aurelia/data/tui_sessions.db`, chat IDs `-9000001…`), so that database must not be deleted |
 
+> **2026-12-19 macOS client path migration:** macOS clients now use the standard
+> Library layout described in sections 15.2/16.2:
+> `~/Library/Application Support/Aurelia` (binaries/state),
+> `~/Library/Logs/Aurelia` (logs), `~/Library/Caches/Aurelia/nas.sock` (NAS
+> tunnel socket), and `~/aurelia/.env.nas` (tunnel settings). The Mac rows
+> above record the 2026-12-09 snapshot; NAS daemon state remains under
+> `/home/<nas-user>/.aurelia`.
+
 The provider/model test used the existing NAS `deepseek` credential. The
 `opencode-go` key remains an open decision; the current runtime uses the
 configured NAS model/profile. The desktop model badge is a client selection;
@@ -557,11 +566,12 @@ preserved). The old flat `~/Aurelia/topics` root is empty and no longer used.
 ## 15. Mac desktop over Tailscale (2026-11-07)
 
 The Mac desktop client talks to the NAS daemon through an SSH **streamlocal**
-tunnel, not a TCP port. The tunnel exposes the NAS Unix socket at
-`~/.aurelia/nas.sock` on the Mac; the desktop selects it when
-`~/.aurelia/nas-tunnel.enabled` exists. Without the marker it uses
-`~/.aurelia/aurelia.sock` (local daemon). This keeps the local socket free and
-avoids clobbering a local daemon.
+tunnel, not a TCP port. On macOS the tunnel exposes the NAS Unix socket at
+`~/Library/Caches/Aurelia/nas.sock` (short enough for the ~104-byte `sun_path`
+limit; directory 700, socket 600). macOS clients use this path directly; the
+old `~/.aurelia/nas.sock` and `~/.aurelia/nas-tunnel.enabled` marker are
+legacy transition state only. The NAS/Linux daemon still binds
+`/home/<nas-user>/.aurelia/aurelia.sock`; there is no Mac local daemon.
 
 ### 15.1 NAS sshd
 
@@ -609,10 +619,19 @@ make install-macos-nas-tunnel
 This installs:
 
 - `~/Library/LaunchAgents/com.aurelia.nas-tunnel.plist` — launchd agent;
-- `~/.aurelia/bin/aurelia-nas-tunnel` — wrapper;
-- `~/.aurelia/nas-tunnel.env` — host/socket settings;
-- `~/.aurelia/nas-tunnel.enabled` — desktop marker;
-- `~/.aurelia/nas.sock` — local end of the tunnel.
+- `~/Library/Application Support/Aurelia/bin/aurelia-nas-tunnel` — wrapper;
+- `~/Library/Application Support/Aurelia/bin/aurelia-env-nas` — validated env helper;
+- `~/aurelia/.env.nas` — host/socket settings (`0600`, git-ignored);
+- `~/Library/Logs/Aurelia/nas-tunnel.log` — wrapper log
+  (`nas-tunnel.launchd.log` holds launchd stdout/stderr);
+- `~/Library/Caches/Aurelia/nas.sock` — local end of the tunnel (mode 600 in
+  a 700 directory).
+
+macOS clients no longer create or require the legacy
+`~/.aurelia/nas-tunnel.enabled` marker. When the new config file is absent, the
+installer validates a legacy `~/.aurelia/nas-tunnel.env` only for the
+transition, preserving host/user/remote and remapping the local socket; it
+fails closed on incomplete or invalid files.
 
 The wrapper uses `ssh -N -L <local.sock>:<remote.sock>`, `UseKeychain=yes`,
 `BatchMode=yes`, `ExitOnForwardFailure=yes`, keepalives and
@@ -626,9 +645,10 @@ AURELIA_NAS_HOST=<nas-host> AURELIA_NAS_USER=<nas-user> \
   make install-macos-nas-tunnel
 ```
 
-The installer writes the selected values to `~/.aurelia/nas-tunnel.env`; the
-wrapper reads that file at every launch. The real values never need to be
-committed to the repository.
+The installer writes the selected values to `~/aurelia/.env.nas`; the wrapper
+reads them through the validated helper at every launch. The real values never
+need to be committed to the repository. `--uninstall` removes the plist and
+wrappers and removes only user-owned sockets, preserving configuration files.
 
 If a local `aurelia` daemon is running, the wrapper refuses to start and logs
 the reason; the NAS tunnel must not be confused with local state. Remove the
@@ -658,8 +678,8 @@ currently empty, so the implicit DM is used.
 
 ```bash
 launchctl print gui/$(id -u)/com.aurelia.nas-tunnel | sed -n '1,40p'
-ls -l ~/.aurelia/nas.sock          # srw-------
-tail -f ~/.aurelia/logs/nas-tunnel.log
+ls -l ~/Library/Caches/Aurelia/nas.sock   # srw-------
+tail -f ~/Library/Logs/Aurelia/nas-tunnel.log
 ```
 
 In the app: `daemon_status` should show online; `/status` should show the
@@ -809,14 +829,15 @@ bot token.
 
 ```bash
 launchctl print gui/$(id -u)/com.aurelia.nas-tunnel
-tail -f ~/.aurelia/logs/nas-tunnel.log
+tail -f ~/Library/Logs/Aurelia/nas-tunnel.log
 ```
 
-`~/.aurelia/nas.sock` exists only while the tunnel is up. The desktop selects
-it when `~/.aurelia/nas-tunnel.enabled` exists. If the app shows offline after a
-wake/network change, wait for launchd to reconnect and use the app's refresh
-action; the socket is recreated automatically. Remove the tunnel before
-re-enabling a local daemon.
+`~/Library/Caches/Aurelia/nas.sock` exists only while the tunnel is up.
+macOS clients use it directly (the old `~/.aurelia` marker/path is transition
+state only). If the app shows offline after a wake/network change, wait for
+launchd to reconnect and use the app's refresh action; the socket is recreated
+automatically. Remove the tunnel before re-enabling a local daemon (legacy
+guard; the Mac has no daemon).
 
 ### 16.3 Telegram and desktop sessions
 
@@ -859,12 +880,13 @@ merge:
    ```bash
    # on the Mac, from the repo checkout
    make bridge                       # only if bridge/index.ts changed
+   mkdir -p ~/Library/Caches/Aurelia
    GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
-     -o ~/.aurelia/bin/aurelia-linux-amd64 ./cmd/aurelia
+     -o ~/Library/Caches/Aurelia/aurelia-linux-amd64 ./cmd/aurelia
    # Upload over the SSH stdin pipe. Do NOT use scp here: on this NAS the
    # SFTP subsystem starts in a different filesystem namespace than the shell.
    ssh <nas-host> 'cat > /home/<nas-user>/.aurelia/bin/aurelia.new' \
-     < ~/.aurelia/bin/aurelia-linux-amd64
+     < ~/Library/Caches/Aurelia/aurelia-linux-amd64
    ssh <nas-host> 'set -e
      BIN=/home/<nas-user>/.aurelia/bin/aurelia
      cp -p "$BIN" "$BIN.pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -873,9 +895,10 @@ merge:
      systemctl --user is-active aurelia.service'
    ```
 
-   `make deploy` takes the SSH host/user from `~/.aurelia/nas-tunnel.env`;
-   override with `NASH=<host> NAS_USER=<user> make deploy`. Do not copy a macOS
-   (Mach-O) binary to the NAS — the unit runs the Linux ELF binary under ai-jail.
+   `make deploy` takes the SSH host/user on the Mac from `~/aurelia/.env.nas`
+   (legacy `~/.aurelia/nas-tunnel.env` transition fallback); override with
+   `NASH=<host> NAS_USER=<user> make deploy`. Do not copy a macOS (Mach-O)
+   binary to the NAS — the unit runs the Linux ELF binary under ai-jail.
 2. Verify Telegram and the desktop can connect:
    ```bash
    ssh <nas-host> 'systemctl --user status aurelia.service; journalctl --user -u aurelia.service -n 50 --no-pager'
@@ -909,7 +932,7 @@ ai-memory release and the GitHub release tarball for ai-jail (section 20).
   writable by same-UID code; see section 10.
 - **Public documentation:** this public runbook uses placeholders for Telegram
   IDs, hostnames, Tailscale addresses and personal paths. Real values live in
-  `~/.aurelia/config/app.json` and `~/.aurelia/nas-tunnel.env`.
+  `~/.aurelia/config/app.json` on the NAS and `~/aurelia/.env.nas` on the Mac.
 - **TUI:** the client is disabled in this deployment, but the desktop uses the
   TUI session namespace. Do not remove `tui_sessions.db` or the session files
   referenced by `-9000001…`.

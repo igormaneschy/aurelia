@@ -7,8 +7,14 @@ runs only the desktop client over an SSH streamlocal tunnel over Tailscale, and
 the TUI client is disabled. There is no local fallback and no return path to a
 local daemon.
 
+On the Mac, client binaries and state live in
+`~/Library/Application Support/Aurelia`, logs in `~/Library/Logs/Aurelia`,
+the NAS tunnel socket in `~/Library/Caches/Aurelia/nas.sock`, and tunnel
+settings in `~/aurelia/.env.nas`. The NAS daemon keeps its state under
+`/home/<nas-user>/.aurelia` (`~/.aurelia` on the NAS).
+
 The authoritative runbook is [NAS_OPERATIONS.md](NAS_OPERATIONS.md). See also
-[../desktop/README.md](../desktop/README.md) for the desktop client.
+[../desktop-rune/README.md](../desktop-rune/README.md) for the desktop client.
 
 ## Deploy
 
@@ -21,9 +27,11 @@ make deploy
 It cross-compiles the Linux amd64 binary, uploads it to the NAS over SSH,
 replaces `/home/<nas-user>/.aurelia/bin/aurelia` atomically (`.new` → `mv`,
 keeping a timestamped backup of the previous binary) and runs
-`systemctl --user restart aurelia.service`. The SSH host and user come from
-`~/.aurelia/nas-tunnel.env` (the same values as the desktop tunnel); override
-with `NASH=<host> NAS_USER=<user> make deploy`.
+`systemctl --user restart aurelia.service`. On the Mac the SSH host and user
+come from `~/aurelia/.env.nas` through the validated
+`scripts/macos/env-nas.sh` helper (legacy `~/.aurelia/nas-tunnel.env` only as
+a transition fallback when the new file is absent); override with
+`NASH=<host> NAS_USER=<user> make deploy`.
 
 If `bridge/index.ts` changed, run `make bridge` before `make deploy` so the
 embedded bundle is current. There is no auto-deploy hook — the old post-commit
@@ -47,8 +55,8 @@ ssh <nas-host> 'systemctl --user is-active aurelia.service; journalctl --user -u
 | NAS logs | `journalctl --user -u aurelia.service` on the NAS |
 | NAS memory | `systemctl --user status ai-memory.service` on the NAS |
 | Mac tunnel | `launchctl print gui/$(id -u)/com.aurelia.nas-tunnel` |
-| Mac tunnel logs | `~/.aurelia/logs/nas-tunnel.log` |
-| Desktop | `~/.aurelia/bin/aurelia-desktop` (NAS mode via `~/.aurelia/nas.sock`) |
+| Mac tunnel logs | `~/Library/Logs/Aurelia/nas-tunnel.log` |
+| Desktop (Mac) | `~/Applications/Aurelia.app` (Rune; NAS mode via `~/Library/Caches/Aurelia/nas.sock`) |
 | Telegram | NAS is the sole consumer; topics are auto-provisioned under `groups/<group-slug>/topics` (`/topic init` and `/group init` as fallbacks) |
 | Memory | ai-memory is the only backend since 2026-11-07; rollback via binary/config backups on the NAS |
 | TUI | disabled; do not delete `tui_sessions.db` (the desktop uses it) |
@@ -125,7 +133,7 @@ approvals once; every job must be reviewed again.
 Provider API keys and the bridge environment allowlist are read at daemon
 startup. `/model` can switch among providers already configured, and the bot
 refreshes the in-process environment after a model change. Adding a new provider
-or rotating a key in `~/.aurelia/config/app.json` requires a daemon restart:
+or rotating a key in `~/.aurelia/config/app.json` on the NAS requires a daemon restart:
 `systemctl --user restart aurelia.service`.
 
 ## Runlog retention

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Thin wrapper for aurelia-tui with fixed session shortcuts.
 # Installed to ~/bin/aurelia-tui by scripts/install-path.sh.
-# The shell function in ~/.aurelia/env takes precedence when sourced.
+# The shell function in the Application Support env file takes precedence when sourced.
 
 set -euo pipefail
 
-BINARY="${HOME}/.aurelia/bin/aurelia-tui"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+	BINARY="${AURELIA_TUI_BIN:-${HOME}/Library/Application Support/Aurelia/bin/aurelia-tui}"
+else
+	BINARY="${AURELIA_TUI_BIN:-${HOME}/.aurelia/bin/aurelia-tui}"
+fi
 AURELIA_PROJECT="${AURELIA_PROJECT:-${HOME}/aurelia}"
 
 if [[ ! -x "${BINARY}" ]]; then

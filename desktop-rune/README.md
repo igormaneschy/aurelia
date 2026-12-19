@@ -165,8 +165,8 @@ Roda antes de montar a UI.
 Resolução do socket (`IpcClient::default_path`):
 
 1. `AURELIA_IPC_SOCKET` (caminho explícito);
-2. `~/.aurelia/nas.sock` quando existe o marcador `~/.aurelia/nas-tunnel.enabled`;
-3. `~/.aurelia/aurelia.sock` (daemon local).
+2. no macOS, `~/Library/Caches/Aurelia/nas.sock` (túnel NAS; caminho curto);
+3. fora do macOS, `~/.aurelia/nas.sock` quando existe o marcador `~/.aurelia/nas-tunnel.enabled`, senão `~/.aurelia/aurelia.sock` (daemon local).
 
 `user_id` = `AURELIA_IPC_USER_ID` ou 0 (o daemon resolve a persona canônica). Cada request usa
 `request_id` `rune-<pid>-<n>`.
@@ -245,7 +245,7 @@ Backlog priorizado vindo da auditoria do client atual (nada disto está implemen
 
 - ⌘K command palette.
 - Esc consistente e focus trap em diálogos.
-- Banner offline sem `launchctl` obsoleto: checar `nas.sock` + retry.
+- Banner offline sem `launchctl` obsoleto: checar `~/Library/Caches/Aurelia/nas.sock` + retry.
 - Botão "ir para o fim" no transcript.
 - Retry de mensagem falhada (sem deixar bolha fantasma).
 - Copiar mensagem / copiar código.
@@ -348,14 +348,17 @@ pelos testes UDS acima.
 - **Comandos e perfil:** o composer/paleta expõem `/usage`, `/cron`
   (`list`, `review`, `pause`, `resume`, `del`), `/stop`, `/mode` e `/agents`; o perfil
   local é criado pelo daemon sem depender do onboarding do Telegram.
-- **Não lidos persistentes:** `~/.aurelia/desktop-rune-state.json` guarda por chat o
-  contador `unread` e o último `run_id` visto; o boot consulta `run_list` no daemon
-  (`LatestRuns`) para marcar conclusões ocorridas com o app fechado. Abrir a sessão limpa o
-  indicador e persiste.
+- **Não lidos persistentes:** no macOS,
+  `~/Library/Application Support/Aurelia/desktop-rune-state.json` (fora do macOS,
+  `~/.aurelia/desktop-rune-state.json`) guarda por chat o contador `unread` e o último
+  `run_id` visto; o boot consulta `run_list` no daemon (`LatestRuns`) para marcar
+  conclusões ocorridas com o app fechado. Abrir a sessão limpa o indicador e persiste.
 - **Notificações macOS:** quando um run termina noutra sessão com o app aberto, o Rune
   chama o helper `aurelia-rune-notify` (compilado por `scripts/install-app.sh` a partir de
-  `scripts/notify.swift`). Clicar na notificação grava `~/.aurelia/rune-focus-request` e
-  ativa `com.aurelia.desktop`; o `poll` do Rune lê o pedido e seleciona a conversa certa.
+  `scripts/notify.swift`). Clicar na notificação grava
+  `~/Library/Application Support/Aurelia/rune-focus-request` no macOS (fora do macOS,
+  `~/.aurelia/rune-focus-request`) e ativa `com.aurelia.desktop`; o `poll` do Rune lê o
+  pedido e seleciona a conversa certa.
   Sem o helper (ex.: `cargo run`), usa `osascript display notification` como fallback.
   Com o app fechado não há push: o resultado fica no daemon e aparece como não lido ao
   reabrir.

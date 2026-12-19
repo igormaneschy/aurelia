@@ -1,12 +1,14 @@
 package tui
 
 import (
-	"github.com/igormaneschy/aurelia/internal/ipc"
 	"testing"
+
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
+	"github.com/igormaneschy/aurelia/internal/ipc"
 )
 
 func TestFetchTUIModelCatalog_Live(t *testing.T) {
-	path, err := ipc.DefaultSocketPath()
+	path, err := clientpaths.SocketPath()
 	if err != nil {
 		t.Skip(err)
 	}

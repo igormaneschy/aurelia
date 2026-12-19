@@ -6,9 +6,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// isolateClipboardHome keeps clipboard temp files under a test HOME instead of
+// the real ~/Library/Caches/Aurelia on macOS.
+func isolateClipboardHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	return home
+}
 
 func TestFormatChatForClipboardCopiesOnlyMessages(t *testing.T) {
 	got := formatChatForClipboard([]chatMessage{
@@ -119,6 +129,7 @@ func TestClipboardCopyMsgAppendsErrorMessage(t *testing.T) {
 }
 
 func TestClipboardMacOS_TimeoutReturnsPromptly(t *testing.T) {
+	isolateClipboardHome(t)
 	// Create a pre-cancelled context — the function should return promptly
 	// with an error and clean up any temp file it created.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -154,6 +165,7 @@ func TestClipboardMacOS_TimeoutReturnsPromptly(t *testing.T) {
 }
 
 func TestClipboardLinux_TimeoutReturnsPromptly(t *testing.T) {
+	isolateClipboardHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -176,6 +188,7 @@ func TestClipboardLinux_TimeoutReturnsPromptly(t *testing.T) {
 }
 
 func TestPasteFromClipboardLinux_TimeoutReturnsPromptly(t *testing.T) {
+	isolateClipboardHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -195,6 +208,7 @@ func TestPasteFromClipboardLinux_TimeoutReturnsPromptly(t *testing.T) {
 }
 
 func TestPasteFromClipboardLinux_NoTool(t *testing.T) {
+	isolateClipboardHome(t)
 	// When no clipboard tool is available, the function should try xclip,
 	// fail, try wl-paste, fail, and return the fallback error.
 	// We test with a pre-cancelled context to avoid hanging.
@@ -215,6 +229,7 @@ func TestPasteFromClipboardLinux_NoTool(t *testing.T) {
 }
 
 func TestClipboardPasteFromClipboardCancelled(t *testing.T) {
+	isolateClipboardHome(t)
 	// Test the top-level dispatch with a cancelled context via the
 	// clipboardNewContext override.
 	original := clipboardNewContext
@@ -243,8 +258,9 @@ func TestClipboardPasteFromClipboardCancelled(t *testing.T) {
 }
 
 func TestClipboardPasteFromClipboard_FileCreatedOnTempDir(t *testing.T) {
+	home := isolateClipboardHome(t)
 	// Verify that temp files created by clipboard operations use an
-	// OS-generated name in the system temp directory (not user-supplied).
+	// OS-generated name in the client temp/cache directory.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -256,6 +272,12 @@ func TestClipboardPasteFromClipboard_FileCreatedOnTempDir(t *testing.T) {
 		_, name := filepath.Split(path)
 		if !strings.HasPrefix(name, "aurelia-clip-") {
 			t.Errorf("expected temp file prefix 'aurelia-clip-', got %q", name)
+		}
+		if runtime.GOOS == "darwin" {
+			wantDir := filepath.Join(home, "Library", "Caches", "Aurelia")
+			if filepath.Dir(path) != wantDir {
+				t.Errorf("clipboard temp dir = %q, want %q", filepath.Dir(path), wantDir)
+			}
 		}
 		// Clean up if not already removed.
 		if _, statErr := os.Stat(path); statErr == nil {

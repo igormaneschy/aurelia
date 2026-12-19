@@ -115,6 +115,13 @@ desktop client over an SSH streamlocal tunnel. There is no local fallback and
 no return path. Do not build, install or start a local daemon; there is no
 Makefile target for it and doing so never reaches the Telegram bot.
 
+Mac client paths differ from NAS daemon state: Mac binaries and client state
+live under `~/Library/Application Support/Aurelia` (the `aurelia-tui` wrapper
+also in `~/bin`), logs under `~/Library/Logs/Aurelia`, the NAS tunnel socket
+is `~/Library/Caches/Aurelia/nas.sock`, and tunnel settings are in
+`~/aurelia/.env.nas` (mode 600). The NAS daemon keeps its state in
+`/home/<nas-user>/.aurelia`; `~/.aurelia` daemon paths refer to that NAS account.
+
 After every commit that changes Go or Bridge code:
 
 ```bash
@@ -123,11 +130,12 @@ make deploy
 
 `make deploy` builds the Linux amd64 binary, uploads it to the NAS over SSH,
 swaps it atomically (`.new` → `mv`, with a timestamped backup of the previous
-binary) and restarts `aurelia.service` via `systemctl --user`. It reads the host
-and user from `~/.aurelia/nas-tunnel.env` (the same values as the desktop
-tunnel); override with `NASH=<host> NAS_USER=<user> make deploy`. If you edited
-`bridge/index.ts`, run `make bridge` **before** `make deploy` so the embedded
-bundle is current.
+binary) and restarts `aurelia.service` via `systemctl --user`. On the Mac it
+reads the host and user from `~/aurelia/.env.nas` through the validated
+`scripts/macos/env-nas.sh` helper (legacy `~/.aurelia/nas-tunnel.env` only as a
+transition fallback when the new file is absent); override with
+`NASH=<host> NAS_USER=<user> make deploy`. If you edited `bridge/index.ts`,
+run `make bridge` **before** `make deploy` so the embedded bundle is current.
 
 Verify the live daemon after deploying:
 
@@ -150,11 +158,11 @@ Treat this as part of "done".
 
 - Service layer for business logic — never in handlers or entrypoints
 - `context.Context` with timeout on external operations
-- Secrets via `~/.aurelia/config/app.json`
+- Secrets via `~/.aurelia/config/app.json` on the NAS (never committed)
 
 ## PI SDK Configuration
 
-O Aurelia isola seu ambiente PI em `~/.aurelia/pi-agent/` (via `PI_CODING_AGENT_DIR`). O PI CLI global usa `~/.pi/agent/`. São diretórios **separados**, com recursos compartilhados por
+No daemon/NAS, o Aurelia isola seu ambiente PI em `~/.aurelia/pi-agent/` (via `PI_CODING_AGENT_DIR`). O PI CLI global usa `~/.pi/agent/`. São diretórios **separados**, com recursos compartilhados por
 symlink (`setup.go` → `EnsureBridge`):
 
 | Recurso | O que é |

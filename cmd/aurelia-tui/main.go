@@ -12,7 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/igormaneschy/aurelia/internal/ipc"
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
 	"github.com/igormaneschy/aurelia/internal/tui"
 )
 
@@ -48,8 +48,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Determine socket path.
-	socketPath, err := ipc.DefaultSocketPath()
+	// Determine client socket path (macOS NAS tunnel or AURELIA_IPC_SOCKET).
+	socketPath, err := clientpaths.SocketPath()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: cannot determine IPC socket path: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Make sure the Aurelia daemon is running.\n")

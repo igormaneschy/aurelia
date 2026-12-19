@@ -14,7 +14,12 @@
 # ambiguous safety check).
 set -u
 
-BIN="${1:-$HOME/.aurelia/bin/aurelia}"
+if [ "$(uname -s)" = "Darwin" ]; then
+	DEFAULT_BIN="$HOME/Library/Application Support/Aurelia/bin/aurelia"
+else
+	DEFAULT_BIN="$HOME/.aurelia/bin/aurelia"
+fi
+BIN="${1:-$DEFAULT_BIN}"
 WAIT="${2:-5}"
 
 if [ "${FORCE:-0}" = "1" ]; then
