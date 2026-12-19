@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.6] - 2026-12-19
+
+### Fixed
+- Fix TUI authentication over SSH tunnels when client and daemon UIDs differ.
+- Prevent automated TUI tests from accessing live IPC sockets unless explicitly enabled.
+
 ## [0.70.5] - 2026-12-19
 
 ### Added
