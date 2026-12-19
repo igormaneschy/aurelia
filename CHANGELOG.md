@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.5] - 2026-12-19
+
+### Added
+- Instrument pre-turn continuity scans with privacy-safe aggregate metrics (AUR-108).
+
+### Fixed
+- Support text and JSON logs in continuity telemetry collection, including mixed streams.
+- Validate numeric bounds and calculate latency percentiles only with sufficient samples.
+
 ## [0.70.4] - 2026-12-19
 
 ### Fixed
