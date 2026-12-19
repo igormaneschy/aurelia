@@ -28,6 +28,7 @@ func runBatchCmd(cmd tea.Cmd) []tea.Msg {
 }
 
 func TestOpenModelSelect_LiveCatalogUpdatesProviders(t *testing.T) {
+	requireLiveIPC(t)
 	path, err := clientpaths.SocketPath()
 	if err != nil {
 		t.Skip(err)

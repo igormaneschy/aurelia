@@ -3,7 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -255,7 +254,6 @@ func fetchTUIModelCatalog(client *ipc.Client, chatID int64) (modelCatalog, error
 		Type:      ipc.MsgTypeModels,
 		ChatID:    chatID,
 		ThreadID:  0,
-		UserID:    int64(os.Getuid()),
 		RequestID: fmt.Sprintf("tui-models-%d", time.Now().UnixNano()),
 	})
 	if err != nil {

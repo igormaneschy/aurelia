@@ -8,6 +8,7 @@ import (
 )
 
 func TestFetchTUIModelCatalog_Live(t *testing.T) {
+	requireLiveIPC(t)
 	path, err := clientpaths.SocketPath()
 	if err != nil {
 		t.Skip(err)
