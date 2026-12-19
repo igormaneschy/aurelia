@@ -10,7 +10,8 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/au-paths-test.XXXXXX")
 SHORT_TMP=""
-trap 'rm -rf "$TMP" "$SHORT_TMP"' EXIT HUP INT TERM
+SHORT_TUNNEL=""
+trap 'rm -rf "$TMP" "$SHORT_TMP" "$SHORT_TUNNEL"' EXIT HUP INT TERM
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -22,21 +23,53 @@ HELPER="$ROOT/scripts/macos/env-nas.sh"
 # --- env-nas helper: valid file, missing file, permissions, symlink, injection ---
 mkdir -p "$TMP/home/aurelia"
 ENV="$TMP/home/aurelia/.env.nas"
-cat >"$ENV" <<'EOF'
+NEW_DEFAULT_LOCAL="$TMP/home/Library/Application Support/Aurelia/nas.sock"
+cat >"$ENV" <<EOF
 AURELIA_NAS_HOST=nas.example
 AURELIA_NAS_USER=aurelia
 AURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock
-AURELIA_NAS_LOCAL_SOCKET=/Users/example/Library/Caches/Aurelia/nas.sock
+AURELIA_NAS_LOCAL_SOCKET=$NEW_DEFAULT_LOCAL
 EOF
 chmod 600 "$ENV"
 
 [ "$(HOME="$TMP/home" sh "$HELPER" --file "$ENV" --get AURELIA_NAS_HOST)" = "nas.example" ] || fail "helper get host"
 [ "$(HOME="$TMP/home" sh "$HELPER" --get AURELIA_NAS_HOST)" = "nas.example" ] || fail "helper default home path"
 [ "$(HOME="$TMP/home" sh "$HELPER" --get AURELIA_NAS_USER)" = "aurelia" ] || fail "helper default path user"
-[ "$(HOME="$TMP/home" sh "$HELPER" --file "$ENV" --get AURELIA_NAS_LOCAL_SOCKET)" = "/Users/example/Library/Caches/Aurelia/nas.sock" ] || fail "helper get local socket"
+[ "$(HOME="$TMP/home" sh "$HELPER" --file "$ENV" --get AURELIA_NAS_LOCAL_SOCKET)" = "$NEW_DEFAULT_LOCAL" ] || fail "helper get local socket"
 HOME="$TMP/home" sh "$HELPER" --file "$ENV" --check >/dev/null || fail "helper check valid"
 [ -z "$(HOME="$TMP/home" sh "$HELPER" --file "$TMP/missing.env" --get AURELIA_NAS_HOST)" ] || fail "missing env should be empty"
 pass "env-nas valid and missing files"
+
+# Stored v0.70.3 Caches defaults and the legacy ~/.aurelia default migrate to
+# the persistent Application Support path; custom values are preserved.
+cat >"$TMP/home-aurelia-caches.env" <<EOF
+AURELIA_NAS_HOST=nas.example
+AURELIA_NAS_USER=aurelia
+AURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$TMP/home/Library/Caches/Aurelia/nas.sock
+EOF
+chmod 600 "$TMP/home-aurelia-caches.env"
+[ "$(HOME="$TMP/home" sh "$HELPER" --file "$TMP/home-aurelia-caches.env" --get AURELIA_NAS_LOCAL_SOCKET)" = "$NEW_DEFAULT_LOCAL" ] || fail "v0.70.3 Caches default not migrated"
+
+cat >"$TMP/home-aurelia-legacy.env" <<EOF
+AURELIA_NAS_HOST=nas.example
+AURELIA_NAS_USER=aurelia
+AURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$TMP/home/.aurelia/nas.sock
+EOF
+chmod 600 "$TMP/home-aurelia-legacy.env"
+[ "$(HOME="$TMP/home" sh "$HELPER" --file "$TMP/home-aurelia-legacy.env" --get AURELIA_NAS_LOCAL_SOCKET)" = "$NEW_DEFAULT_LOCAL" ] || fail "legacy ~/.aurelia default not migrated"
+
+CUSTOM_LOCAL="$TMP/home/custom/nas.sock"
+cat >"$TMP/home-aurelia-custom.env" <<EOF
+AURELIA_NAS_HOST=nas.example
+AURELIA_NAS_USER=aurelia
+AURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$CUSTOM_LOCAL
+EOF
+chmod 600 "$TMP/home-aurelia-custom.env"
+[ "$(HOME="$TMP/home" sh "$HELPER" --file "$TMP/home-aurelia-custom.env" --get AURELIA_NAS_LOCAL_SOCKET)" = "$CUSTOM_LOCAL" ] || fail "custom local socket was changed"
+pass "env-nas migrates stored defaults and preserves custom local socket"
 
 cp "$ENV" "$TMP/wide.env"
 chmod 644 "$TMP/wide.env"
@@ -69,6 +102,34 @@ chmod 600 "$TMP/traversal.env"
 if HOME="$TMP/home" sh "$HELPER" --file "$TMP/traversal.env" --check >/dev/null 2>&1; then
     fail "path traversal accepted"
 fi
+# Spaced values are only accepted for the exact persistent default path;
+# near-misses and injection attempts stay rejected without execution.
+printf 'AURELIA_NAS_LOCAL_SOCKET=/Users/example/Library/Application Support/Aurelia/nas.sock\n' >"$TMP/other-home-default.env"
+chmod 600 "$TMP/other-home-default.env"
+if HOME="$TMP/home" sh "$HELPER" --file "$TMP/other-home-default.env" --check >/dev/null 2>&1; then
+    fail "spaced default accepted for another HOME"
+fi
+printf 'AURELIA_NAS_LOCAL_SOCKET=%s/Library/Application  Support/Aurelia/nas.sock\n' "$TMP/home" >"$TMP/double-space.env"
+chmod 600 "$TMP/double-space.env"
+if HOME="$TMP/home" sh "$HELPER" --file "$TMP/double-space.env" --check >/dev/null 2>&1; then
+    fail "double-spaced path accepted"
+fi
+printf 'AURELIA_NAS_LOCAL_SOCKET=%s/Library/Application Support/../Aurelia/nas.sock\n' "$TMP/home" >"$TMP/space-traversal.env"
+chmod 600 "$TMP/space-traversal.env"
+if HOME="$TMP/home" sh "$HELPER" --file "$TMP/space-traversal.env" --check >/dev/null 2>&1; then
+    fail "spaced traversal accepted"
+fi
+printf 'AURELIA_NAS_LOCAL_SOCKET=%s/Library/Application Support/Aurelia/nas.sock; touch %s/pwned-space\n' "$TMP/home" "$TMP" >"$TMP/space-inject.env"
+chmod 600 "$TMP/space-inject.env"
+if HOME="$TMP/home" sh "$HELPER" --file "$TMP/space-inject.env" --check >/dev/null 2>&1; then
+    fail "spaced command payload accepted"
+fi
+[ ! -e "$TMP/pwned-space" ] || fail "helper executed spaced payload"
+printf 'AURELIA_NAS_HOST=nas.example\nAURELIA_NAS_USER=aurelia\nAURELIA_NAS_REMOTE_SOCKET=/home/aurelia/Library/Application Support/Aurelia/aurelia.sock\nAURELIA_NAS_LOCAL_SOCKET=%s\n' "$NEW_DEFAULT_LOCAL" >"$TMP/remote-space.env"
+chmod 600 "$TMP/remote-space.env"
+if HOME="$TMP/home" sh "$HELPER" --file "$TMP/remote-space.env" --check >/dev/null 2>&1; then
+    fail "spaced remote path accepted"
+fi
 printf 'AURELIA_NAS_HOST=nas.example\nAURELIA_NAS_USER=aurelia\n' >"$TMP/incomplete.env"
 chmod 600 "$TMP/incomplete.env"
 if HOME="$TMP/home" sh "$HELPER" --file "$TMP/incomplete.env" --check >/dev/null 2>&1; then
@@ -92,7 +153,7 @@ chmod 600 "$LEGACY"
 [ "$(HOME="$TMP/legacy" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_HOST)" = "legacy.example" ] || fail "legacy host not preserved"
 [ "$(HOME="$TMP/legacy" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_USER)" = "legacyuser" ] || fail "legacy user not preserved"
 [ "$(HOME="$TMP/legacy" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_REMOTE_SOCKET)" = "/home/legacyuser/.aurelia/aurelia.sock" ] || fail "legacy remote not preserved"
-[ "$(HOME="$TMP/legacy" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_LOCAL_SOCKET)" = "$TMP/legacy/Library/Caches/Aurelia/nas.sock" ] || fail "legacy local socket not remapped"
+[ "$(HOME="$TMP/legacy" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_LOCAL_SOCKET)" = "$TMP/legacy/Library/Application Support/Aurelia/nas.sock" ] || fail "legacy local socket not migrated"
 [ -z "$(HOME="$TMP/legacy" sh "$HELPER" --get AURELIA_NAS_HOST)" ] || fail "legacy used without transition flag"
 HOME="$TMP/legacy" make -s -C "$ROOT" -n deploy >"$TMP/make-legacy.out" 2>&1 || fail "make legacy deploy"
 grep -q 'legacy.example' "$TMP/make-legacy.out" || fail "make legacy host not used"
@@ -123,7 +184,7 @@ cat >"$TMP/legacy-new/aurelia/.env.nas" <<EOF
 AURELIA_NAS_HOST=new.example
 AURELIA_NAS_USER=newuser
 AURELIA_NAS_REMOTE_SOCKET=/home/newuser/.aurelia/aurelia.sock
-AURELIA_NAS_LOCAL_SOCKET=$TMP/legacy-new/Library/Caches/Aurelia/nas.sock
+AURELIA_NAS_LOCAL_SOCKET=$TMP/legacy-new/Library/Application Support/Aurelia/nas.sock
 EOF
 chmod 600 "$TMP/legacy-new/aurelia/.env.nas" "$TMP/legacy-new/.aurelia/nas-tunnel.env"
 [ "$(HOME="$TMP/legacy-new" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_HOST)" = "new.example" ] || fail "new file did not take precedence"
@@ -154,7 +215,17 @@ if HOME="$TMP/legacy-inj" sh "$HELPER" --legacy-fallback --check >/dev/null 2>&1
     fail "legacy injection accepted"
 fi
 [ ! -e "$TMP/legacy-pwned" ] || fail "legacy helper executed payload"
-pass "legacy fixture fallback preserves host/user/remote, remaps socket, fails closed"
+# A custom legacy local socket is preserved rather than treated as the default.
+mkdir -p "$TMP/legacy-custom/.aurelia" "$TMP/legacy-custom/aurelia"
+cat >"$TMP/legacy-custom/.aurelia/nas-tunnel.env" <<EOF
+AURELIA_NAS_HOST=legacy.example
+AURELIA_NAS_USER=legacyuser
+AURELIA_NAS_REMOTE_SOCKET=/home/legacyuser/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$TMP/legacy-custom/custom/nas.sock
+EOF
+chmod 600 "$TMP/legacy-custom/.aurelia/nas-tunnel.env"
+[ "$(HOME="$TMP/legacy-custom" sh "$HELPER" --legacy-fallback --get AURELIA_NAS_LOCAL_SOCKET)" = "$TMP/legacy-custom/custom/nas.sock" ] || fail "legacy custom local socket changed"
+pass "legacy fixture fallback preserves host/user/remote/custom, migrates default socket, fails closed"
 
 # --- Makefile: no include/source, Mac paths, env file values, overrides ---
 mkdir -p "$TMP/home2"
@@ -461,7 +532,8 @@ mkdir -p "$HOME7/Library/Application Support/Aurelia/bin" "$HOME7/Library/Caches
 touch "$HOME7/Library/Application Support/Aurelia/bin/aurelia-nas-tunnel" "$HOME7/Library/Application Support/Aurelia/bin/aurelia-env-nas" "$HOME7/Library/LaunchAgents/com.aurelia.nas-tunnel.plist"
 UNIX_SOCKET_FIXTURE=0
 if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$HOME7/Library/Caches/Aurelia/nas.sock" || fail "create test socket"
+    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$HOME7/Library/Application Support/Aurelia/nas.sock" || fail "create test socket"
+    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$HOME7/Library/Caches/Aurelia/nas.sock" || fail "create old test socket"
     UNIX_SOCKET_FIXTURE=1
 else
     echo "SKIP: unix socket uninstall fixture (python3 unavailable)" >&2
@@ -475,7 +547,8 @@ PATH="$FAKEBIN:$PATH" HOME="$HOME7" sh "$ROOT/scripts/install-macos-nas-tunnel.s
 [ ! -e "$HOME7/Library/Application Support/Aurelia/bin/aurelia-nas-tunnel" ] || fail "uninstall kept tunnel target"
 [ ! -e "$HOME7/Library/LaunchAgents/com.aurelia.nas-tunnel.plist" ] || fail "uninstall kept launch agent"
 if [ "$UNIX_SOCKET_FIXTURE" = 1 ]; then
-    [ ! -e "$HOME7/Library/Caches/Aurelia/nas.sock" ] || fail "uninstall kept socket"
+    [ ! -e "$HOME7/Library/Application Support/Aurelia/nas.sock" ] || fail "uninstall kept socket"
+    [ ! -e "$HOME7/Library/Caches/Aurelia/nas.sock" ] || fail "uninstall kept old Caches socket"
 fi
 [ -f "$HOME7/aurelia/.env.nas" ] || fail "uninstall deleted .env.nas"
 [ -f "$HOME7/.aurelia/nas-tunnel.env" ] || fail "uninstall deleted legacy config"
@@ -486,11 +559,13 @@ mkdir -p "$HOME9/Library/Application Support/Aurelia/bin" "$HOME9/Library/Launch
 touch "$HOME9/Library/Application Support/Aurelia/bin/aurelia-nas-tunnel" "$HOME9/Library/Application Support/Aurelia/bin/aurelia-env-nas" "$HOME9/Library/LaunchAgents/com.aurelia.nas-tunnel.plist"
 printf 'preserve-me\n' >"$HOME9/important.txt"
 printf 'preserve-old\n' >"$HOME9/.aurelia/nas.sock"
+printf 'preserve-old-caches\n' >"$HOME9/Library/Caches/Aurelia/nas.sock"
 printf 'AURELIA_NAS_HOST=nas.example\nAURELIA_NAS_USER=aurelia\nAURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock\nAURELIA_NAS_LOCAL_SOCKET=%s\n' "$HOME9/important.txt" >"$HOME9/aurelia/.env.nas"
 chmod 600 "$HOME9/aurelia/.env.nas"
 PATH="$FAKEBIN:$PATH" HOME="$HOME9" sh "$ROOT/scripts/install-macos-nas-tunnel.sh" --uninstall >"$TMP/uninstall-safe.out" 2>&1 || fail "uninstall safe socket"
 [ "$(cat "$HOME9/important.txt")" = "preserve-me" ] || fail "uninstall deleted configured non-socket"
 [ "$(cat "$HOME9/.aurelia/nas.sock")" = "preserve-old" ] || fail "uninstall deleted legacy non-socket"
+[ "$(cat "$HOME9/Library/Caches/Aurelia/nas.sock")" = "preserve-old-caches" ] || fail "uninstall deleted old Caches non-socket"
 [ -f "$HOME9/aurelia/.env.nas" ] || fail "uninstall deleted config in safety case"
 pass "tunnel uninstall removes new paths, preserves config, only removes sockets"
 
@@ -511,11 +586,11 @@ PATH="$FAKEBIN:$PATH" HOME="$HOME_INST" AURELIA_NAS_HOST= AURELIA_NAS_USER= AURE
 grep -qx 'AURELIA_NAS_HOST=127.0.0.1' "$HOME_INST/aurelia/.env.nas" || fail "legacy host not preserved"
 grep -qx 'AURELIA_NAS_USER=legacyuser' "$HOME_INST/aurelia/.env.nas" || fail "legacy user not preserved"
 grep -qx 'AURELIA_NAS_REMOTE_SOCKET=/home/legacyuser/.aurelia/aurelia.sock' "$HOME_INST/aurelia/.env.nas" || fail "legacy remote not preserved"
-grep -qx "AURELIA_NAS_LOCAL_SOCKET=$HOME_INST/Library/Caches/Aurelia/nas.sock" "$HOME_INST/aurelia/.env.nas" || fail "legacy local socket not remapped in new config"
+grep -qx "AURELIA_NAS_LOCAL_SOCKET=$HOME_INST/Library/Application Support/Aurelia/nas.sock" "$HOME_INST/aurelia/.env.nas" || fail "legacy local socket not migrated in new config"
 [ -f "$HOME_INST/.aurelia/nas-tunnel.env" ] || fail "installer deleted legacy config"
 [ "$(cat "$HOME_INST/.aurelia/nas.sock")" = "keep-old-socket" ] || fail "installer deleted non-socket legacy path"
 plutil -lint "$HOME_INST/Library/LaunchAgents/com.aurelia.nas-tunnel.plist" >/dev/null || fail "installer plist invalid"
-[ -d "$HOME_INST/Library/Caches/Aurelia" ] && [ "$(mode_of "$HOME_INST/Library/Caches/Aurelia")" = "700" ] || fail "installer cache dir not 700"
+[ -d "$HOME_INST/Library/Application Support/Aurelia" ] && [ "$(mode_of "$HOME_INST/Library/Application Support/Aurelia")" = "700" ] || fail "installer socket dir not 700"
 [ ! -e "$HOME_INST/.aurelia/nas-tunnel.enabled" ] || fail "installer created legacy marker"
 
 # Incomplete legacy fixture fails closed before writes.
@@ -529,5 +604,88 @@ fi
 [ ! -e "$HOME_BAD/aurelia/.env.nas" ] || fail "installer wrote config despite incomplete legacy"
 [ ! -e "$HOME_BAD/Library/LaunchAgents/com.aurelia.nas-tunnel.plist" ] || fail "installer wrote plist despite incomplete legacy"
 pass "installer migrates legacy fixture safely and fails closed when incomplete"
+
+# Existing v0.70.3 .env.nas with the Caches default is rewritten to the
+# persistent default while preserving host/user/remote and not deleting files.
+HOME_MIG="$TMP/install-migrate"
+mkdir -p "$HOME_MIG/Library/Caches/Aurelia" "$HOME_MIG/aurelia"
+printf 'keep-caches-file\n' >"$HOME_MIG/Library/Caches/Aurelia/nas.sock"
+cat >"$HOME_MIG/aurelia/.env.nas" <<EOF
+AURELIA_NAS_HOST=mig.example
+AURELIA_NAS_USER=miguser
+AURELIA_NAS_REMOTE_SOCKET=/home/miguser/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$HOME_MIG/Library/Caches/Aurelia/nas.sock
+EOF
+chmod 600 "$HOME_MIG/aurelia/.env.nas"
+PATH="$FAKEBIN:$PATH" HOME="$HOME_MIG" AURELIA_ENV_FILE= AURELIA_NAS_HOST= AURELIA_NAS_USER= \
+    AURELIA_NAS_REMOTE_SOCKET= AURELIA_NAS_LOCAL_SOCKET= \
+    sh "$ROOT/scripts/install-macos-nas-tunnel.sh" >"$TMP/install-migrate.out" 2>&1 || fail "install migrate fixture"
+grep -qx 'AURELIA_NAS_HOST=mig.example' "$HOME_MIG/aurelia/.env.nas" || fail "migration changed host"
+grep -qx 'AURELIA_NAS_USER=miguser' "$HOME_MIG/aurelia/.env.nas" || fail "migration changed user"
+grep -qx 'AURELIA_NAS_REMOTE_SOCKET=/home/miguser/.aurelia/aurelia.sock' "$HOME_MIG/aurelia/.env.nas" || fail "migration changed remote"
+grep -qx "AURELIA_NAS_LOCAL_SOCKET=$HOME_MIG/Library/Application Support/Aurelia/nas.sock" "$HOME_MIG/aurelia/.env.nas" || fail "stored Caches default not migrated in config"
+[ "$(mode_of "$HOME_MIG/aurelia/.env.nas")" = "600" ] || fail "migrated config mode not 600"
+[ "$(cat "$HOME_MIG/Library/Caches/Aurelia/nas.sock")" = "keep-caches-file" ] || fail "migration removed old Caches file"
+[ "$(mode_of "$HOME_MIG/Library/Application Support/Aurelia")" = "700" ] || fail "migration socket dir not 700"
+
+# Existing custom local socket is preserved byte-for-byte.
+HOME_CUST="$TMP/install-custom"
+mkdir -p "$HOME_CUST/aurelia"
+cat >"$HOME_CUST/aurelia/.env.nas" <<EOF
+AURELIA_NAS_HOST=cust.example
+AURELIA_NAS_USER=custuser
+AURELIA_NAS_REMOTE_SOCKET=/home/custuser/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$HOME_CUST/custom/nas.sock
+EOF
+chmod 600 "$HOME_CUST/aurelia/.env.nas"
+PATH="$FAKEBIN:$PATH" HOME="$HOME_CUST" AURELIA_ENV_FILE= AURELIA_NAS_HOST= AURELIA_NAS_USER= \
+    AURELIA_NAS_REMOTE_SOCKET= AURELIA_NAS_LOCAL_SOCKET= \
+    sh "$ROOT/scripts/install-macos-nas-tunnel.sh" >"$TMP/install-custom.out" 2>&1 || fail "install custom fixture"
+grep -qx "AURELIA_NAS_LOCAL_SOCKET=$HOME_CUST/custom/nas.sock" "$HOME_CUST/aurelia/.env.nas" || fail "installer changed custom local socket"
+pass "installer migrates stored Caches default, preserves custom path and old files"
+
+# --- aurelia-nas-tunnel.sh: persistent socket, single -L argv, no file removal ---
+SHORT_TUNNEL=$(mktemp -d /private/tmp/au-th.XXXXXX)
+TUNNEL_HOME="$SHORT_TUNNEL/home"
+mkdir -p "$TUNNEL_HOME/aurelia"
+cat >"$TUNNEL_HOME/aurelia/.env.nas" <<EOF
+AURELIA_NAS_HOST=nas.example
+AURELIA_NAS_USER=aurelia
+AURELIA_NAS_REMOTE_SOCKET=/home/aurelia/.aurelia/aurelia.sock
+AURELIA_NAS_LOCAL_SOCKET=$TUNNEL_HOME/Library/Caches/Aurelia/nas.sock
+EOF
+chmod 600 "$TUNNEL_HOME/aurelia/.env.nas"
+TUNNEL_BIN="$SHORT_TUNNEL/bin"
+mkdir -p "$TUNNEL_BIN"
+cp "$ROOT/scripts/macos/env-nas.sh" "$TUNNEL_BIN/env-nas.sh"
+sed -e "s#/usr/bin/ssh#$TUNNEL_BIN/ssh#g" -e "s#/usr/bin/pgrep#$TUNNEL_BIN/pgrep#g" \
+    "$ROOT/scripts/macos/aurelia-nas-tunnel.sh" >"$TUNNEL_BIN/aurelia-nas-tunnel.sh"
+printf '#!/bin/sh\nexit 1\n' >"$TUNNEL_BIN/pgrep"
+cat >"$TUNNEL_BIN/ssh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >"$SSH_ARGS_OUT"
+exit 0
+EOF
+chmod +x "$TUNNEL_BIN/pgrep" "$TUNNEL_BIN/ssh"
+
+SSH_ARGS1="$SHORT_TUNNEL/ssh-args-1"
+HOME="$TUNNEL_HOME" AURELIA_ENV_FILE= AURELIA_NAS_HOST= AURELIA_NAS_USER= \
+    AURELIA_NAS_REMOTE_SOCKET= AURELIA_NAS_LOCAL_SOCKET= SSH_ARGS_OUT="$SSH_ARGS1" \
+    sh "$TUNNEL_BIN/aurelia-nas-tunnel.sh" >"$TMP/tunnel1.out" 2>&1 || fail "tunnel run failed"
+TUNNEL_LOCAL_DEFAULT="$TUNNEL_HOME/Library/Application Support/Aurelia/nas.sock"
+grep -qxF -e "-L$TUNNEL_LOCAL_DEFAULT:/home/aurelia/.aurelia/aurelia.sock" "$SSH_ARGS1" || fail "tunnel -L not a single argv with persistent socket"
+grep -qF "connecting nas.example -> /home/aurelia/.aurelia/aurelia.sock (local $TUNNEL_LOCAL_DEFAULT)" "$TUNNEL_HOME/Library/Logs/Aurelia/nas-tunnel.log" || fail "tunnel log missing persistent socket"
+[ "$(mode_of "$TUNNEL_HOME/Library/Application Support/Aurelia")" = "700" ] || fail "tunnel socket dir not 700"
+[ "$(mode_of "$TUNNEL_HOME/Library/Logs/Aurelia")" = "700" ] || fail "tunnel log dir not 700"
+[ "$(mode_of "$TUNNEL_HOME/Library/Logs/Aurelia/nas-tunnel.log")" = "600" ] || fail "tunnel log not 600"
+
+# A regular file at the socket path is never removed.
+printf 'keep-file\n' >"$TUNNEL_LOCAL_DEFAULT"
+SSH_ARGS2="$SHORT_TUNNEL/ssh-args-2"
+HOME="$TUNNEL_HOME" AURELIA_ENV_FILE= AURELIA_NAS_HOST= AURELIA_NAS_USER= \
+    AURELIA_NAS_REMOTE_SOCKET= AURELIA_NAS_LOCAL_SOCKET= SSH_ARGS_OUT="$SSH_ARGS2" \
+    sh "$TUNNEL_BIN/aurelia-nas-tunnel.sh" >"$TMP/tunnel2.out" 2>&1 || fail "tunnel run with regular file failed"
+[ "$(cat "$TUNNEL_LOCAL_DEFAULT")" = "keep-file" ] || fail "tunnel removed regular file at socket path"
+pass "tunnel uses persistent socket, single -L argv and removes no files"
 
 echo "PASS: macos client path tests"

@@ -9,8 +9,8 @@ local daemon.
 
 On the Mac, client binaries and state live in
 `~/Library/Application Support/Aurelia`, logs in `~/Library/Logs/Aurelia`,
-the NAS tunnel socket in `~/Library/Caches/Aurelia/nas.sock`, and tunnel
-settings in `~/aurelia/.env.nas`. The NAS daemon keeps its state under
+the NAS tunnel socket in `~/Library/Application Support/Aurelia/nas.sock`, and
+tunnel settings in `~/aurelia/.env.nas`. The NAS daemon keeps its state under
 `/home/<nas-user>/.aurelia` (`~/.aurelia` on the NAS).
 
 The authoritative runbook is [NAS_OPERATIONS.md](NAS_OPERATIONS.md). See also
@@ -56,7 +56,7 @@ ssh <nas-host> 'systemctl --user is-active aurelia.service; journalctl --user -u
 | NAS memory | `systemctl --user status ai-memory.service` on the NAS |
 | Mac tunnel | `launchctl print gui/$(id -u)/com.aurelia.nas-tunnel` |
 | Mac tunnel logs | `~/Library/Logs/Aurelia/nas-tunnel.log` |
-| Desktop (Mac) | `~/Applications/Aurelia.app` (Rune; NAS mode via `~/Library/Caches/Aurelia/nas.sock`) |
+| Desktop (Mac) | `~/Applications/Aurelia.app` (Rune; NAS mode via `~/Library/Application Support/Aurelia/nas.sock`) |
 | Telegram | NAS is the sole consumer; topics are auto-provisioned under `groups/<group-slug>/topics` (`/topic init` and `/group init` as fallbacks) |
 | Memory | ai-memory is the only backend since 2026-11-07; rollback via binary/config backups on the NAS |
 | TUI | disabled; do not delete `tui_sessions.db` (the desktop uses it) |

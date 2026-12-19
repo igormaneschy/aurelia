@@ -19,12 +19,13 @@ const (
 )
 
 // DefaultSocketPathFor returns the client socket path for a home directory
-// and GOOS. macOS clients connect to the NAS tunnel socket under
-// ~/Library/Caches/Aurelia (51 bytes for a typical home, below the ~104-byte
-// sun_path limit); Linux/NAS keeps ~/.aurelia/aurelia.sock.
+// and GOOS. macOS clients connect to the persistent NAS tunnel socket under
+// ~/Library/Application Support/Aurelia (64 bytes for a typical home, below
+// the ~104-byte sun_path limit) so Caches cleanup cannot break the tunnel;
+// Linux/NAS keeps ~/.aurelia/aurelia.sock.
 func DefaultSocketPathFor(home, goos string) string {
 	if goos == "darwin" {
-		return filepath.Join(home, "Library", "Caches", macAureliaFolder, nasSocket)
+		return filepath.Join(home, "Library", "Application Support", macAureliaFolder, nasSocket)
 	}
 	return filepath.Join(home, ".aurelia", defaultSocket)
 }

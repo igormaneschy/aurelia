@@ -24,9 +24,10 @@ pub const DEFAULT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn default_path_for_os(home: &Path, macos: bool) -> PathBuf {
     if macos {
-        // macOS clients always connect to the NAS tunnel socket. The path
-        // stays under the ~104-byte sun_path limit (51 bytes for a typical home).
-        return home.join("Library/Caches/Aurelia/nas.sock");
+        // macOS clients always connect to the persistent NAS tunnel socket.
+        // The path stays under the ~104-byte sun_path limit (64 bytes for a
+        // typical home) and survives Caches cleanup.
+        return home.join("Library/Application Support/Aurelia/nas.sock");
     }
     let root = home.join(".aurelia");
     if root.join("nas-tunnel.enabled").exists() {
@@ -66,7 +67,7 @@ impl IpcClient {
     ///
     /// Resolution order:
     /// 1. `AURELIA_IPC_SOCKET` for an explicit path (tests, custom setups).
-    /// 2. On macOS: `~/Library/Caches/Aurelia/nas.sock` (NAS tunnel).
+    /// 2. On macOS: `~/Library/Application Support/Aurelia/nas.sock` (NAS tunnel).
     /// 3. Off macOS: `~/.aurelia/nas.sock` when the NAS tunnel marker
     ///    `~/.aurelia/nas-tunnel.enabled` exists, else
     ///    `~/.aurelia/aurelia.sock` for a local daemon.
@@ -293,12 +294,14 @@ mod tests {
     use tokio::net::UnixListener;
 
     #[test]
-    fn default_path_on_macos_uses_caches_nas_socket() {
+    fn default_path_on_macos_uses_application_support_nas_socket() {
         let home = Path::new("/Users/example");
+        let path = default_path_for_os(home, true);
         assert_eq!(
-            default_path_for_os(home, true),
-            home.join("Library/Caches/Aurelia/nas.sock")
+            path,
+            home.join("Library/Application Support/Aurelia/nas.sock")
         );
+        assert!(path.as_os_str().len() < 104);
     }
 
     #[test]
@@ -317,7 +320,7 @@ mod tests {
     fn default_path_in_uses_platform_convention() {
         let dir = tempfile::tempdir().unwrap();
         let expected = if cfg!(target_os = "macos") {
-            dir.path().join("Library/Caches/Aurelia/nas.sock")
+            dir.path().join("Library/Application Support/Aurelia/nas.sock")
         } else {
             dir.path().join(".aurelia/aurelia.sock")
         };

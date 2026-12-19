@@ -133,7 +133,7 @@ Aurelia uses a TypeScript Bridge adapting the PI SDK as its inference and execut
 Aurelia separates three scopes:
 
 1. **Repository** — product source code
-2. **Local instance** — daemon runtime state (`~/.aurelia/` on the NAS/Linux daemon; macOS clients use `~/Library/Application Support/Aurelia` for binaries/state, `~/Library/Caches/Aurelia/nas.sock` for the NAS tunnel, and `~/Library/Logs/Aurelia` for logs)
+2. **Local instance** — daemon runtime state (`~/.aurelia/` on the NAS/Linux daemon; macOS clients use `~/Library/Application Support/Aurelia` for binaries/state and the persistent `nas.sock` NAS tunnel, and `~/Library/Logs/Aurelia` for logs)
 3. **Target projects** — external codebases the agent works on
 
 High-level flow:
@@ -589,7 +589,7 @@ make deploy           # Linux amd64 build -> SSH -> atomic swap -> systemctl --u
 On the Mac, client binaries and state live in
 `~/Library/Application Support/Aurelia` (with the `aurelia-tui` wrapper also
 installed to `~/bin`), logs in `~/Library/Logs/Aurelia`, the NAS tunnel socket
-in `~/Library/Caches/Aurelia/nas.sock`, and tunnel settings in
+in `~/Library/Application Support/Aurelia/nas.sock`, and tunnel settings in
 `~/aurelia/.env.nas` (mode 600; legacy `~/.aurelia/nas-tunnel.env` is only a
 validated transition fallback). The NAS daemon keeps its state under
 `/home/<nas-user>/.aurelia`.
@@ -610,7 +610,7 @@ Full guide (authoritative): [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md)
 | "Token is invalid" during onboard | Verify token with @BotFather, ensure bot is not already running elsewhere |
 | Bridge fails to build | Check `node --version` ≥ 22.19 and `npm --version` ≥ 9 |
 | "Dependency missing" error | Install the missing tool and re-run onboarding |
-| TUI cannot connect | Start/install the NAS daemon first (`make deploy`); daemon IPC uses `~/.aurelia/aurelia.sock` on the NAS, while macOS clients use the tunnel socket `~/Library/Caches/Aurelia/nas.sock` |
+| TUI cannot connect | Start/install the NAS daemon first (`make deploy`); daemon IPC uses `~/.aurelia/aurelia.sock` on the NAS, while macOS clients use the tunnel socket `~/Library/Application Support/Aurelia/nas.sock` |
 | TUI timestamps look wrong after reload | Update to `v0.30.1+`; restored history preserves PI message timestamps |
 
 ## Current State

@@ -31,15 +31,22 @@ file_remote="$(env_nas_get AURELIA_NAS_REMOTE_SOCKET)"
 file_local="$(env_nas_get AURELIA_NAS_LOCAL_SOCKET)"
 NAS_HOST="${AURELIA_NAS_HOST:-${file_host:-aurelia-nas}}"
 NAS_USER="${AURELIA_NAS_USER:-${file_user:-aurelia}}"
-LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-${file_local:-$HOME/Library/Caches/Aurelia/nas.sock}}"
+LOCAL_SOCKET_DEFAULT="$HOME/Library/Application Support/Aurelia/nas.sock"
+LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-${file_local:-$LOCAL_SOCKET_DEFAULT}}"
 REMOTE_SOCKET="${AURELIA_NAS_REMOTE_SOCKET:-${file_remote:-/home/$NAS_USER/.aurelia/aurelia.sock}}"
 LOG_DIR="$HOME/Library/Logs/Aurelia"
 LOG="$LOG_DIR/nas-tunnel.log"
+SOCKET_DIR="$(/usr/bin/dirname "$LOCAL_SOCKET")"
 
-/bin/mkdir -p "$LOG_DIR" "$(/usr/bin/dirname "$LOCAL_SOCKET")"
+/bin/mkdir -p "$LOG_DIR" "$SOCKET_DIR"
 /bin/chmod 700 "$LOG_DIR"
-if [ "$LOCAL_SOCKET" = "$HOME/Library/Caches/Aurelia/nas.sock" ]; then
-    /bin/chmod 700 "$(/usr/bin/dirname "$LOCAL_SOCKET")"
+if [ "$LOCAL_SOCKET" = "$LOCAL_SOCKET_DEFAULT" ]; then
+    socket_dir_owner="$(/usr/bin/stat -f '%u' "$SOCKET_DIR" 2>/dev/null || true)"
+    if [ "$socket_dir_owner" != "$(id -u)" ]; then
+        echo "aurelia-nas-tunnel: refusing socket directory not owned by current user: $SOCKET_DIR" >&2
+        exit 1
+    fi
+    /bin/chmod 700 "$SOCKET_DIR"
 fi
 if [ -f "$LOG" ] && [ "$(/usr/bin/wc -c <"$LOG")" -gt 1048576 ]; then
     /bin/mv -f "$LOG" "$LOG.1"
@@ -49,8 +56,9 @@ fi
 exec >>"$LOG" 2>&1
 
 # A local daemon, if one is running, owns its own socket. The NAS tunnel uses
-# a separate socket under Library/Caches, but refuse to start if a local
-# daemon is active so a stale forward can never be mistaken for local state.
+# a separate persistent socket under Library/Application Support, but refuse
+# to start if a local daemon is active so a stale forward can never be mistaken
+# for local state.
 if /usr/bin/pgrep -x aurelia >/dev/null 2>&1; then
     echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) local aurelia daemon is running; refusing to replace $LOCAL_SOCKET"
     exit 1
@@ -60,10 +68,17 @@ if [ -L "$LOCAL_SOCKET" ]; then
     exit 1
 fi
 if [ -S "$LOCAL_SOCKET" ]; then
+    socket_owner="$(/usr/bin/stat -f '%u' "$LOCAL_SOCKET" 2>/dev/null || true)"
+    if [ "$socket_owner" != "$(id -u)" ]; then
+        echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) refusing to remove socket not owned by current user: $LOCAL_SOCKET"
+        exit 1
+    fi
     /bin/rm -f "$LOCAL_SOCKET"
 fi
 
 echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) connecting $NAS_HOST -> $REMOTE_SOCKET (local $LOCAL_SOCKET)"
+# Keep the forward spec as one argv so the space in the default
+# "Application Support" socket path never splits.
 exec /usr/bin/ssh -N -T \
     -o BatchMode=yes \
     -o UseKeychain=yes \
@@ -80,5 +95,5 @@ exec /usr/bin/ssh -N -T \
     -o ControlMaster=no \
     -o ControlPath=none \
     -o StreamLocalBindUnlink=no \
-    -L "$LOCAL_SOCKET:$REMOTE_SOCKET" \
+    "-L$LOCAL_SOCKET:$REMOTE_SOCKET" \
     "$NAS_HOST"

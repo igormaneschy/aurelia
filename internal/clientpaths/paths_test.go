@@ -10,7 +10,7 @@ import (
 
 func TestDefaultSocketPathFor(t *testing.T) {
 	home := "/Users/example"
-	if got, want := DefaultSocketPathFor(home, "darwin"), "/Users/example/Library/Caches/Aurelia/nas.sock"; got != want {
+	if got, want := DefaultSocketPathFor(home, "darwin"), "/Users/example/Library/Application Support/Aurelia/nas.sock"; got != want {
 		t.Errorf("darwin socket = %q, want %q", got, want)
 	}
 	if got, want := DefaultSocketPathFor(home, "linux"), "/Users/example/.aurelia/aurelia.sock"; got != want {
@@ -18,13 +18,16 @@ func TestDefaultSocketPathFor(t *testing.T) {
 	}
 }
 
-func TestMacSocketPathStaysUnder104Bytes(t *testing.T) {
+func TestMacSocketPathIsPersistentAndStaysUnder104Bytes(t *testing.T) {
 	got := DefaultSocketPathFor("/Users/igormaneschy", "darwin")
 	if len(got) >= 104 {
 		t.Fatalf("macOS socket path is %d bytes (>=104): %q", len(got), got)
 	}
-	if !strings.HasSuffix(got, "/Library/Caches/Aurelia/nas.sock") {
+	if !strings.HasSuffix(got, "/Library/Application Support/Aurelia/nas.sock") {
 		t.Fatalf("unexpected macOS socket suffix: %q", got)
+	}
+	if strings.Contains(got, "/Library/Caches/") {
+		t.Fatalf("macOS socket must not live in Caches: %q", got)
 	}
 }
 
