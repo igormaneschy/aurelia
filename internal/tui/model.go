@@ -247,7 +247,6 @@ func fetchTUIProjectState(client *ipc.Client, chatID int64) tea.Cmd {
 			Type:      ipc.MsgTypeProjectState,
 			ChatID:    chatID,
 			ThreadID:  0,
-			UserID:    int64(os.Getuid()),
 			RequestID: fmt.Sprintf("tui-project-state-%d", time.Now().UnixNano()),
 		})
 		if err != nil {
@@ -284,7 +283,6 @@ func fetchTUIStatus(client *ipc.Client, chatID int64, seq int64) tea.Cmd {
 			Type:      ipc.MsgTypeCommand,
 			ChatID:    chatID,
 			ThreadID:  0,
-			UserID:    int64(os.Getuid()),
 			Text:      "/status",
 			RequestID: fmt.Sprintf("tui-status-%d", time.Now().UnixNano()),
 		})
@@ -334,7 +332,6 @@ func fetchTUIHistory(client *ipc.Client, chatID int64) tea.Cmd {
 			Type:      ipc.MsgTypeHistory,
 			ChatID:    chatID,
 			ThreadID:  0,
-			UserID:    int64(os.Getuid()),
 			RequestID: fmt.Sprintf("tui-history-%d", time.Now().UnixNano()),
 		})
 		if err != nil {
@@ -385,12 +382,10 @@ func (m Model) submitMessageWithPayload(chatID int64, text string, images []ipc.
 	m.waiting = true
 	m.turnStart = time.Now()
 
-	userID := int64(os.Getuid())
 	msg := ipc.IPCMessage{
 		Type:        ipc.MsgTypeSend,
 		ChatID:      chatID,
 		ThreadID:    0,
-		UserID:      userID,
 		Text:        text,
 		Images:      images,
 		Attachments: attachments,
@@ -420,12 +415,10 @@ func (m Model) sendCommandToSession(chatID int64, text string, streamID int64) t
 	m.requestID = fmt.Sprintf("tui-%d", time.Now().UnixNano())
 	m.waiting = true
 
-	userID := int64(os.Getuid())
 	msg := ipc.IPCMessage{
 		Type:      ipc.MsgTypeCommand,
 		ChatID:    chatID,
 		ThreadID:  0,
-		UserID:    userID,
 		Text:      text,
 		RequestID: m.requestID,
 	}
