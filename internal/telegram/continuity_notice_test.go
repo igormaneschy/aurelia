@@ -1,8 +1,11 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -437,5 +440,103 @@ func TestContinuityNoticeNilProviderLeavesNoStateOrToken(t *testing.T) {
 	}
 	if len(bc.continuityStates) != 0 {
 		t.Fatalf("continuity states = %d without provider, want 0", len(bc.continuityStates))
+	}
+}
+
+func TestContinuityNoticePreTurnScanLogsOnlyAggregates(t *testing.T) {
+	project := writeTelegramContinuityProject(t)
+	provider := &continuityNoticeTestProvider{status: memorycontext.Status{Available: true}}
+	chatID := int64(9876543210)
+	threadID := 4
+	userID := int64(1234509876)
+	bc, sessions, _, _ := newContinuityNoticeController(t, provider, project, chatID, threadID)
+	sessionFile := writeTelegramContinuitySession(t, project, "pi")
+	sessions.SetSession(chatID, threadID, userID, sessionFile)
+
+	oldLogger := slog.Default()
+	defer slog.SetDefault(oldLogger)
+	var buf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+
+	turn := bc.rememberContinuityBeforeTurn(chatID, threadID, userID, true)
+	if turn == "" {
+		t.Fatal("rememberContinuityBeforeTurn returned empty token")
+	}
+	output := strings.TrimSpace(buf.String())
+	record := decodeSingleScanLogRecord(t, output)
+	assertAllowedScanLogFields(t, record, output)
+	assertScanLogAggregateValues(t, record)
+	assertScanLogNoSensitiveData(t, output, sessionFile, project)
+}
+
+func decodeSingleScanLogRecord(t *testing.T, output string) map[string]any {
+	t.Helper()
+	lines := strings.Split(output, "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("scan log lines = %d, output %q, want exactly one aggregate line", len(lines), output)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatalf("decode scan log: %v: %q", err, lines[0])
+	}
+	return record
+}
+
+func assertAllowedScanLogFields(t *testing.T, record map[string]any, output string) {
+	t.Helper()
+	if strings.Count(output, "continuity pre-turn scan") != 1 {
+		t.Fatalf("scan log emitted more than once: %q", output)
+	}
+	wantFields := map[string]bool{
+		"time": true, "level": true, "msg": true,
+		"duration_ms": true, "bytes_read": true, "entries_read": true,
+		"truncated": true, "outcome": true, "errors": true,
+	}
+	for key := range record {
+		if !wantFields[key] {
+			t.Fatalf("scan log contains unexpected field %q: %q", key, output)
+		}
+	}
+	for _, key := range []string{"duration_ms", "bytes_read", "entries_read", "truncated", "outcome", "errors"} {
+		if _, ok := record[key]; !ok {
+			t.Fatalf("scan log missing %q: %q", key, output)
+		}
+	}
+}
+
+func assertLogNumberAtLeast(t *testing.T, record map[string]any, key string, min float64) {
+	t.Helper()
+	value, ok := record[key].(float64)
+	if !ok || value < min {
+		t.Fatalf("%s = %v, want number >= %v", key, record[key], min)
+	}
+}
+
+func assertScanLogAggregateValues(t *testing.T, record map[string]any) {
+	t.Helper()
+	if record["outcome"] != "confirmed" {
+		t.Fatalf("outcome = %v, want confirmed", record["outcome"])
+	}
+	if truncated, ok := record["truncated"].(bool); !ok || truncated {
+		t.Fatalf("truncated = %v, want false", record["truncated"])
+	}
+	assertLogNumberAtLeast(t, record, "duration_ms", 0)
+	assertLogNumberAtLeast(t, record, "bytes_read", 1)
+	assertLogNumberAtLeast(t, record, "entries_read", 1)
+	if errorsCount, ok := record["errors"].(float64); !ok || errorsCount != 0 {
+		t.Fatalf("errors = %v, want 0", record["errors"])
+	}
+}
+
+func assertScanLogNoSensitiveData(t *testing.T, output, sessionFile, project string) {
+	t.Helper()
+	for _, forbidden := range []string{
+		sessionFile, filepath.Dir(sessionFile), filepath.Base(sessionFile),
+		project, "personal/aurelia", "private handoff body", "session-1",
+		"9876543210", "1234509876",
+	} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("scan log leaked %q: %q", forbidden, output)
+		}
 	}
 }

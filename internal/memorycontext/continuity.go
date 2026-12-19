@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -16,6 +17,10 @@ const (
 	continuityScanMaxEntries = 64
 	handoffOriginLookahead   = 4
 	handoffMarkerSubstring   = "pending handoff from previous session"
+
+	continuityScanOutcomeConfirmed = "confirmed"
+	continuityScanOutcomeNone      = "none"
+	continuityScanOutcomeUnknown   = "unknown"
 )
 
 // handoffOriginLinePattern extracts the optional origin from the handoff
@@ -28,6 +33,18 @@ var handoffOriginLinePattern = regexp.MustCompile("^>\\s*from\\s+`([A-Za-z0-9][A
 type HandoffConfirmation struct {
 	Project string
 	Origin  string
+}
+
+// ContinuityScanMetrics is the bounded aggregate telemetry for one pre-turn
+// handoff confirmation scan. It carries no path, project, conversation
+// identifier, prompt, or handoff content.
+type ContinuityScanMetrics struct {
+	DurationMs  int64  `json:"duration_ms"`
+	BytesRead   int    `json:"bytes_read"`
+	EntriesRead int    `json:"entries_read"`
+	Truncated   bool   `json:"truncated"`
+	Outcome     string `json:"outcome"`
+	Errors      int    `json:"errors"`
 }
 
 type sessionHeader struct {
@@ -59,6 +76,7 @@ type handoffWindow struct {
 	projectMatches bool
 	truncated      bool
 	entries        []handoffEntry
+	bytesRead      int
 }
 
 // ReadHandoffConfirmation reads only the bounded start window of the PI
@@ -67,29 +85,59 @@ type handoffWindow struct {
 // handoff. Invalid headers or inconclusive windows return an error so callers
 // report unknown instead of absence.
 func ReadHandoffConfirmation(sessionFile string, scope Scope) (HandoffConfirmation, bool, error) {
+	confirmation, found, err, _ := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	return confirmation, found, err
+}
+
+// ReadHandoffConfirmationWithMetrics performs the same read-only bounded scan
+// and also returns aggregate telemetry without paths, identifiers, or content.
+func ReadHandoffConfirmationWithMetrics(sessionFile string, scope Scope) (confirmation HandoffConfirmation, found bool, err error, metrics ContinuityScanMetrics) {
+	started := time.Now()
+	metrics.Outcome = continuityScanOutcomeUnknown
+	defer func() {
+		metrics.DurationMs = time.Since(started).Milliseconds()
+	}()
 	if !scope.HasProject() || strings.TrimSpace(sessionFile) == "" {
-		return HandoffConfirmation{}, false, nil
+		metrics.Outcome = continuityScanOutcomeNone
+		return HandoffConfirmation{}, false, nil, metrics
 	}
 	file, err := os.Open(sessionFile)
 	if err != nil {
-		return HandoffConfirmation{}, false, fmt.Errorf("open pi session: %w", err)
+		metrics.Errors = 1
+		return HandoffConfirmation{}, false, fmt.Errorf("open pi session: %w", err), metrics
 	}
 	defer func() { _ = file.Close() }()
 	window, err := readHandoffWindow(file, scope)
+	metrics.BytesRead = window.bytesRead
+	metrics.EntriesRead = len(window.entries)
+	metrics.Truncated = window.truncated
 	if err != nil {
-		return HandoffConfirmation{}, false, err
+		metrics.Errors = 1
+		return HandoffConfirmation{}, false, err, metrics
 	}
 	if !window.projectMatches {
-		return HandoffConfirmation{}, false, nil
+		metrics.Outcome = continuityScanOutcomeNone
+		return HandoffConfirmation{}, false, nil, metrics
 	}
-	return evaluateHandoffWindow(window, scope)
+	confirmation, found, err = evaluateHandoffWindow(window, scope)
+	switch {
+	case err != nil:
+		metrics.Errors = 1
+		metrics.Outcome = continuityScanOutcomeUnknown
+	case found:
+		metrics.Outcome = continuityScanOutcomeConfirmed
+	default:
+		metrics.Outcome = continuityScanOutcomeNone
+	}
+	return confirmation, found, err, metrics
 }
 
-func readHandoffWindow(file io.Reader, scope Scope) (handoffWindow, error) {
+func readHandoffWindow(file io.Reader, scope Scope) (window handoffWindow, err error) {
 	limited := &io.LimitedReader{R: file, N: continuityScanMaxBytes + 1}
 	reader := bufio.NewReader(limited)
-	window := handoffWindow{projectMatches: true}
+	window = handoffWindow{projectMatches: true}
 	totalBytes := 0
+	defer func() { window.bytesRead = totalBytes }()
 	headerSeen := false
 
 	for {
@@ -105,7 +153,7 @@ func readHandoffWindow(file io.Reader, scope Scope) (handoffWindow, error) {
 				if !headerSeen {
 					matches, err := parseHandoffHeader(trimmed, scope)
 					if err != nil {
-						return handoffWindow{}, err
+						return window, err
 					}
 					window.projectMatches = matches
 					if !matches {
@@ -119,7 +167,7 @@ func readHandoffWindow(file io.Reader, scope Scope) (handoffWindow, error) {
 					}
 					entry, err := decodeHandoffEntry(trimmed, len(window.entries)+1)
 					if err != nil {
-						return handoffWindow{}, err
+						return window, err
 					}
 					window.entries = append(window.entries, entry)
 				}
@@ -129,11 +177,11 @@ func readHandoffWindow(file io.Reader, scope Scope) (handoffWindow, error) {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return handoffWindow{}, fmt.Errorf("read pi session: %w", readErr)
+			return window, fmt.Errorf("read pi session: %w", readErr)
 		}
 	}
 	if !headerSeen {
-		return handoffWindow{}, errors.New("pi session file has no header")
+		return window, errors.New("pi session file has no header")
 	}
 	return window, nil
 }

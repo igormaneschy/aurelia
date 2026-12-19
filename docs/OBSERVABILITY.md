@@ -367,6 +367,153 @@ NAS; nenhum banco local foi usado.
   a chamada `GetSessionStats` nos eventos persistidos da janela; não medem turnos
   nem autorizam inferir atividade, otimização, cache ou mudança de timeout.
 
+## Continuity scan telemetry (AUR-108)
+
+O scan pré-turno de evidência de handoff em `rememberContinuityBeforeTurn` é
+medido com um único registro `slog.Info` (`msg="continuity pre-turn scan"`)
+emitido por scan, antes de qualquer otimização. A instrumentação é somente
+agregada: não persiste estado, não cria cache e não lê nem consome o handoff
+além do scan limitado existente.
+
+### Contrato de telemetria
+
+Campos permitidos (exatamente estes seis):
+
+| Campo | Tipo | Significado |
+|---|---|---|
+| `duration_ms` | inteiro | duração do scan em milissegundos (`>= 0`) |
+| `bytes_read` | inteiro | bytes lidos na janela limitada (64 entradas / 1 MiB) |
+| `entries_read` | inteiro | entradas JSONL decodificadas na janela |
+| `truncated` | booleano | `true` se a janela excedeu 64 entradas ou 1 MiB |
+| `outcome` | string | `confirmed`, `none` ou `unknown` |
+| `errors` | inteiro | `0` ou `1` (scan retornou erro inconclusivo) |
+
+Nunca registrar caminho de sessão, workspace/projeto, chat/user, prompt,
+identificador de sessão/entrada, origem ou corpo de handoff. O mecanismo é o
+log estruturado já existente (`slog`, JSON quando `log_format="json"`), sem
+contador em memória nem armazenamento novo. Em truncamento o scan mantém o
+limite e retorna `unknown`; leitura repetida permanece somente leitura e sem
+cache.
+
+### Janela, agregação e regra de decisão
+
+- Janela de observação: 24–48 h UTC half-open `[start, end)`, com mínimo de 100
+  registros de scan (`sample_status="ok"` somente com `N >= 100`).
+- Agregados permitidos: `p50`/`p95` de `duration_ms` (nearest-rank 1-based,
+  `índice = ceil(q * N)`), totais de `bytes_read` e `entries_read`, contagem de
+  `truncated`, contagem de `outcome` (`confirmed`/`none`/`unknown`) e total de
+  `errors`. Com `N = 0` ou `N < 100`, declarar `amostra insuficiente` e não
+  calcular p50/p95.
+- Regra de decisão: somente autorizar otimização futura (ex.: cache ou redução
+  de leitura) se a amostra suficiente mostrar custo mensurável de latência,
+  truncamento ou volume. Sem essa evidência, registrar `sem evidência para
+  otimizar` e manter o comportamento atual; qualquer otimização exige nova
+  change/proposal.
+
+### Consulta reproduzível (testada com fixture)
+
+Com `log_format="json"`, os registros ficam no stderr estruturado (no NAS via
+`journalctl --user -u aurelia.service`, ou no arquivo
+`~/.aurelia/logs/aurelia.stderr.log` onde aplicável). A consulta abaixo lê
+somente JSONL e filtra por `msg` e janela; nenhum campo pessoal é selecionado:
+
+```bash
+scan_window() {
+  local start="$1" end="$2" input="$3"
+  python3 -c '
+import json, math, sys
+from datetime import datetime, timezone
+
+start = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+end = datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
+path = sys.argv[3]
+rows = []
+stream = sys.stdin if path == "-" else open(path, "r", encoding="utf-8")
+with stream:
+    for line in stream:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("msg") != "continuity pre-turn scan":
+            continue
+        try:
+            ts = datetime.fromisoformat(str(record["time"]).replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        if start <= ts < end:
+            rows.append(record)
+
+def percentile(values, q):
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
+
+durations = [r["duration_ms"] for r in rows if isinstance(r.get("duration_ms"), (int, float))]
+number = lambda key: sum(r.get(key, 0) for r in rows if isinstance(r.get(key, 0), (int, float)))
+print(json.dumps({
+    "window_start": sys.argv[1],
+    "window_end": sys.argv[2],
+    "scans": len(rows),
+    "duration_ms_p50": percentile(durations, 0.50),
+    "duration_ms_p95": percentile(durations, 0.95),
+    "bytes_read_total": number("bytes_read"),
+    "entries_read_total": number("entries_read"),
+    "truncated": sum(1 for r in rows if r.get("truncated") is True),
+    "confirmed": sum(1 for r in rows if r.get("outcome") == "confirmed"),
+    "none": sum(1 for r in rows if r.get("outcome") == "none"),
+    "unknown": sum(1 for r in rows if r.get("outcome") == "unknown"),
+    "errors": number("errors"),
+    "sample_status": "ok" if len(rows) >= 100 else "amostra insuficiente",
+}, sort_keys=True))
+' "$start" "$end" "$input"
+}
+
+```
+
+Para arquivo JSONL local:
+
+```bash
+scan_window 2026-12-17T00:00:00Z 2026-12-19T00:00:00Z ~/.aurelia/logs/aurelia.stderr.log
+```
+
+Para o stream do `journalctl` no NAS:
+
+```bash
+journalctl --user -u aurelia.service \
+  --since '2026-12-17 00:00:00 UTC' --until '2026-12-19 00:00:00 UTC' -o cat --no-pager \
+  | scan_window 2026-12-17T00:00:00Z 2026-12-19T00:00:00Z -
+```
+
+A consulta foi validada com fixture sintética local (sem dados live) e
+reexecutada com o mesmo resultado; não há dados de produção nesta evidência.
+
+### Evidência (2026-12-19) — amostra insuficiente
+
+- Janela registrada: `[2026-12-17T00:00:00Z, 2026-12-19T00:00:00Z)`
+  (24–48 h, mínimo 100 scans).
+- Limitação: a instrumentação desta change está apenas na branch
+  `feature/continuity-read-efficiency`; não houve deploy nem acesso ao NAS, e
+  não existem registros `msg="continuity pre-turn scan"` no daemon ativo.
+- Resultado: `N=0` registros na janela; **amostra insuficiente**; `p50`/`p95`
+  não calculados; `bytes_read=0`, `entries_read=0`, `truncated=0`, `errors=0`.
+- Reexecução do comando na mesma janela: mesma saída determinística
+  (`sample_status="amostra insuficiente"`). Nenhum dado live foi inventado.
+
+### Decisão (AUR-108)
+
+**Sem evidência para otimizar.** A amostra é insuficiente (`N=0`) e não mostra
+custo mensurável de latência, truncamento ou volume; `ReadHandoffConfirmation`
+e o comportamento atual permanecem inalterados, sem cache, redução de leitura,
+novo campo persistido ou mudança de protocolo. A coleta live permanece
+pendente para uma janela futura após deploy; qualquer otimização exige nova
+proposal com evidência suficiente.
 ## Privacy & redaction
 
 - All secrets (API keys, tokens, passwords) are redacted before storage

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -60,9 +61,18 @@ func (bc *BotController) rememberContinuityBeforeTurn(chatID int64, threadID int
 	hadEvidence := false
 	if scope, linkedSession, ok := bc.continuityNoticeScope(chatID, threadID, userID, isPrivateChat); ok {
 		sessionFile = linkedSession
-		if _, found, err := memorycontext.ReadHandoffConfirmation(sessionFile, scope); err == nil && found {
+		_, found, err, metrics := memorycontext.ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+		if err == nil && found {
 			hadEvidence = true
 		}
+		slog.Info("continuity pre-turn scan",
+			"duration_ms", metrics.DurationMs,
+			"bytes_read", metrics.BytesRead,
+			"entries_read", metrics.EntriesRead,
+			"truncated", metrics.Truncated,
+			"outcome", metrics.Outcome,
+			"errors", metrics.Errors,
+		)
 	}
 	bc.continuityMu.Lock()
 	bc.continuityTurnSeq++
