@@ -52,7 +52,7 @@ func TestReadHandoffConfirmationWithMetricsReportsOnlyAggregateScanData(t *testi
 	scope, project := newContinuityMetricsTestScope(t)
 	sessionFile := writeContinuitySession(t, project, "open-code")
 
-	confirmation, found, err, metrics := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	confirmation, found, metrics, err := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 	if err != nil || !found {
 		t.Fatalf("ReadHandoffConfirmationWithMetrics = %+v found=%v err=%v, want confirmed", confirmation, found, err)
 	}
@@ -81,7 +81,7 @@ func TestReadHandoffConfirmationWithMetricsTruncationIsUnknown(t *testing.T) {
 
 	assertTruncatedUnknown := func(t *testing.T, sessionFile string) ContinuityScanMetrics {
 		t.Helper()
-		confirmation, found, err, metrics := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+		confirmation, found, metrics, err := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 		if err == nil || found {
 			t.Fatalf("ReadHandoffConfirmationWithMetrics = %+v found=%v err=%v, want inconclusive error without confirmation", confirmation, found, err)
 		}
@@ -131,7 +131,7 @@ func TestReadHandoffConfirmationWithMetricsTruncationIsUnknown(t *testing.T) {
 
 func assertUnknownScanError(t *testing.T, sessionFile string, scope Scope) ContinuityScanMetrics {
 	t.Helper()
-	confirmation, found, err, metrics := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	confirmation, found, metrics, err := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 	if err == nil || found || confirmation.Project != "" || confirmation.Origin != "" {
 		t.Fatalf("ReadHandoffConfirmationWithMetrics = %+v found=%v err=%v, want inconclusive error", confirmation, found, err)
 	}
@@ -224,7 +224,7 @@ func TestReadHandoffConfirmationWithMetricsIsReadOnlyAndUncached(t *testing.T) {
 	sessionFile := writeContinuitySession(t, project, "")
 	infoBefore, bytesBefore := snapshotSessionFile(t, sessionFile)
 
-	confirmation, found, err, metrics := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	confirmation, found, metrics, err := ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 	if err != nil || found || confirmation.Project != "" || confirmation.Origin != "" {
 		t.Fatalf("first scan = %+v found=%v err=%v, want no evidence", confirmation, found, err)
 	}
@@ -234,7 +234,7 @@ func TestReadHandoffConfirmationWithMetricsIsReadOnlyAndUncached(t *testing.T) {
 	assertSessionUnchanged(t, sessionFile, infoBefore, bytesBefore)
 
 	appendHandoffEntry(t, sessionFile)
-	confirmation, found, err, metrics = ReadHandoffConfirmationWithMetrics(sessionFile, scope)
+	confirmation, found, metrics, err = ReadHandoffConfirmationWithMetrics(sessionFile, scope)
 	if err != nil || !found || confirmation.Project != "personal/aurelia" || confirmation.Origin != "open-code" {
 		t.Fatalf("second scan = %+v found=%v err=%v, want confirmed open-code", confirmation, found, err)
 	}
