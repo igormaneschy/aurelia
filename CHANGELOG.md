@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.3] - 2026-12-19
+
+### Changed
+- Migrate macOS client state, binaries, logs and socket to native Library directories.
+- Move NAS tunnel configuration to .env.nas.
+
+### Fixed
+- Handle installation paths containing spaces.
+- Preserve shell configuration during PATH updates.
+- Support BSD and GNU stat implementations.
+
 ## [0.70.2] - 2026-12-18
 
 ### Added
