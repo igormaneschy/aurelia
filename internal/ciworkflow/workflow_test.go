@@ -12,6 +12,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var gosecRules, actionSHA40RE = "gosec -include=G401,G402,G404,G501,G502,G503,G504,G505,G506,G507,G601,G602 ./...", regexp.MustCompile(`^[0-9a-f]{40}$`)
+
 func loadYAMLFile(t *testing.T, relPath string) (map[string]any, string) {
 	t.Helper()
 	full := filepath.Join(repoRoot(t), relPath)
@@ -232,7 +234,6 @@ func assertWorkflowPermissionsReadOnly(t *testing.T, wf map[string]any, label st
 
 func assertPinnedActions(t *testing.T, raw, label string) {
 	t.Helper()
-	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	for _, line := range strings.Split(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if !strings.HasPrefix(trimmed, "uses:") && !strings.HasPrefix(trimmed, "- uses:") {
@@ -249,7 +250,7 @@ func assertPinnedActions(t *testing.T, raw, label string) {
 			continue
 		}
 		parts := strings.SplitN(ref, "@", 2)
-		if len(parts) != 2 || !sha.MatchString(parts[1]) {
+		if len(parts) != 2 || !actionSHA40RE.MatchString(parts[1]) {
 			t.Errorf("%s: action %q is not pinned to a full 40-char SHA", label, ref)
 		}
 		if !strings.Contains(line, "#") {
@@ -684,7 +685,6 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 	if !regexp.MustCompile(`gosec@v\d+\.\d+\.\d+`).MatchString(gosecInstall) {
 		t.Errorf("gosec install must pin an exact version, got %q", gosecInstall)
 	}
-	const gosecRules = "gosec -include=G401,G402,G404,G501,G502,G503,G504,G505,G506,G507,G601,G602 ./..."
 	if gosecRun != gosecRules {
 		t.Errorf("gosec run = %q, want %q", gosecRun, gosecRules)
 	}

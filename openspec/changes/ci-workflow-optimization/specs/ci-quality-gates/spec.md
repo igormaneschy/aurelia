@@ -32,6 +32,21 @@ O CI SHALL ser definido por exatamente dois workflows no estado final: `ci.yml` 
 - **WHEN** os workflows são inspecionados estruturalmente
 - **THEN** todas as actions e ferramentas instaladas usam versões fixas e cada cache declara chaves por OS, versão da ferramenta e hash do lock correspondente; jobs Go podem incluir `~/go/pkg/mod` e `~/.cache/go-build`, e nenhum cache inclui `desktop-rune/target`, `dist/`, `node_modules`, scripts, segredos ou artefatos
 
+### Requirement: Legacy workflow security hardening preserves required checks
+Durante a migração, os três workflows legados `.github/workflows/ci.yml`, `.github/workflows/golangci-lint.yml` e `.github/workflows/govulncheck.yml` SHALL receber somente reforço de segurança: permissões mínimas somente leitura, checkout sem credenciais persistentes e pins SHA/ferramentas alinhados ao `ci-next.yml`. Os 11 checks obrigatórios SHALL preservar ids, nomes, contextos e cobertura, incluindo o `gosec -include` atual.
+
+#### Scenario: Only security hardening is allowed
+- **WHEN** um workflow legado é alterado durante a migração
+- **THEN** a alteração se limita a permissões mínimas somente leitura, `persist-credentials: false`, pins de action em SHA completo e versões exatas de ferramentas alinhadas ao `ci-next.yml`, preservando os ids, nomes visíveis e contextos dos 11 checks e o conjunto `gosec -include` inalterado
+
+#### Scenario: Structural acceptance of legacy hardening
+- **WHEN** os testes estruturais inspecionam os três workflows legados e o `ci-next.yml`
+- **THEN** verificam permissões mínimas somente leitura, ausência de permissão de escrita ou segredo de repositório, `persist-credentials: false` em todos os checkouts, todas as actions fixadas em SHA completo, versões exatas iguais às do `ci-next.yml` (Go 1.27.0 no lint; Go 1.27.5 nos demais jobs; golangci-lint v2.13.2; gosec v2.30.0; govulncheck v1.11.0; Node 26.14.0 onde aplicável) e os 11 checks legados com ids, nomes e contextos preservados e `gosec -include` exato; qualquer divergência reprova
+
+#### Scenario: Hardening cannot weaken coverage or change identities
+- **WHEN** uma alteração pretende remover, renomear, unir ou pular job legado, remover regra do `gosec -include` ou usar pin diferente do `ci-next.yml`
+- **THEN** a validação estrutural reprova e a alteração é bloqueada antes de novo PR interno
+
 ### Requirement: Go, bridge, Rune and IPC gates remain
 `ci.yml` SHALL manter testes Go com coverage e build, testes `-race` incluindo `internal/bridge`, typecheck/build/test do bridge com verificação de sincronia do bundle, e testes do Rune e do cliente IPC. Nenhum gate SHALL usar `continue-on-error`.
 
@@ -154,26 +169,42 @@ Durante a migração, o workflow temporário `ci-next.yml` SHALL definir todo jo
 - **THEN** o id e nome `ci-required` persistem, os ids finais substituem os `next-*` e não há id ou nome visível duplicado nos dois workflows restantes
 
 ### Requirement: Fork and untrusted checkout safety
-PRs de fork SHALL usar o evento `pull_request` e nunca `pull_request_target`, com checkout sem credenciais persistentes, permissões mínimas de leitura e nenhum segredo de repositório ou token com escrita. Conteúdo da PR SHALL ser tratado como não confiável, sem elevação de privilégio.
+PRs de fork SHALL usar `pull_request` e nunca `pull_request_target`, com token mínimo somente leitura, sem segredos de repositório, credenciais persistentes ou escrita. Conteúdo e checkout não confiáveis SHALL ser tratados como somente leitura, sem elevação. A permissão de criar forks é separada da execução de CI em PRs de fork, e a migração SHALL ficar bloqueada se a segurança não puder ser verificada, sem afirmá-la verificada.
 
 #### Scenario: Fork PR
 - **WHEN** uma PR de fork executa os workflows
-- **THEN** nenhum segredo de repositório é exposto, o token é somente leitura e nenhum step recebe permissão de escrita ou elevação
+- **THEN** o token é mínimo e somente leitura, nenhum segredo de repositório é exposto e nenhum step recebe permissão de escrita, elevação ou credenciais persistentes
 
 #### Scenario: Untrusted checkout
 - **WHEN** o código da PR é obtido no runner
-- **THEN** as credenciais não são persistidas no checkout e o código não é executado com token privilegiado
+- **THEN** nenhuma credencial é persistida no checkout, o checkout não confiável é tratado como somente leitura e o código não é executado com token privilegiado
+
+#### Scenario: Unverifiable security blocks migration
+- **WHEN** a segurança de PRs de fork ou de checkout não confiável não puder ser verificada
+- **THEN** a migração permanece bloqueada, sem troca de proteção, e a segurança não é afirmada como verificada
 
 #### Scenario: Own CI changed
 - **WHEN** a PR altera workflows ou scripts de CI
 - **THEN** a seleção é completa e a aprovação continua dependendo do resultado fail-closed de `ci-required` e da proteção de `scan`
 
+#### Scenario: Legacy workflow hardening safety
+- **WHEN** os três workflows legados são endurecidos para execução segura de PRs
+- **THEN** todos os checkouts usam `persist-credentials: false`, as permissões são mínimas somente leitura e nenhum segredo de repositório, escrita ou elevação é introduzido
+
 ### Requirement: Human review and preservation of protection settings
-CODEOWNERS sozinho SHALL NOT ser tratado como garantia de aprovação. Toda mudança em workflows ou scripts de CI SHALL exigir revisão humana explícita registrada antes do merge. Regras de revisão existentes e `enforce_admins` SHALL ser verificados e preservados antes, depois e no rollback, sem alteração de regras sem autorização específica.
+CODEOWNERS sozinho SHALL NOT ser garantia de aprovação. Toda mudança em workflows ou scripts de CI SHALL exigir revisão humana explícita registrada antes do merge para o SHA final exato, renovada após qualquer mudança; aprovação de SHA anterior SHALL NOT cobrir o SHA final. Regras de revisão e `enforce_admins` SHALL ser verificados e preservados antes, depois e no rollback, sem alteração sem autorização específica.
 
 #### Scenario: CI change review
 - **WHEN** uma PR altera `.github/**` ou scripts de seleção, agregação ou build TUI
 - **THEN** aprovação humana explícita de mantenedor é registrada antes do merge, e a presença em CODEOWNERS não é aceita como prova de aprovação
+
+#### Scenario: Final SHA review and renewal
+- **WHEN** uma PR de CI recebe aprovação humana e depois recebe novo commit ou mudança
+- **THEN** a aprovação válida é a registrada para o SHA final revisado e renovada após a mudança; aprovação de SHA anterior (como PR #110 em 76d6493 para o final 4eb40a2) não é suficiente e bloqueia merge e promoção
+
+#### Scenario: Local opt-out is not GitHub authorization
+- **WHEN** apenas o opt-out local `opencode.allowDirectMain` existe
+- **THEN** ele não autoriza proteção, revisão, promoção ou bypass no GitHub, e as regras de proteção e revisão do GitHub permanecem exigidas
 
 #### Scenario: Protection settings preserved
 - **WHEN** a migração ou a troca de proteção é preparada ou aplicada
@@ -199,35 +230,47 @@ A regra atual `_rules/verify-ci-before-merge.md` exige todos os checks verdes. A
 - **THEN** o merge e o avanço da migração permanecem bloqueados pela regra vigente
 
 ### Requirement: Migration without gaps or deadlock
-A migração SHALL preservar os 11 checks legados obrigatórios até os novos checks serem observados e aprovados em SHA real. A proteção SHALL mudar para `ci-required` + `scan` somente após autorização explícita específica, sem bypass; o gate de reativação SHALL ser explícito antes de qualquer evidência live envolvida, e o rollback SHALL restaurar checks, regras de revisão e `enforce_admins`.
+A migração SHALL preservar os 11 checks legados até os novos serem aprovados em SHA real e usar `ci-required` + `scan` somente com autorização separada, sem bypass. Promoção, troca de proteção e cleanup SHALL ser bloqueados sem evidência completa e aprovação humana no SHA final; reativação de workflow/regra pausada exige autorização própria, e a migração SHALL bloquear se a segurança de fork/checkout não for verificável. O rollback restaura checks, revisão e `enforce_admins`.
 
 #### Scenario: Migration order
 - **WHEN** a change é implementada
-- **THEN** os checks legados continuam disponíveis enquanto os novos checks executam com identidades `next-` e são verificados em SHA real, sem deadlock dos checks obrigatórios
+- **THEN** implementação e regressão locais são concluídas antes de abrir novo PR interno; os checks legados continuam disponíveis com ids, nomes e cobertura preservados enquanto os novos checks executam com identidades `next-` e são verificados em SHA real de PR interno, sem deadlock dos checks obrigatórios
 
 #### Scenario: Reactivation gate before live evidence
 - **WHEN** qualquer evidência live da migração for planejada
-- **THEN** o fork permanece desativado e qualquer reativação de fork ou regra pausada exige autorização explícita separada registrada antes dessa evidência, sem reativação durante a migração
+- **THEN** qualquer reativação de workflow/regra pausada exige autorização explícita separada registrada antes dessa evidência, nada é reativado durante a migração e a evidência live usa exclusivamente PRs internos do próprio repositório
 
 #### Scenario: Protection switch
-- **WHEN** a evidência em SHA real está registrada e a autorização específica é concedida
+- **WHEN** a evidência completa no SHA final exato do novo PR interno está registrada e a autorização explícita específica e separada é concedida
 - **THEN** a proteção passa a exigir `ci-required` e `scan`, sem bypass, preservando regras de revisão e `enforce_admins`, e sem remover os checks legados antes dessa troca
 
+#### Scenario: Promotion blocked without evidence
+- **WHEN** promoção, troca de proteção ou cleanup é tentado sem evidência completa no SHA final exato do novo PR interno, ou com evidência parcial, obsoleta ou de outro SHA, ou com aprovação humana apenas de SHA anterior (PR #110 em 76d6493 não cobre o final 4eb40a2)
+- **THEN** a promoção permanece bloqueada, sem alteração de proteção e sem cleanup
+
 #### Scenario: Separate reactivation
-- **WHEN** a reativação de fork ou de qualquer regra/workflow pausado é considerada
-- **THEN** há autorização explícita separada da troca de proteção e evidência do estado anterior e da segurança em fork
+- **WHEN** a reativação de qualquer workflow ou regra pausada é considerada
+- **THEN** há autorização explícita separada da troca de proteção, com evidência do estado anterior, e nada é reativado sem essa autorização
 
 #### Scenario: Rollback
 - **WHEN** um problema é detectado durante a migração
 - **THEN** proteção, regras de revisão, `enforce_admins` e workflows anteriores são restaurados antes da remoção definitiva, mantendo a cobertura legada e sem bypass
 
 ### Requirement: Evidence and structural validation
-Antes da promoção, a validação SHALL registrar evidência reproduzível em SHA real: cobertura equivalente, checks verdes identificados por workflow + nome + SHA, contagem de jobs/runner e caminho crítico. Testes estruturais SHALL verificar workflows, pins, seleção conservadora, alvos TUI explícitos e agregador fail-closed. Nenhum ganho de parede ou financeiro SHALL ser afirmado sem medição.
+Antes da promoção, a validação SHALL registrar evidência reproduzível no SHA final do novo PR interno: cobertura equivalente, checks verdes por workflow + nome + SHA, jobs/runner e caminho crítico. Testes estruturais SHALL verificar workflows, pins, seleção conservadora, alvos TUI explícitos, agregador fail-closed e reforço de segurança dos três legados. Evidência ausente, parcial, obsoleta ou de outro SHA SHALL bloquear a promoção; nenhum ganho não medido SHALL ser afirmado.
 
 #### Scenario: Recorded evidence
 - **WHEN** a evidência de validação é registrada
 - **THEN** inclui SHA real, mapa workflow + nome + SHA dos checks novos e legados, jobs/runner e parede observados, sem afirmar ganho não medido ou ganho mínimo
 
+#### Scenario: Complete evidence precondition
+- **WHEN** a promoção é avaliada
+- **THEN** o registro contém o SHA final exato do novo PR interno, mapa workflow + nome + SHA dos 11 checks legados e novos checks verdes, resultados locais de implementação/regressão concluídos antes do PR, contagem de jobs/runner e parede observados, aprovação humana registrada para esse mesmo SHA final e renovada após qualquer mudança, e limitações explícitas; qualquer campo ausente, parcial ou de outro SHA bloqueia a promoção
+
+#### Scenario: Stale approval or mismatched evidence blocks promotion
+- **WHEN** a evidência ou aprovação humana pertence a SHA anterior (por exemplo a aprovação do PR #110 em 76d6493 para o SHA final 4eb40a2)
+- **THEN** a promoção, a troca de proteção e o cleanup permanecem bloqueados
+
 #### Scenario: Structural tests
 - **WHEN** os testes estruturais executam
-- **THEN** verificam dois workflows finais, prefixos `next-` do staging, unicidade de ids/nomes, `scan` único, quatro jobs TUI explícitos com alvos únicos e lógica comum, ausência/duplicação de alvo, agregador com resultados TUI individuais, fixtures de IPC Rust/manifests, permissões de fork, revisão/proteção e cenários fail-closed
+- **THEN** verificam dois workflows finais, prefixos `next-` do staging, unicidade de ids/nomes, `scan` único, quatro jobs TUI explícitos com alvos únicos e lógica comum, ausência/duplicação de alvo, agregador com resultados TUI individuais, fixtures de IPC Rust/manifests, permissões de fork, revisão/proteção, reforço de segurança dos três workflows legados com permissões mínimas, `persist-credentials: false`, pins SHA/ferramentas alinhados ao `ci-next.yml`, 11 checks e `gosec -include` preservados, e cenários fail-closed
