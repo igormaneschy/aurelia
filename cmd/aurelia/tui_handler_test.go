@@ -50,6 +50,15 @@ func (e *testEmit) count() int {
 func testApp(t *testing.T) (*app, context.Context, func()) {
 	t.Helper()
 
+	// Isolate HOME so runtime.New() and DesktopTempDir() never touch the
+	// caller's real ~/.aurelia when AURELIA_HOME is unset. Explicit
+	// AURELIA_HOME fixtures still take precedence in runtime.New().
+	home := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	t.Setenv("HOME", home)
+
 	dir := t.TempDir()
 
 	bindings, err := projectbinding.NewSQLiteStore(filepath.Join(dir, "bindings.db"))
@@ -791,6 +800,48 @@ func TestTUIHandler_ImageOnlySendBypassesEmptyMessage(t *testing.T) {
 	// We expect at least an ack event.
 	if te.count() == 0 {
 		t.Fatal("expected at least an ack event")
+	}
+}
+
+func TestTUIHandler_ImageOnlySendIsolatesHomeFromTestHarness(t *testing.T) {
+	originalHome := os.Getenv("HOME")
+	originalAureliaHome, hadAureliaHome := os.LookupEnv("AURELIA_HOME")
+	if err := os.Unsetenv("AURELIA_HOME"); err != nil {
+		t.Fatalf("unset AURELIA_HOME: %v", err)
+	}
+	t.Cleanup(func() {
+		if hadAureliaHome {
+			_ = os.Setenv("AURELIA_HOME", originalAureliaHome)
+		} else {
+			_ = os.Unsetenv("AURELIA_HOME")
+		}
+	})
+
+	originalLeak := filepath.Join(originalHome, ".aurelia", "tmp", "desktop", "-9000001")
+	_, leakBeforeErr := os.Stat(originalLeak)
+
+	a, ctx, cleanup := testApp(t)
+	defer cleanup()
+
+	isolatedHome := os.Getenv("HOME")
+	if isolatedHome == "" || isolatedHome == originalHome {
+		t.Fatalf("testApp did not isolate HOME: got %q, original %q", isolatedHome, originalHome)
+	}
+	root, err := allowedDownloadRoot(ctx, a, ipc.ReservedTUIChatID, 0)
+	if err != nil {
+		t.Fatalf("allowedDownloadRoot: %v", err)
+	}
+	want := filepath.Join(isolatedHome, ".aurelia", "tmp", "desktop", "-9000001")
+	if root != want {
+		t.Fatalf("desktop temp root = %q, want %q", root, want)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("desktop temp root not created under isolated HOME: %v", err)
+	}
+	if os.IsNotExist(leakBeforeErr) {
+		if _, err := os.Stat(originalLeak); !os.IsNotExist(err) {
+			t.Fatalf("test harness created desktop temp dir under original HOME: %s", originalLeak)
+		}
 	}
 }
 

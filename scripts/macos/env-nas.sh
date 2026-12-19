@@ -7,10 +7,13 @@
 # values are charset-checked before being printed.
 #
 # With --legacy-fallback, when the new file is absent the pre-migration
-# ~/.aurelia/nas-tunnel.env is validated with the same rules, its host/user/
-# remote values are preserved, and its local socket is remapped to the new
-# ~/Library/Caches/Aurelia/nas.sock. The fallback is never used when the new
-# file exists, and an existing incomplete/invalid file fails closed.
+# ~/.aurelia/nas-tunnel.env is validated with the same rules and its
+# host/user/remote values are preserved. Stored local socket defaults from
+# v0.70.3 (~/Library/Caches/Aurelia/nas.sock) and the legacy layout
+# (~/.aurelia/nas.sock) are migrated to the persistent default
+# ~/Library/Application Support/Aurelia/nas.sock; custom paths are unchanged.
+# The fallback is never used when the new file exists, and an existing
+# incomplete/invalid file fails closed.
 set -eu
 
 usage() {
@@ -42,13 +45,16 @@ case "$ACTION:$KEY" in
     get:*) die "unsupported key: $KEY" ;;
 esac
 
-USING_LEGACY=0
+home_dir="${HOME:?HOME is not set}"
+aurelia_socket_default="$home_dir/Library/Application Support/Aurelia/nas.sock"
+aurelia_socket_old_caches="$home_dir/Library/Caches/Aurelia/nas.sock"
+aurelia_socket_old_legacy="$home_dir/.aurelia/nas.sock"
+
 if [ "$LEGACY_FALLBACK" = 1 ]; then
     if [ ! -e "$FILE" ] && [ ! -L "$FILE" ]; then
-        legacy="${AURELIA_LEGACY_ENV_FILE:-${HOME:?HOME is not set}/.aurelia/nas-tunnel.env}"
+        legacy="${AURELIA_LEGACY_ENV_FILE:-$home_dir/.aurelia/nas-tunnel.env}"
         if [ -e "$legacy" ] || [ -L "$legacy" ]; then
             FILE="$legacy"
-            USING_LEGACY=1
         fi
     fi
 fi
@@ -120,7 +126,16 @@ while IFS= read -r line || [ -n "$line" ]; do
                 *) die "$key must be an absolute path in $FILE" ;;
             esac
             case "$value" in
-                *[!A-Za-z0-9_./-]*) die "invalid path for $key in $FILE" ;;
+                *[!A-Za-z0-9_./-]*)
+                    # The macOS persistent default has one space in
+                    # "Application Support". Accept only that exact path; all
+                    # other values keep the strict no-space path charset.
+                    if [ "$key" = AURELIA_NAS_LOCAL_SOCKET ] && [ "$value" = "$aurelia_socket_default" ]; then
+                        :
+                    else
+                        die "invalid path for $key in $FILE"
+                    fi
+                    ;;
             esac
             case "/$value/" in
                 */../*) die "path traversal not allowed in $key" ;;
@@ -151,10 +166,11 @@ if [ -n "$missing" ]; then
     die "incomplete env file: $FILE (missing:$missing)"
 fi
 
-if [ "$USING_LEGACY" = 1 ]; then
-    # Approved migration: the legacy local socket is replaced by the short
-    # Caches path; host/user/remote remain preserved.
-    local="${HOME:?HOME is not set}/Library/Caches/Aurelia/nas.sock"
+# Migrate only stored default socket locations (v0.70.3 Caches and the
+# pre-migration ~/.aurelia default). Custom paths, Linux/NAS remote sockets
+# and temporary Caches paths are never rewritten.
+if [ "$local" = "$aurelia_socket_old_caches" ] || [ "$local" = "$aurelia_socket_old_legacy" ]; then
+    local="$aurelia_socket_default"
 fi
 
 [ "$ACTION" = check ] && exit 0

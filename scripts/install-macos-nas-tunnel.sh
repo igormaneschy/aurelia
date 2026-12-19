@@ -13,7 +13,7 @@ TARGET="$TARGET_DIR/aurelia-nas-tunnel"
 HELPER_TARGET="$TARGET_DIR/aurelia-env-nas"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/Library/Logs/Aurelia"
-LOCAL_SOCKET_DEFAULT="$HOME/Library/Caches/Aurelia/nas.sock"
+LOCAL_SOCKET_DEFAULT="$HOME/Library/Application Support/Aurelia/nas.sock"
 
 usage() {
     echo "usage: $0 [--uninstall]" >&2
@@ -64,6 +64,7 @@ case "${1:-}" in
         local_socket="$(env_nas_get_tolerant AURELIA_NAS_LOCAL_SOCKET)"
         [ -n "$local_socket" ] && remove_socket "$local_socket"
         remove_socket "$LOCAL_SOCKET_DEFAULT"
+        remove_socket "$HOME/Library/Caches/Aurelia/nas.sock"
         remove_socket "$HOME/.aurelia/nas.sock"
         echo "removed $LABEL"
         exit 0

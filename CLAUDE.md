@@ -33,7 +33,7 @@ validated helper (legacy `~/.aurelia/nas-tunnel.env` fallback only during
 transition; override with `NASH=<host> NAS_USER=<user>`). Mac client binaries
 and state live under `~/Library/Application Support/Aurelia`, logs under
 `~/Library/Logs/Aurelia`, and the NAS tunnel socket is
-`~/Library/Caches/Aurelia/nas.sock`; the NAS daemon keeps its state under
+`~/Library/Application Support/Aurelia/nas.sock`; the NAS daemon keeps its state under
 `/home/<nas-user>/.aurelia`. If `bridge/index.ts` changed, run `make bridge`
 first. There is no local deploy target and no auto-deploy hook.
 

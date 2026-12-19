@@ -297,11 +297,12 @@ excluded from agent file access wherever the runtime allows it.
 
 > **2026-12-19 macOS client path migration:** macOS clients now use the standard
 > Library layout described in sections 15.2/16.2:
-> `~/Library/Application Support/Aurelia` (binaries/state),
-> `~/Library/Logs/Aurelia` (logs), `~/Library/Caches/Aurelia/nas.sock` (NAS
-> tunnel socket), and `~/aurelia/.env.nas` (tunnel settings). The Mac rows
-> above record the 2026-12-09 snapshot; NAS daemon state remains under
-> `/home/<nas-user>/.aurelia`.
+> `~/Library/Application Support/Aurelia` (binaries/state and the persistent
+> `nas.sock` NAS tunnel socket), `~/Library/Logs/Aurelia` (logs), and
+> `~/aurelia/.env.nas` (tunnel settings; stored v0.70.3 Caches defaults and
+> legacy `~/.aurelia` defaults migrate to the persistent socket, custom paths
+> are preserved). The Mac rows above record the 2026-12-09 snapshot; NAS
+> daemon state remains under `/home/<nas-user>/.aurelia`.
 
 The provider/model test used the existing NAS `deepseek` credential. The
 `opencode-go` key remains an open decision; the current runtime uses the
@@ -567,10 +568,12 @@ preserved). The old flat `~/Aurelia/topics` root is empty and no longer used.
 
 The Mac desktop client talks to the NAS daemon through an SSH **streamlocal**
 tunnel, not a TCP port. On macOS the tunnel exposes the NAS Unix socket at
-`~/Library/Caches/Aurelia/nas.sock` (short enough for the ~104-byte `sun_path`
-limit; directory 700, socket 600). macOS clients use this path directly; the
-old `~/.aurelia/nas.sock` and `~/.aurelia/nas-tunnel.enabled` marker are
-legacy transition state only. The NAS/Linux daemon still binds
+`~/Library/Application Support/Aurelia/nas.sock` (64 bytes for a typical home,
+below the ~104-byte `sun_path` limit; directory 700, socket 600). macOS clients
+use this path directly; stored v0.70.3 Caches defaults and the old
+`~/.aurelia/nas.sock` default migrate to it in the validated env helper while
+custom paths are preserved, and `~/.aurelia/nas-tunnel.enabled` is legacy
+transition state only. The NAS/Linux daemon still binds
 `/home/<nas-user>/.aurelia/aurelia.sock`; there is no Mac local daemon.
 
 ### 15.1 NAS sshd
@@ -624,8 +627,8 @@ This installs:
 - `~/aurelia/.env.nas` — host/socket settings (`0600`, git-ignored);
 - `~/Library/Logs/Aurelia/nas-tunnel.log` — wrapper log
   (`nas-tunnel.launchd.log` holds launchd stdout/stderr);
-- `~/Library/Caches/Aurelia/nas.sock` — local end of the tunnel (mode 600 in
-  a 700 directory).
+- `~/Library/Application Support/Aurelia/nas.sock` — persistent local end of
+  the tunnel (mode 600 in a 700 directory).
 
 macOS clients no longer create or require the legacy
 `~/.aurelia/nas-tunnel.enabled` marker. When the new config file is absent, the
@@ -678,7 +681,7 @@ currently empty, so the implicit DM is used.
 
 ```bash
 launchctl print gui/$(id -u)/com.aurelia.nas-tunnel | sed -n '1,40p'
-ls -l ~/Library/Caches/Aurelia/nas.sock   # srw-------
+ls -l "$HOME/Library/Application Support/Aurelia/nas.sock"   # srw-------
 tail -f ~/Library/Logs/Aurelia/nas-tunnel.log
 ```
 
@@ -832,9 +835,9 @@ launchctl print gui/$(id -u)/com.aurelia.nas-tunnel
 tail -f ~/Library/Logs/Aurelia/nas-tunnel.log
 ```
 
-`~/Library/Caches/Aurelia/nas.sock` exists only while the tunnel is up.
-macOS clients use it directly (the old `~/.aurelia` marker/path is transition
-state only). If the app shows offline after a wake/network change, wait for
+`~/Library/Application Support/Aurelia/nas.sock` exists only while the tunnel
+is up. macOS clients use it directly (the old `~/.aurelia` marker/path is
+transition state only). If the app shows offline after a wake/network change, wait for
 launchd to reconnect and use the app's refresh action; the socket is recreated
 automatically. Remove the tunnel before re-enabling a local daemon (legacy
 guard; the Mac has no daemon).

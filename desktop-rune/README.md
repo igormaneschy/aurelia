@@ -165,7 +165,7 @@ Roda antes de montar a UI.
 Resolução do socket (`IpcClient::default_path`):
 
 1. `AURELIA_IPC_SOCKET` (caminho explícito);
-2. no macOS, `~/Library/Caches/Aurelia/nas.sock` (túnel NAS; caminho curto);
+2. no macOS, `~/Library/Application Support/Aurelia/nas.sock` (túnel NAS; persistente, 64 bytes num home típico);
 3. fora do macOS, `~/.aurelia/nas.sock` quando existe o marcador `~/.aurelia/nas-tunnel.enabled`, senão `~/.aurelia/aurelia.sock` (daemon local).
 
 `user_id` = `AURELIA_IPC_USER_ID` ou 0 (o daemon resolve a persona canônica). Cada request usa
@@ -245,7 +245,7 @@ Backlog priorizado vindo da auditoria do client atual (nada disto está implemen
 
 - ⌘K command palette.
 - Esc consistente e focus trap em diálogos.
-- Banner offline sem `launchctl` obsoleto: checar `~/Library/Caches/Aurelia/nas.sock` + retry.
+- Banner offline sem `launchctl` obsoleto: checar `~/Library/Application Support/Aurelia/nas.sock` + retry.
 - Botão "ir para o fim" no transcript.
 - Retry de mensagem falhada (sem deixar bolha fantasma).
 - Copiar mensagem / copiar código.

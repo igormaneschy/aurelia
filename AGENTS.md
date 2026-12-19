@@ -118,7 +118,7 @@ Makefile target for it and doing so never reaches the Telegram bot.
 Mac client paths differ from NAS daemon state: Mac binaries and client state
 live under `~/Library/Application Support/Aurelia` (the `aurelia-tui` wrapper
 also in `~/bin`), logs under `~/Library/Logs/Aurelia`, the NAS tunnel socket
-is `~/Library/Caches/Aurelia/nas.sock`, and tunnel settings are in
+is `~/Library/Application Support/Aurelia/nas.sock`, and tunnel settings are in
 `~/aurelia/.env.nas` (mode 600). The NAS daemon keeps its state in
 `/home/<nas-user>/.aurelia`; `~/.aurelia` daemon paths refer to that NAS account.
 
