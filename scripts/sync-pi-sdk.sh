@@ -25,7 +25,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRIDGE_DIR="${REPO_ROOT}/bridge"
 REPO_MANIFEST="${BRIDGE_DIR}/package.json"
 GO_PIN_FILE="${REPO_ROOT}/internal/bridge/pi_sdk.go"
-DAEMON_SDK_MANIFEST="${HOME}/.aurelia/bridge/node_modules/@earendil-works/pi-coding-agent/package.json"
+if [[ -n "${AURELIA_DAEMON_SDK_MANIFEST:-}" ]]; then
+	DAEMON_SDK_MANIFEST="${AURELIA_DAEMON_SDK_MANIFEST}"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+	DAEMON_SDK_MANIFEST="${HOME}/Library/Application Support/Aurelia/bridge/node_modules/@earendil-works/pi-coding-agent/package.json"
+else
+	DAEMON_SDK_MANIFEST="${HOME}/.aurelia/bridge/node_modules/@earendil-works/pi-coding-agent/package.json"
+fi
 
 SDK_MANIFEST_REL="@earendil-works/pi-coding-agent/package.json"
 PI_PACKAGES=("@earendil-works/pi-ai" "@earendil-works/pi-coding-agent")

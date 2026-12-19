@@ -4,17 +4,17 @@
 # Idempotent: safe to re-run. Existing plist is overwritten and the service
 # is rebootstrapped so it picks up any plist changes.
 #
-# Paths follow the convention used by ~/bin/aurelia:
+# Paths follow the macOS client layout:
 #   plist   → ~/Library/LaunchAgents/com.aurelia.agent.plist
-#   binary  → ~/.aurelia/bin/aurelia
-#   logs    → ~/.aurelia/logs/
+#   binary  → ~/Library/Application Support/Aurelia/bin/aurelia
+#   logs    → ~/Library/Logs/Aurelia/
 
 set -euo pipefail
 
 LABEL="com.aurelia.agent"
 PLIST_DEST="$HOME/Library/LaunchAgents/${LABEL}.plist"
-BINARY="$HOME/.aurelia/bin/aurelia"
-LOG_DIR="$HOME/.aurelia/logs"
+BINARY="$HOME/Library/Application Support/Aurelia/bin/aurelia"
+LOG_DIR="$HOME/Library/Logs/Aurelia"
 DOMAIN="gui/$(id -u)"
 SERVICE="${DOMAIN}/${LABEL}"
 

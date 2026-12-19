@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
 )
 
 const tuiPrefsFileMode os.FileMode = 0o600
@@ -15,11 +17,11 @@ type TUIPrefs struct {
 }
 
 func defaultTUIPrefsPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	dir, err := clientpaths.StateDir()
+	if err != nil || dir == "" {
 		return ""
 	}
-	return filepath.Join(home, ".aurelia", "tui_prefs.json")
+	return filepath.Join(dir, "tui_prefs.json")
 }
 
 // LoadTUIPrefs reads saved TUI preferences. Missing or invalid files return zero prefs.

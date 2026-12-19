@@ -10,8 +10,17 @@
 set -eu
 
 LOCAL_BIN="${1:-}"
-HOST="${2:-${AURELIA_NAS_HOST:-aurelia-nas}}"
-NAS_USER="${3:-${AURELIA_NAS_USER:-aurelia}}"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+file_host=""
+file_user=""
+if [ "$(uname -s)" = "Darwin" ] && [ -f "${SCRIPT_DIR}/macos/env-nas.sh" ]; then
+    ENV_NAS_FILE="${AURELIA_ENV_FILE:-${HOME}/aurelia/.env.nas}"
+    sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --check
+    file_host="$(sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --get AURELIA_NAS_HOST)"
+    file_user="$(sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --get AURELIA_NAS_USER)"
+fi
+HOST="${2:-${AURELIA_NAS_HOST:-${file_host:-aurelia-nas}}}"
+NAS_USER="${3:-${AURELIA_NAS_USER:-${file_user:-aurelia}}}"
 
 if [ -z "$LOCAL_BIN" ] || [ ! -f "$LOCAL_BIN" ]; then
     echo "usage: $0 <linux-amd64-binary> [ssh-host] [nas-user]" >&2

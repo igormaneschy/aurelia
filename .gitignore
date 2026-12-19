@@ -24,6 +24,8 @@ go.work
 .env
 .env.local
 .env.*
+# Mac NAS tunnel config (must stay private and git-ignored)
+.env.nas
 !.env.example
 
 # Database

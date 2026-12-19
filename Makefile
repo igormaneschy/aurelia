@@ -2,13 +2,52 @@
 # The only daemon runtime is the NAS systemd user unit; see docs/NAS_OPERATIONS.md.
 # No local daemon is installed or managed from this Makefile.
 
-BINARY        := $(HOME)/.aurelia/bin/aurelia
+UNAME_S := $(shell uname -s)
+
+# Directories are explicit variables rather than $(dir ...): make's dir
+# function splits its argument on whitespace, breaking HOME paths that contain
+# spaces (including "Application Support").
+ifeq ($(UNAME_S),Darwin)
+MAC_APP_SUPPORT    := $(HOME)/Library/Application Support/Aurelia
+MAC_CACHES         := $(HOME)/Library/Caches/Aurelia
+BIN_DIR            := $(MAC_APP_SUPPORT)/bin
+BINARY             := $(BIN_DIR)/aurelia
+TUI_BINARY         := $(BIN_DIR)/aurelia-tui
+LINUX_BINARY_DIR   := $(MAC_CACHES)
+LINUX_BINARY       := $(LINUX_BINARY_DIR)/aurelia-linux-amd64
+KEYCHAIN_PASS_FILE := $(MAC_APP_SUPPORT)/codesign-pass
+else
+BIN_DIR            := $(HOME)/.aurelia/bin
+BINARY             := $(BIN_DIR)/aurelia
+TUI_BINARY         := $(BIN_DIR)/aurelia-tui
+LINUX_BINARY_DIR   := $(BIN_DIR)
+LINUX_BINARY       := $(LINUX_BINARY_DIR)/aurelia-linux-amd64
+KEYCHAIN_PASS_FILE := $(HOME)/.aurelia/codesign-pass
+endif
+
 TMP_BINARY    := $(BINARY).new
 PKG           := ./cmd/aurelia
 
-TUI_BINARY    := $(HOME)/.aurelia/bin/aurelia-tui
 TUI_PKG       := ./cmd/aurelia-tui
 TUI_TMP       := $(TUI_BINARY).new
+
+# NAS connection settings. On macOS values are parsed from ~/aurelia/.env.nas
+# (or AURELIA_ENV_FILE) by a validated helper, never included/executed by make;
+# when the new file is absent, a validated legacy ~/.aurelia/nas-tunnel.env
+# is used only for the transition. Explicit environment/command-line values
+# take precedence.
+ifeq ($(UNAME_S),Darwin)
+ENV_NAS_FILE ?= $(if $(AURELIA_ENV_FILE),$(AURELIA_ENV_FILE),$(HOME)/aurelia/.env.nas)
+ENV_NAS_HELPER := $(CURDIR)/scripts/macos/env-nas.sh
+ENV_NAS_ERROR := $(shell sh "$(ENV_NAS_HELPER)" --file "$(ENV_NAS_FILE)" --legacy-fallback --check 2>&1)
+ifneq ($(strip $(ENV_NAS_ERROR)),)
+$(error $(ENV_NAS_ERROR))
+endif
+AURELIA_NAS_HOST ?= $(shell sh "$(ENV_NAS_HELPER)" --file "$(ENV_NAS_FILE)" --legacy-fallback --get AURELIA_NAS_HOST)
+AURELIA_NAS_USER ?= $(shell sh "$(ENV_NAS_HELPER)" --file "$(ENV_NAS_FILE)" --legacy-fallback --get AURELIA_NAS_USER)
+else
+-include $(HOME)/.aurelia/nas-tunnel.env
+endif
 
 .PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
 
@@ -37,8 +76,8 @@ help:
 # --- Build ---
 
 build:
-	mkdir -p $(dir $(BINARY))
-	go build -o $(BINARY) $(PKG)
+	mkdir -p "$(BIN_DIR)"
+	go build -o "$(BINARY)" $(PKG)
 
 # Atomic build: write to .new then rename so a running daemon never sees a
 # half-written file. On macOS the running process keeps its mmap of the old
@@ -48,17 +87,17 @@ build:
 # certificate exists) so that TCC permissions survive rebuilds. Without a
 # stable code identity, each new binary triggers macOS permission prompts.
 install:
-	mkdir -p $(dir $(BINARY))
-	go build -o $(TMP_BINARY) $(PKG)
-	mv $(TMP_BINARY) $(BINARY)
+	mkdir -p "$(BIN_DIR)"
+	go build -o "$(TMP_BINARY)" $(PKG)
+	mv "$(TMP_BINARY)" "$(BINARY)"
 	$(MAKE) sign
 	$(MAKE) install-path
 
 # --- TUI Build ---
 
 tui:
-	mkdir -p $(dir $(TUI_BINARY))
-	go build -o $(TUI_BINARY) $(TUI_PKG)
+	mkdir -p "$(BIN_DIR)"
+	go build -o "$(TUI_BINARY)" $(TUI_PKG)
 
 TUI_DIST := dist/aurelia-tui
 
@@ -71,9 +110,9 @@ tui-all:
 
 # Atomic build: same .new → mv pattern as install to avoid half-written files.
 install-tui: install-path
-	mkdir -p $(dir $(TUI_BINARY))
-	go build -o $(TUI_TMP) $(TUI_PKG)
-	mv $(TUI_TMP) $(TUI_BINARY)
+	mkdir -p "$(BIN_DIR)"
+	go build -o "$(TUI_TMP)" $(TUI_PKG)
+	mv "$(TUI_TMP)" "$(TUI_BINARY)"
 
 # --- Desktop (Rune) ---
 
@@ -146,19 +185,17 @@ check-pi-sdk:
 # `make deploy` cross-compiles the Linux daemon, uploads it over SSH with an
 # atomic .new -> mv swap and restarts the user unit. Host/user come from the
 # desktop tunnel config; override with `NASH=... NAS_USER=... make deploy`.
-LINUX_BINARY := $(HOME)/.aurelia/bin/aurelia-linux-amd64
--include $(HOME)/.aurelia/nas-tunnel.env
 NASH ?= $(or $(AURELIA_NAS_HOST),aurelia-nas)
 NAS_USER ?= $(or $(AURELIA_NAS_USER),aurelia)
 
 deploy:
 	@chmod +x scripts/deploy-nas.sh
-	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o $(LINUX_BINARY) $(PKG)
+	mkdir -p "$(LINUX_BINARY_DIR)"
+	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$(LINUX_BINARY)" $(PKG)
 	@./scripts/deploy-nas.sh "$(LINUX_BINARY)" "$(NASH)" "$(NAS_USER)"
 
 CERT_NAME := Aurelia Dev
 KEYCHAIN_PATH := $(HOME)/Library/Keychains/aurelia-codesign.keychain-db
-KEYCHAIN_PASS_FILE := $(HOME)/.aurelia/codesign-pass
 
 # sign — codesign the binary so macOS TCC permissions persist across rebuilds.
 # Uses a self-signed "Aurelia Dev" certificate if available, otherwise

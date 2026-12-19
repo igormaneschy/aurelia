@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -70,16 +71,20 @@ func TestIsDefaultTUISession(t *testing.T) {
 }
 
 func TestDefaultSocketPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AURELIA_IPC_SOCKET", "/custom/client-override.sock")
+
 	path, err := DefaultSocketPath()
 	if err != nil {
 		t.Fatalf("DefaultSocketPath() returned error: %v", err)
 	}
 
-	if !strings.HasSuffix(path, "/.aurelia/aurelia.sock") {
-		t.Errorf("expected path to end with /.aurelia/aurelia.sock, got %q", path)
+	want := filepath.Join(home, ".aurelia", "aurelia.sock")
+	if path != want {
+		t.Fatalf("daemon bind DefaultSocketPath() = %q, want %q", path, want)
 	}
-
-	if !strings.HasPrefix(path, "/") {
+	if !filepath.IsAbs(path) {
 		t.Errorf("expected absolute path, got %q", path)
 	}
 }

@@ -4,16 +4,18 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
 )
 
 const inputHistoryFileMode os.FileMode = 0o600
 
 func defaultInputHistoryPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	dir, err := clientpaths.StateDir()
+	if err != nil || dir == "" {
 		return ""
 	}
-	return filepath.Join(home, ".aurelia", "tui_history.json")
+	return filepath.Join(dir, "tui_history.json")
 }
 
 func loadInputHistory(path string) []string {

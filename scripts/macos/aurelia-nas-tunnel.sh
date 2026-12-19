@@ -6,19 +6,41 @@ umask 077
 
 HOME="${HOME:?HOME is not set}"
 
-ENV_FILE="$HOME/.aurelia/nas-tunnel.env"
-if [ -f "$ENV_FILE" ]; then
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
+SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ENV_HELPER=""
+for candidate in "$SELF_DIR/aurelia-env-nas" "$SELF_DIR/env-nas.sh"; do
+    if [ -f "$candidate" ]; then
+        ENV_HELPER="$candidate"
+        break
+    fi
+done
+if [ -z "$ENV_HELPER" ]; then
+    echo "aurelia-nas-tunnel: env helper not found next to $0" >&2
+    exit 1
 fi
 
-NAS_HOST="${AURELIA_NAS_HOST:-aurelia-nas}"
-NAS_USER="${AURELIA_NAS_USER:-aurelia}"
-LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-$HOME/.aurelia/nas.sock}"
-REMOTE_SOCKET="${AURELIA_NAS_REMOTE_SOCKET:-/home/$NAS_USER/.aurelia/aurelia.sock}"
-LOG="$HOME/.aurelia/logs/nas-tunnel.log"
+ENV_FILE="${AURELIA_ENV_FILE:-$HOME/aurelia/.env.nas}"
+env_nas_get() {
+    /bin/sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --get "$1"
+}
 
-/bin/mkdir -p "$HOME/.aurelia/logs" "$(/usr/bin/dirname "$LOCAL_SOCKET")"
+/bin/sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --check
+file_host="$(env_nas_get AURELIA_NAS_HOST)"
+file_user="$(env_nas_get AURELIA_NAS_USER)"
+file_remote="$(env_nas_get AURELIA_NAS_REMOTE_SOCKET)"
+file_local="$(env_nas_get AURELIA_NAS_LOCAL_SOCKET)"
+NAS_HOST="${AURELIA_NAS_HOST:-${file_host:-aurelia-nas}}"
+NAS_USER="${AURELIA_NAS_USER:-${file_user:-aurelia}}"
+LOCAL_SOCKET="${AURELIA_NAS_LOCAL_SOCKET:-${file_local:-$HOME/Library/Caches/Aurelia/nas.sock}}"
+REMOTE_SOCKET="${AURELIA_NAS_REMOTE_SOCKET:-${file_remote:-/home/$NAS_USER/.aurelia/aurelia.sock}}"
+LOG_DIR="$HOME/Library/Logs/Aurelia"
+LOG="$LOG_DIR/nas-tunnel.log"
+
+/bin/mkdir -p "$LOG_DIR" "$(/usr/bin/dirname "$LOCAL_SOCKET")"
+/bin/chmod 700 "$LOG_DIR"
+if [ "$LOCAL_SOCKET" = "$HOME/Library/Caches/Aurelia/nas.sock" ]; then
+    /bin/chmod 700 "$(/usr/bin/dirname "$LOCAL_SOCKET")"
+fi
 if [ -f "$LOG" ] && [ "$(/usr/bin/wc -c <"$LOG")" -gt 1048576 ]; then
     /bin/mv -f "$LOG" "$LOG.1"
 fi
@@ -26,11 +48,15 @@ fi
 /bin/chmod 600 "$LOG"
 exec >>"$LOG" 2>&1
 
-# The local daemon, when running, owns ~/.aurelia/aurelia.sock. The NAS tunnel
-# uses a separate socket, but refuse to start if a local daemon is active so a
-# stale forward can never be mistaken for local state.
+# A local daemon, if one is running, owns its own socket. The NAS tunnel uses
+# a separate socket under Library/Caches, but refuse to start if a local
+# daemon is active so a stale forward can never be mistaken for local state.
 if /usr/bin/pgrep -x aurelia >/dev/null 2>&1; then
     echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) local aurelia daemon is running; refusing to replace $LOCAL_SOCKET"
+    exit 1
+fi
+if [ -L "$LOCAL_SOCKET" ]; then
+    echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) refusing symlink socket path: $LOCAL_SOCKET"
     exit 1
 fi
 if [ -S "$LOCAL_SOCKET" ]; then

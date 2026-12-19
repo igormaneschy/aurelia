@@ -12,6 +12,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/igormaneschy/aurelia/internal/clientpaths"
 )
 
 // clipboardTimeout is the maximum time to wait for a clipboard subprocess.
@@ -21,6 +23,16 @@ var clipboardTimeout = 10 * time.Second
 // Exposed as a variable so tests can inject a pre-cancelled context.
 var clipboardNewContext = func() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), clipboardTimeout)
+}
+
+// createClipboardTempFile creates a private clipboard temp file. On macOS the
+// file lives under ~/Library/Caches/Aurelia; elsewhere the OS temp dir is used.
+func createClipboardTempFile() (*os.File, error) {
+	dir, err := clientpaths.TempDir()
+	if err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(dir, "aurelia-clip-*.png")
 }
 
 // clipboardPasteMsg is sent when clipboard paste completes.
@@ -173,7 +185,7 @@ func pasteFromClipboardMacOS(ctx context.Context) (string, error) {
 	}
 
 	// Create temp file for the image.
-	f, err := os.CreateTemp("", "aurelia-clip-*.png")
+	f, err := createClipboardTempFile()
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
 	}
@@ -243,7 +255,7 @@ func pasteFromXClip(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("xclip not available: %w", err)
 	}
 
-	f, err := os.CreateTemp("", "aurelia-clip-*.png")
+	f, err := createClipboardTempFile()
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
 	}
@@ -279,7 +291,7 @@ func pasteFromWlPaste(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("wl-paste not available: %w", err)
 	}
 
-	f, err := os.CreateTemp("", "aurelia-clip-*.png")
+	f, err := createClipboardTempFile()
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
 	}

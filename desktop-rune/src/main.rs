@@ -63,13 +63,29 @@ const COLUMN: f32 = 780.0;
 const MAX_ATTACHMENTS: usize = 10;
 const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 
+fn app_support_dir_for(home: &Path, macos: bool) -> PathBuf {
+    if macos {
+        home.join("Library/Application Support/Aurelia")
+    } else {
+        home.join(".aurelia")
+    }
+}
+
+fn default_state_path_in(home: &Path) -> PathBuf {
+    app_support_dir_for(home, cfg!(target_os = "macos")).join("desktop-rune-state.json")
+}
+
+fn default_focus_path_in(home: &Path) -> PathBuf {
+    app_support_dir_for(home, cfg!(target_os = "macos")).join("rune-focus-request")
+}
+
 fn default_state_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("AURELIA_RUNE_STATE_PATH")
         && !path.is_empty()
     {
         return Some(PathBuf::from(path));
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aurelia/desktop-rune-state.json"))
+    std::env::var_os("HOME").map(|home| default_state_path_in(Path::new(&home)))
 }
 
 fn default_focus_path() -> Option<PathBuf> {
@@ -78,7 +94,7 @@ fn default_focus_path() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(path));
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aurelia/rune-focus-request"))
+    std::env::var_os("HOME").map(|home| default_focus_path_in(Path::new(&home)))
 }
 
 fn default_notify_helper() -> Option<PathBuf> {
@@ -4855,6 +4871,29 @@ mod tests {
                 .iter()
                 .any(|element| element.text.as_deref().is_some_and(|text| text.contains("Lacuna de 1"))),
             "gap marker is visible in the UI"
+        );
+    }
+
+    #[test]
+    fn macos_client_state_paths_use_application_support() {
+        let home = Path::new("/Users/example");
+        assert_eq!(
+            app_support_dir_for(home, true),
+            home.join("Library/Application Support/Aurelia")
+        );
+        assert_eq!(app_support_dir_for(home, false), home.join(".aurelia"));
+        let expected_dir = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/Aurelia")
+        } else {
+            home.join(".aurelia")
+        };
+        assert_eq!(
+            default_state_path_in(home),
+            expected_dir.join("desktop-rune-state.json")
+        );
+        assert_eq!(
+            default_focus_path_in(home),
+            expected_dir.join("rune-focus-request")
         );
     }
 

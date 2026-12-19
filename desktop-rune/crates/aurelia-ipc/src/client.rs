@@ -22,13 +22,22 @@ pub const MAX_EVENT_LINE_BYTES: usize = 1024 * 1024;
 /// Default timeout for connecting to the daemon.
 pub const DEFAULT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn default_path_in(home: &Path) -> PathBuf {
+fn default_path_for_os(home: &Path, macos: bool) -> PathBuf {
+    if macos {
+        // macOS clients always connect to the NAS tunnel socket. The path
+        // stays under the ~104-byte sun_path limit (51 bytes for a typical home).
+        return home.join("Library/Caches/Aurelia/nas.sock");
+    }
     let root = home.join(".aurelia");
     if root.join("nas-tunnel.enabled").exists() {
         root.join("nas.sock")
     } else {
         root.join("aurelia.sock")
     }
+}
+
+fn default_path_in(home: &Path) -> PathBuf {
+    default_path_for_os(home, cfg!(target_os = "macos"))
 }
 
 /// A thin client for the Aurelia daemon's Unix-socket IPC.
@@ -57,9 +66,10 @@ impl IpcClient {
     ///
     /// Resolution order:
     /// 1. `AURELIA_IPC_SOCKET` for an explicit path (tests, custom setups).
-    /// 2. `~/.aurelia/nas.sock` when the NAS tunnel marker
-    ///    `~/.aurelia/nas-tunnel.enabled` exists.
-    /// 3. `~/.aurelia/aurelia.sock` for a local daemon.
+    /// 2. On macOS: `~/Library/Caches/Aurelia/nas.sock` (NAS tunnel).
+    /// 3. Off macOS: `~/.aurelia/nas.sock` when the NAS tunnel marker
+    ///    `~/.aurelia/nas-tunnel.enabled` exists, else
+    ///    `~/.aurelia/aurelia.sock` for a local daemon.
     pub fn default_path() -> Result<PathBuf, IpcError> {
         if let Some(path) = std::env::var_os("AURELIA_IPC_SOCKET") {
             return Ok(PathBuf::from(path));
@@ -283,15 +293,35 @@ mod tests {
     use tokio::net::UnixListener;
 
     #[test]
-    fn default_path_uses_nas_socket_only_with_tunnel_marker() {
+    fn default_path_on_macos_uses_caches_nas_socket() {
+        let home = Path::new("/Users/example");
+        assert_eq!(
+            default_path_for_os(home, true),
+            home.join("Library/Caches/Aurelia/nas.sock")
+        );
+    }
+
+    #[test]
+    fn default_path_off_macos_preserves_tunnel_marker_selection() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(".aurelia");
         fs::create_dir_all(&root).unwrap();
 
-        assert_eq!(default_path_in(dir.path()), root.join("aurelia.sock"));
+        assert_eq!(default_path_for_os(dir.path(), false), root.join("aurelia.sock"));
 
         fs::write(root.join("nas-tunnel.enabled"), b"").unwrap();
-        assert_eq!(default_path_in(dir.path()), root.join("nas.sock"));
+        assert_eq!(default_path_for_os(dir.path(), false), root.join("nas.sock"));
+    }
+
+    #[test]
+    fn default_path_in_uses_platform_convention() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            dir.path().join("Library/Caches/Aurelia/nas.sock")
+        } else {
+            dir.path().join(".aurelia/aurelia.sock")
+        };
+        assert_eq!(default_path_in(dir.path()), expected);
     }
 
 

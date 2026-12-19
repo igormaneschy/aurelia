@@ -19,7 +19,7 @@ set -euo pipefail
 CERT_NAME="Aurelia Dev"
 KEYCHAIN_NAME="aurelia-codesign"
 KEYCHAIN_PATH="$HOME/Library/Keychains/${KEYCHAIN_NAME}.keychain-db"
-KEYCHAIN_PASS_FILE="$HOME/.aurelia/codesign-pass"
+KEYCHAIN_PASS_FILE="$HOME/Library/Application Support/Aurelia/codesign-pass"
 
 echo "==> Creating dedicated keychain: ${KEYCHAIN_NAME}"
 mkdir -p "$(dirname "$KEYCHAIN_PASS_FILE")"

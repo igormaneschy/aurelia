@@ -28,8 +28,13 @@ binary by hand:
 make deploy              # Linux build -> SSH -> atomic swap -> systemctl --user restart
 ```
 
-It reads the NAS host/user from `~/.aurelia/nas-tunnel.env` (override with
-`NASH=<host> NAS_USER=<user>`). If `bridge/index.ts` changed, run `make bridge`
+It reads the NAS host/user on the Mac from `~/aurelia/.env.nas` through the
+validated helper (legacy `~/.aurelia/nas-tunnel.env` fallback only during
+transition; override with `NASH=<host> NAS_USER=<user>`). Mac client binaries
+and state live under `~/Library/Application Support/Aurelia`, logs under
+`~/Library/Logs/Aurelia`, and the NAS tunnel socket is
+`~/Library/Caches/Aurelia/nas.sock`; the NAS daemon keeps its state under
+`/home/<nas-user>/.aurelia`. If `bridge/index.ts` changed, run `make bridge`
 first. There is no local deploy target and no auto-deploy hook.
 
 Full guide (authoritative): [`docs/NAS_OPERATIONS.md`](docs/NAS_OPERATIONS.md).
@@ -53,7 +58,7 @@ For trivial tasks, implement directly and validate.
 - Service layer for business logic — never in handlers or entrypoints
 - Errors treated explicitly — no silent swallowing
 - `context.Context` with timeout on external operations
-- Secrets never in repository — use `~/.aurelia/config/app.json`
+- Secrets never in repository — use `~/.aurelia/config/app.json` on the NAS
 - Tests required before marking work complete
 - No new dependencies without justification
 - Prefer editing over rewriting
