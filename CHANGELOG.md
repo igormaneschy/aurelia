@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.4] - 2026-12-19
+
+### Fixed
+- Move the macOS NAS tunnel socket from Caches to Application Support so cache cleanup cannot break the connection.
+- Isolate TUI handler tests so they no longer recreate ~/.aurelia in the user's home directory.
+
 ## [0.70.3] - 2026-12-19
 
 ### Changed
