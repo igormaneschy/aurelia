@@ -1,7 +1,7 @@
 package version
 
 // Version is the current release version. Update this on each release.
-const Version = "0.70.6"
+const Version = "0.70.7"
 
 // BuildInfo returns a formatted version string.
 func BuildInfo() string {
