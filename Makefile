@@ -142,7 +142,7 @@ test:
 	go test ./... -short -count=1
 
 race:
-	go test -race ./internal/pipeline ./internal/telegram
+	go test -race ./internal/pipeline ./internal/telegram ./internal/bridge
 
 cover:
 	go test -coverprofile=coverage.out ./...
