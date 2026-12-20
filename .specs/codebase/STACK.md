@@ -34,7 +34,7 @@
 - Unit/Integration: Standard `testing` package (no testify assertions)
 - Mocking: Hand-written fakes (e.g., `fakeCronStore`)
 - E2E: `e2e/` directory with bridge integration tests
-- CI: `go test ./...` on Windows Latest, Go 1.27
+- CI: GitHub Actions on `ubuntu-latest` and `macos-latest` (Go 1.27.0 for lint, Go 1.27.5 for other Go jobs; Rust 1.100.1 for `desktop-rune`); workflows `ci.yml` and `gitleaks.yml`
 
 ## External Services
 
@@ -45,7 +45,7 @@
 
 ## Development Tools
 
-- Linting: golangci-lint v2.10.1 (CI workflow, no local config)
-- Security: gitleaks (secret scanning), govulncheck (vulnerability check)
-- CI: GitHub Actions (Windows)
+- Linting: golangci-lint v2.13.2 (single `lint` gate in `.github/workflows/ci.yml`, Go 1.27.0; no local config)
+- Security: gitleaks (single always-on `scan` in `.github/workflows/gitleaks.yml`), gosec v2.30.0 and govulncheck v1.11.0 (single `security` gate in `.github/workflows/ci.yml`)
+- CI: GitHub Actions (`ubuntu-latest`; `macos-latest` for `desktop-rune`), four explicit TUI jobs (`tui-linux-amd64`, `tui-linux-arm64`, `tui-darwin-amd64`, `tui-darwin-arm64`) built with `.github/scripts/build_tui.sh`, uploads only on release/tag/manual
 - Formatting: `gofmt` (implicit standard)

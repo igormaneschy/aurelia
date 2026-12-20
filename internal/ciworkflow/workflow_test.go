@@ -426,15 +426,15 @@ func assertUniqueWorkflowIdentities(t *testing.T) {
 }
 
 func TestOptimizedWorkflowTopology(t *testing.T) {
-	wf, raw := loadWorkflow(t, "ci-next.yml")
-	label := "ci-next.yml"
+	wf, raw := loadWorkflow(t, "ci.yml")
+	label := "ci.yml"
 
-	if name := asString(t, wf["name"], label+".name"); name != "ci-next" {
-		t.Errorf("workflow name = %q, want ci-next", name)
+	if name := asString(t, wf["name"], label+".name"); name != "ci" {
+		t.Errorf("workflow name = %q, want ci", name)
 	}
 	assertSupportedTriggers(t, wf, label)
 	if strings.Contains(raw, "pull_request_target") {
-		t.Error("ci-next.yml contains pull_request_target")
+		t.Error("ci.yml contains pull_request_target")
 	}
 	assertWorkflowPermissionsReadOnly(t, wf, label)
 	assertPRConcurrency(t, wf, label)
@@ -445,14 +445,29 @@ func TestOptimizedWorkflowTopology(t *testing.T) {
 
 	jobs := workflowJobs(t, wf)
 	if _, ok := jobs["scan"]; ok {
-		t.Error("ci-next.yml must not define a scan job")
+		t.Error("ci.yml must not define a scan job")
+	}
+	wantJobs := []string{
+		"changes",
+		"lint",
+		"security",
+		"test-build",
+		"bridge-typecheck",
+		"desktop-rune",
+		"tui-linux-amd64",
+		"tui-linux-arm64",
+		"tui-darwin-amd64",
+		"tui-darwin-arm64",
+		"ci-required",
+	}
+	sort.Strings(wantJobs)
+	gotJobs := sortedKeys(jobs)
+	if strings.Join(gotJobs, "|") != strings.Join(wantJobs, "|") {
+		t.Errorf("ci.yml jobs = %v, want %v", gotJobs, wantJobs)
 	}
 	for id, rawJob := range jobs {
-		if id == "ci-required" {
-			continue
-		}
-		if !strings.HasPrefix(id, "next-") {
-			t.Errorf("staging job id %q must start with next-", id)
+		if strings.HasPrefix(id, "next-") {
+			t.Errorf("final job id %q must not use the staging next- prefix", id)
 		}
 		job := asMap(t, rawJob, label+".jobs."+id)
 		visible := id
@@ -460,24 +475,24 @@ func TestOptimizedWorkflowTopology(t *testing.T) {
 			visible = asString(t, rawName, label+".jobs."+id+".name")
 		}
 		if visible != id {
-			t.Errorf("staging job id/visible name mismatch: id=%q name=%q", id, visible)
+			t.Errorf("final job id/visible name mismatch: id=%q name=%q", id, visible)
 		}
-		if !strings.HasPrefix(visible, "next-") {
-			t.Errorf("staging job visible name %q must start with next-", visible)
+		if strings.HasPrefix(visible, "next-") {
+			t.Errorf("final job visible name %q must not use the staging next- prefix", visible)
 		}
 	}
 
-	selector := workflowJob(t, wf, "next-changes")
-	selectorName := asString(t, selector["name"], "next-changes.name")
-	if selectorName != "next-changes" {
-		t.Errorf("next-changes visible name = %q", selectorName)
+	selector := workflowJob(t, wf, "changes")
+	selectorName := asString(t, selector["name"], "changes.name")
+	if selectorName != "changes" {
+		t.Errorf("changes visible name = %q", selectorName)
 	}
-	selectorSteps := jobSteps(t, selector, "next-changes")
-	checkout := findStepByUsesPrefix(t, selectorSteps, "actions/checkout@", "next-changes")
-	if fetchDepth, ok := asMap(t, checkout["with"], "next-changes.checkout.with")["fetch-depth"]; !ok || fmt.Sprint(fetchDepth) != "0" {
-		t.Errorf("next-changes checkout fetch-depth = %v, want 0", fetchDepth)
+	selectorSteps := jobSteps(t, selector, "changes")
+	checkout := findStepByUsesPrefix(t, selectorSteps, "actions/checkout@", "changes")
+	if fetchDepth, ok := asMap(t, checkout["with"], "changes.checkout.with")["fetch-depth"]; !ok || fmt.Sprint(fetchDepth) != "0" {
+		t.Errorf("changes checkout fetch-depth = %v, want 0", fetchDepth)
 	}
-	assertCheckoutNoPersistence(t, selector, "next-changes")
+	assertCheckoutNoPersistence(t, selector, "changes")
 	foundSelectorScript := false
 	for _, step := range selectorSteps {
 		if strings.Contains(stepRun(step), ".github/scripts/ci_scope.py") {
@@ -485,34 +500,18 @@ func TestOptimizedWorkflowTopology(t *testing.T) {
 		}
 	}
 	if !foundSelectorScript {
-		t.Error("next-changes does not invoke .github/scripts/ci_scope.py")
+		t.Error("changes does not invoke .github/scripts/ci_scope.py")
 	}
 	outputsRaw, ok := selector["outputs"]
 	if !ok {
-		t.Fatal("next-changes missing outputs")
+		t.Fatal("changes missing outputs")
 	}
-	outputs := asMap(t, outputsRaw, "next-changes.outputs")
+	outputs := asMap(t, outputsRaw, "changes.outputs")
 	scopeOutput, ok := outputs["scope"]
 	if !ok || !strings.Contains(fmt.Sprint(scopeOutput), "steps.scope.outputs.scope") {
-		t.Errorf("next-changes outputs.scope = %v, want steps.scope.outputs.scope", scopeOutput)
+		t.Errorf("changes outputs.scope = %v, want steps.scope.outputs.scope", scopeOutput)
 	}
 
-	// Legacy workflows remain present and untouched by this additive stage.
-	legacyExpectations := map[string][]string{
-		"ci.yml":            {"lint", "security", "bridge-typecheck", "test-build", "tui-build", "desktop-rune"},
-		"golangci-lint.yml": {"golangci"},
-		"govulncheck.yml":   {"govulncheck"},
-		"gitleaks.yml":      {"scan"},
-	}
-	for file, expectedJobs := range legacyExpectations {
-		legacy, _ := loadWorkflow(t, file)
-		legacyJobs := workflowJobs(t, legacy)
-		for _, jobID := range expectedJobs {
-			if _, ok := legacyJobs[jobID]; !ok {
-				t.Errorf("%s: legacy job %q missing during staging", file, jobID)
-			}
-		}
-	}
 	assertUniqueWorkflowIdentities(t)
 }
 
@@ -530,8 +529,8 @@ func jobNeeds(t *testing.T, job map[string]any, label string) []string {
 
 func assertSelectionCondition(t *testing.T, job map[string]any, key, label string) {
 	t.Helper()
-	if !containsString(jobNeeds(t, job, label), "next-changes") {
-		t.Errorf("%s: needs must include next-changes", label)
+	if !containsString(jobNeeds(t, job, label), "changes") {
+		t.Errorf("%s: needs must include changes", label)
 	}
 	raw, ok := job["if"]
 	if !ok {
@@ -539,8 +538,8 @@ func assertSelectionCondition(t *testing.T, job map[string]any, key, label strin
 	}
 	condition := asString(t, raw, label+".if")
 	for _, want := range []string{
-		"needs.next-changes.result == 'success'",
-		"fromJSON(needs.next-changes.outputs.scope).selection['" + key + "']",
+		"needs.changes.result == 'success'",
+		"fromJSON(needs.changes.outputs.scope).selection['" + key + "']",
 		"== true",
 	} {
 		if !strings.Contains(condition, want) {
@@ -630,44 +629,44 @@ func assertCachesReviewed(t *testing.T, wf map[string]any, label string) {
 }
 
 func TestOptimizedWorkflowGates(t *testing.T) {
-	wf, raw := loadWorkflow(t, "ci-next.yml")
-	label := "ci-next.yml"
+	wf, raw := loadWorkflow(t, "ci.yml")
+	label := "ci.yml"
 
 	assertNoLatestReferences(t, raw, label)
 	assertExactVersionFields(t, wf, label)
 	assertCachesReviewed(t, wf, label)
 
-	lintJob := workflowJob(t, wf, "next-lint")
-	securityJob := workflowJob(t, wf, "next-security")
-	testJob := workflowJob(t, wf, "next-test-build")
-	assertSelectionCondition(t, lintJob, "lint", "next-lint")
-	assertSelectionCondition(t, securityJob, "security", "next-security")
-	assertSelectionCondition(t, testJob, "test-build", "next-test-build")
+	lintJob := workflowJob(t, wf, "lint")
+	securityJob := workflowJob(t, wf, "security")
+	testJob := workflowJob(t, wf, "test-build")
+	assertSelectionCondition(t, lintJob, "lint", "lint")
+	assertSelectionCondition(t, securityJob, "security", "security")
+	assertSelectionCondition(t, testJob, "test-build", "test-build")
 
-	lintSteps := jobSteps(t, lintJob, "next-lint")
-	lintSetup := findStepByUsesPrefix(t, lintSteps, "actions/setup-go@", "next-lint")
-	lintWith := asMap(t, lintSetup["with"], "next-lint.setup-go.with")
-	if got := asString(t, lintWith["go-version"], "next-lint.go-version"); got != "1.27.0" {
-		t.Errorf("next-lint go-version = %q, want 1.27.0", got)
+	lintSteps := jobSteps(t, lintJob, "lint")
+	lintSetup := findStepByUsesPrefix(t, lintSteps, "actions/setup-go@", "lint")
+	lintWith := asMap(t, lintSetup["with"], "lint.setup-go.with")
+	if got := asString(t, lintWith["go-version"], "lint.go-version"); got != "1.27.0" {
+		t.Errorf("lint go-version = %q, want 1.27.0", got)
 	}
-	lintAction := findStepByUsesPrefix(t, lintSteps, "golangci/golangci-lint-action@", "next-lint")
-	lintActionWith := asMap(t, lintAction["with"], "next-lint.lint-action.with")
-	if got := asString(t, lintActionWith["version"], "next-lint.lint.version"); got != "v2.13.2" {
+	lintAction := findStepByUsesPrefix(t, lintSteps, "golangci/golangci-lint-action@", "lint")
+	lintActionWith := asMap(t, lintAction["with"], "lint.lint-action.with")
+	if got := asString(t, lintActionWith["version"], "lint.lint.version"); got != "v2.13.2" {
 		t.Errorf("golangci-lint version = %q, want v2.13.2", got)
 	}
-	if got := asString(t, lintActionWith["args"], "next-lint.lint.args"); !strings.Contains(got, "--timeout=5m ./...") {
+	if got := asString(t, lintActionWith["args"], "lint.lint.args"); !strings.Contains(got, "--timeout=5m ./...") {
 		t.Errorf("golangci-lint args = %q, want --timeout=5m ./...", got)
 	}
 	if !strings.Contains(raw, "export data") {
-		t.Error("ci-next.yml must preserve the export-data compatibility comment")
+		t.Error("ci.yml must preserve the export-data compatibility comment")
 	}
-	assertCheckoutNoPersistence(t, lintJob, "next-lint")
+	assertCheckoutNoPersistence(t, lintJob, "lint")
 
-	securitySteps := jobSteps(t, securityJob, "next-security")
-	securitySetup := findStepByUsesPrefix(t, securitySteps, "actions/setup-go@", "next-security")
-	securityWith := asMap(t, securitySetup["with"], "next-security.setup-go.with")
-	if got := asString(t, securityWith["go-version"], "next-security.go-version"); got != "1.27.5" {
-		t.Errorf("next-security go-version = %q, want 1.27.5", got)
+	securitySteps := jobSteps(t, securityJob, "security")
+	securitySetup := findStepByUsesPrefix(t, securitySteps, "actions/setup-go@", "security")
+	securityWith := asMap(t, securitySetup["with"], "security.setup-go.with")
+	if got := asString(t, securityWith["go-version"], "security.go-version"); got != "1.27.5" {
+		t.Errorf("security go-version = %q, want 1.27.5", got)
 	}
 	var gosecInstall, gosecRun, govulnRun string
 	for _, step := range securitySteps {
@@ -691,9 +690,9 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 	if !regexp.MustCompile(`govulncheck@v\d+\.\d+\.\d+`).MatchString(govulnRun) {
 		t.Errorf("govulncheck must pin an exact version, got %q", govulnRun)
 	}
-	assertCheckoutNoPersistence(t, securityJob, "next-security")
+	assertCheckoutNoPersistence(t, securityJob, "security")
 
-	testSteps := jobSteps(t, testJob, "next-test-build")
+	testSteps := jobSteps(t, testJob, "test-build")
 	var testRuns []string
 	for _, step := range testSteps {
 		testRuns = append(testRuns, stepRun(step))
@@ -706,15 +705,15 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 		`go build -trimpath -ldflags "-s -w" -o ./build/aurelia ./cmd/aurelia`,
 	} {
 		if !strings.Contains(joinedRuns, want) {
-			t.Errorf("next-test-build commands missing %q:\n%s", want, joinedRuns)
+			t.Errorf("test-build commands missing %q:\n%s", want, joinedRuns)
 		}
 	}
-	testSetup := findStepByUsesPrefix(t, testSteps, "actions/setup-go@", "next-test-build")
-	testWith := asMap(t, testSetup["with"], "next-test-build.setup-go.with")
-	if got := asString(t, testWith["go-version"], "next-test-build.go-version"); got != "1.27.5" {
-		t.Errorf("next-test-build go-version = %q, want 1.27.5", got)
+	testSetup := findStepByUsesPrefix(t, testSteps, "actions/setup-go@", "test-build")
+	testWith := asMap(t, testSetup["with"], "test-build.setup-go.with")
+	if got := asString(t, testWith["go-version"], "test-build.go-version"); got != "1.27.5" {
+		t.Errorf("test-build go-version = %q, want 1.27.5", got)
 	}
-	assertCheckoutNoPersistence(t, testJob, "next-test-build")
+	assertCheckoutNoPersistence(t, testJob, "test-build")
 
 	lintActionCount := 0
 	govulnStepCount := 0
@@ -724,31 +723,31 @@ func TestOptimizedWorkflowGates(t *testing.T) {
 			uses := stepUses(step)
 			if strings.HasPrefix(uses, "golangci/golangci-lint-action@") {
 				lintActionCount++
-				if id != "next-lint" {
+				if id != "lint" {
 					t.Errorf("golangci-lint action found in unexpected job %s", id)
 				}
 			}
 			if strings.Contains(stepRun(step), "govulncheck") {
 				govulnStepCount++
-				if id != "next-security" {
+				if id != "security" {
 					t.Errorf("govulncheck found in unexpected job %s", id)
 				}
 			}
 		}
 	}
 	if lintActionCount != 1 {
-		t.Errorf("ci-next.yml has %d golangci-lint actions, want exactly 1", lintActionCount)
+		t.Errorf("ci.yml has %d golangci-lint actions, want exactly 1", lintActionCount)
 	}
 	if govulnStepCount != 1 {
-		t.Errorf("ci-next.yml has %d govulncheck steps, want exactly 1", govulnStepCount)
+		t.Errorf("ci.yml has %d govulncheck steps, want exactly 1", govulnStepCount)
 	}
 }
 
 var expectedTUITargets = map[string][2]string{
-	"next-tui-linux-amd64":  {"linux", "amd64"},
-	"next-tui-linux-arm64":  {"linux", "arm64"},
-	"next-tui-darwin-amd64": {"darwin", "amd64"},
-	"next-tui-darwin-arm64": {"darwin", "arm64"},
+	"tui-linux-amd64":  {"linux", "amd64"},
+	"tui-linux-arm64":  {"linux", "arm64"},
+	"tui-darwin-amd64": {"darwin", "amd64"},
+	"tui-darwin-arm64": {"darwin", "arm64"},
 }
 
 func tuiTargetProblems(jobs map[string]any) []string {
@@ -756,7 +755,7 @@ func tuiTargetProblems(jobs map[string]any) []string {
 	seenPair := map[string]string{}
 	pairJob := map[string]string{}
 	for id, rawJob := range jobs {
-		if !strings.HasPrefix(id, "next-tui-") {
+		if !strings.HasPrefix(id, "tui-") {
 			continue
 		}
 		job, ok := rawJob.(map[string]any)
@@ -817,7 +816,7 @@ func tuiTargetProblems(jobs map[string]any) []string {
 
 func syntheticTUIJob(goos, goarch string) map[string]any {
 	return map[string]any{
-		"name": "next-tui-test",
+		"name": "tui-test",
 		"steps": []any{
 			map[string]any{
 				"run": "bash .github/scripts/build_tui.sh",
@@ -840,27 +839,27 @@ func assertNoMatrixAggregate(t *testing.T, wf map[string]any, raw, label string)
 		}
 	}
 	if _, ok := jobs["tui-build"]; ok {
-		t.Error("ci-next.yml must not define an aggregate tui-build job")
+		t.Error("ci.yml must not define an aggregate tui-build job")
 	}
 }
 
 func TestOptimizedWorkflowPlatforms(t *testing.T) {
-	wf, raw := loadWorkflow(t, "ci-next.yml")
-	label := "ci-next.yml"
+	wf, raw := loadWorkflow(t, "ci.yml")
+	label := "ci.yml"
 
 	assertNoLatestReferences(t, raw, label)
 	assertExactVersionFields(t, wf, label)
 	assertCachesReviewed(t, wf, label)
 	assertNoMatrixAggregate(t, wf, raw, label)
 
-	bridgeJob := workflowJob(t, wf, "next-bridge-typecheck")
-	assertSelectionCondition(t, bridgeJob, "bridge-typecheck", "next-bridge-typecheck")
-	assertCheckoutNoPersistence(t, bridgeJob, "next-bridge-typecheck")
-	bridgeSteps := jobSteps(t, bridgeJob, "next-bridge-typecheck")
-	nodeSetup := findStepByUsesPrefix(t, bridgeSteps, "actions/setup-node@", "next-bridge-typecheck")
-	nodeWith := asMap(t, nodeSetup["with"], "next-bridge-typecheck.setup-node.with")
-	if got := asString(t, nodeWith["node-version"], "next-bridge-typecheck.node-version"); got != "26.14.0" {
-		t.Errorf("next-bridge-typecheck node-version = %q, want 26.14.0", got)
+	bridgeJob := workflowJob(t, wf, "bridge-typecheck")
+	assertSelectionCondition(t, bridgeJob, "bridge-typecheck", "bridge-typecheck")
+	assertCheckoutNoPersistence(t, bridgeJob, "bridge-typecheck")
+	bridgeSteps := jobSteps(t, bridgeJob, "bridge-typecheck")
+	nodeSetup := findStepByUsesPrefix(t, bridgeSteps, "actions/setup-node@", "bridge-typecheck")
+	nodeWith := asMap(t, nodeSetup["with"], "bridge-typecheck.setup-node.with")
+	if got := asString(t, nodeWith["node-version"], "bridge-typecheck.node-version"); got != "26.14.0" {
+		t.Errorf("bridge-typecheck node-version = %q, want 26.14.0", got)
 	}
 	bridgeRuns := ""
 	for _, step := range bridgeSteps {
@@ -874,18 +873,18 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 		"git diff --stat --exit-code bridge/bundle.js internal/bridge/bundle.js",
 	} {
 		if !strings.Contains(bridgeRuns, want) {
-			t.Errorf("next-bridge-typecheck missing command %q:\n%s", want, bridgeRuns)
+			t.Errorf("bridge-typecheck missing command %q:\n%s", want, bridgeRuns)
 		}
 	}
 
-	runeJob := workflowJob(t, wf, "next-desktop-rune")
-	assertSelectionCondition(t, runeJob, "desktop-rune", "next-desktop-rune")
-	assertCheckoutNoPersistence(t, runeJob, "next-desktop-rune")
-	runeSteps := jobSteps(t, runeJob, "next-desktop-rune")
-	rustSetup := findStepByUsesPrefix(t, runeSteps, "dtolnay/rust-toolchain@", "next-desktop-rune")
-	rustWith := asMap(t, rustSetup["with"], "next-desktop-rune.rust.with")
-	if got := asString(t, rustWith["toolchain"], "next-desktop-rune.toolchain"); got != "1.100.1" {
-		t.Errorf("next-desktop-rune rust toolchain = %q, want 1.100.1", got)
+	runeJob := workflowJob(t, wf, "desktop-rune")
+	assertSelectionCondition(t, runeJob, "desktop-rune", "desktop-rune")
+	assertCheckoutNoPersistence(t, runeJob, "desktop-rune")
+	runeSteps := jobSteps(t, runeJob, "desktop-rune")
+	rustSetup := findStepByUsesPrefix(t, runeSteps, "dtolnay/rust-toolchain@", "desktop-rune")
+	rustWith := asMap(t, rustSetup["with"], "desktop-rune.rust.with")
+	if got := asString(t, rustWith["toolchain"], "desktop-rune.toolchain"); got != "1.100.1" {
+		t.Errorf("desktop-rune rust toolchain = %q, want 1.100.1", got)
 	}
 	runeRuns := ""
 	for _, step := range runeSteps {
@@ -896,12 +895,12 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 		"cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml",
 	} {
 		if !strings.Contains(runeRuns, want) {
-			t.Errorf("next-desktop-rune missing command %q:\n%s", want, runeRuns)
+			t.Errorf("desktop-rune missing command %q:\n%s", want, runeRuns)
 		}
 	}
-	cargoCache := findStepByUsesPrefix(t, runeSteps, "actions/cache@", "next-desktop-rune")
-	cargoWith := asMap(t, cargoCache["with"], "next-desktop-rune.cache.with")
-	cargoKey := asString(t, cargoWith["key"], "next-desktop-rune.cache.key")
+	cargoCache := findStepByUsesPrefix(t, runeSteps, "actions/cache@", "desktop-rune")
+	cargoWith := asMap(t, cargoCache["with"], "desktop-rune.cache.with")
+	cargoKey := asString(t, cargoWith["key"], "desktop-rune.cache.key")
 	for _, want := range []string{
 		"runner.os",
 		"1.100.1",
@@ -909,11 +908,11 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 		"desktop-rune/crates/aurelia-ipc/Cargo.toml",
 	} {
 		if !strings.Contains(cargoKey, want) {
-			t.Errorf("next-desktop-rune cargo cache key %q missing %q", cargoKey, want)
+			t.Errorf("desktop-rune cargo cache key %q missing %q", cargoKey, want)
 		}
 	}
-	if runsOn := asString(t, runeJob["runs-on"], "next-desktop-rune.runs-on"); !strings.HasPrefix(runsOn, "macos") {
-		t.Errorf("next-desktop-rune runs-on = %q, want macOS runner", runsOn)
+	if runsOn := asString(t, runeJob["runs-on"], "desktop-rune.runs-on"); !strings.HasPrefix(runsOn, "macos") {
+		t.Errorf("desktop-rune runs-on = %q, want macOS runner", runsOn)
 	}
 
 	jobs := workflowJobs(t, wf)
@@ -927,7 +926,7 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 		validJobs[id] = syntheticTUIJob(target[0], target[1])
 	}
 	for id, rawJob := range validJobs {
-		if id != "next-tui-linux-arm64" {
+		if id != "tui-linux-arm64" {
 			missingJob[id] = rawJob
 		}
 	}
@@ -937,7 +936,7 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 	duplicateJob := map[string]any{}
 	for id, target := range expectedTUITargets {
 		goos, goarch := target[0], target[1]
-		if id == "next-tui-linux-arm64" {
+		if id == "tui-linux-arm64" {
 			goos, goarch = "linux", "amd64"
 		}
 		duplicateJob[id] = syntheticTUIJob(goos, goarch)
@@ -971,17 +970,7 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 			}
 			if strings.HasPrefix(stepUses(step), "actions/upload-artifact@") {
 				reachedUpload = true
-				condition := asString(t, step["if"], id+".upload.if")
-				for _, want := range []string{
-					"github.event_name == 'release'",
-					"github.event_name == 'workflow_dispatch'",
-					"github.event_name == 'push'",
-					"startsWith(github.ref, 'refs/tags/v')",
-				} {
-					if !strings.Contains(condition, want) {
-						t.Errorf("%s upload condition %q missing %q", id, condition, want)
-					}
-				}
+				assertFinalTUIRestrictedUpload(t, id, step)
 			}
 		}
 		if buildInvocations != 1 {
@@ -994,8 +983,8 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 }
 
 func TestOptimizedWorkflowAggregator(t *testing.T) {
-	wf, raw := loadWorkflow(t, "ci-next.yml")
-	label := "ci-next.yml"
+	wf, raw := loadWorkflow(t, "ci.yml")
+	label := "ci.yml"
 
 	job := workflowJob(t, wf, "ci-required")
 	if name := asString(t, job["name"], "ci-required.name"); name != "ci-required" {
@@ -1005,16 +994,16 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 		if id == "ci-required" {
 			continue
 		}
-		if !strings.HasPrefix(id, "next-") {
-			t.Errorf("only ci-required may lack the next- prefix, got job %q", id)
+		if strings.HasPrefix(id, "next-") {
+			t.Errorf("final job %q must not use the staging next- prefix", id)
 		}
 		otherName := id
 		otherJob := asMap(t, rawJob, label+".jobs."+id)
 		if rawName, ok := otherJob["name"]; ok {
 			otherName = asString(t, rawName, label+".jobs."+id+".name")
 		}
-		if !strings.HasPrefix(otherName, "next-") {
-			t.Errorf("staging job %q visible name %q must start next-", id, otherName)
+		if strings.HasPrefix(otherName, "next-") {
+			t.Errorf("final job %q visible name %q must not use the staging next- prefix", id, otherName)
 		}
 	}
 
@@ -1027,15 +1016,15 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 	}
 
 	wantNeeds := []string{
-		"next-changes",
-		"next-lint",
-		"next-security",
-		"next-test-build",
-		"next-bridge-typecheck",
-		"next-tui-linux-amd64",
-		"next-tui-linux-arm64",
-		"next-tui-darwin-amd64",
-		"next-tui-darwin-arm64",
+		"changes",
+		"lint",
+		"security",
+		"test-build",
+		"bridge-typecheck",
+		"tui-linux-amd64",
+		"tui-linux-arm64",
+		"tui-darwin-amd64",
+		"tui-darwin-arm64",
 	}
 	gotNeeds := jobNeeds(t, job, "ci-required")
 	if len(gotNeeds) != len(wantNeeds) {
@@ -1065,7 +1054,7 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 	assertNoRepositorySecrets(t, raw, label, false)
 	assertNoContinueOnError(t, raw, label)
 	if strings.Contains(raw, "scan:") || strings.Contains(raw, "name: scan") {
-		t.Error("ci-next.yml must not define scan")
+		t.Error("ci.yml must not define scan")
 	}
 
 	steps := jobSteps(t, job, "ci-required")
@@ -1080,8 +1069,8 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 		t.Fatal("ci-required does not invoke .github/scripts/ci_required.py")
 	}
 	run := stepRun(verifyStep)
-	if !strings.Contains(run, "--profile next") {
-		t.Errorf("ci-required run = %q, want --profile next", run)
+	if !strings.Contains(run, "--profile final") {
+		t.Errorf("ci-required run = %q, want --profile final", run)
 	}
 	env := stepEnv(t, verifyStep, "ci-required.verify")
 	needsExpr, ok := env["NEEDS_JSON"]
@@ -1089,7 +1078,7 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 		t.Errorf("ci-required NEEDS_JSON = %v, want toJSON(needs)", needsExpr)
 	}
 	selectionExpr, ok := env["SELECTION_JSON"]
-	if !ok || !strings.Contains(fmt.Sprint(selectionExpr), "needs.next-changes.outputs.scope") {
+	if !ok || !strings.Contains(fmt.Sprint(selectionExpr), "needs.changes.outputs.scope") {
 		t.Errorf("ci-required SELECTION_JSON = %v, want selector output", selectionExpr)
 	}
 
@@ -1097,8 +1086,8 @@ func TestOptimizedWorkflowAggregator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci_required.py: %v", err)
 	}
-	if !strings.Contains(string(scriptBytes), "next-lint") || !strings.Contains(string(scriptBytes), "next-tui-darwin-arm64") {
-		t.Error("ci_required.py does not contain the next profile mapping")
+	if !strings.Contains(string(scriptBytes), "\"selector\": \"changes\"") || !strings.Contains(string(scriptBytes), "tui-darwin-arm64") {
+		t.Error("ci_required.py does not contain the final profile mapping")
 	}
 	assertUniqueWorkflowIdentities(t)
 }
@@ -1183,10 +1172,8 @@ func TestGitleaksWorkflowContract(t *testing.T) {
 	if count != 1 {
 		t.Errorf("found %d scan job identities, want exactly 1 in gitleaks.yml", count)
 	}
-	for _, file := range []string{"ci.yml", "golangci-lint.yml", "govulncheck.yml", "ci-next.yml"} {
-		other, _ := loadWorkflow(t, file)
-		if _, ok := workflowJobs(t, other)["scan"]; ok {
-			t.Errorf("%s must not define a scan job", file)
-		}
+	ciWF, _ := loadWorkflow(t, "ci.yml")
+	if _, ok := workflowJobs(t, ciWF)["scan"]; ok {
+		t.Error("ci.yml must not define a scan job")
 	}
 }

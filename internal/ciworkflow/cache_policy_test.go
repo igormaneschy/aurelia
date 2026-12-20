@@ -8,10 +8,10 @@ import (
 
 // setup-node v6 action inputs are strings: cache: false arrives as the
 // literal "false" and fails with "Caching for 'false' is not supported".
-// The staging workflow must omit cache and disable automatic package-manager
+// The final ci.yml workflow must omit cache and disable automatic package-manager
 // caching explicitly while keeping the reviewed actions/cache step.
 func TestSetupNodeCacheDisabledSafely(t *testing.T) {
-	wf, _ := loadWorkflow(t, "ci-next.yml")
+	wf, _ := loadWorkflow(t, "ci.yml")
 	jobs := workflowJobs(t, wf)
 	foundSetupNode := false
 	for id, rawJob := range jobs {
@@ -37,34 +37,34 @@ func TestSetupNodeCacheDisabledSafely(t *testing.T) {
 		}
 	}
 	if !foundSetupNode {
-		t.Fatal("ci-next.yml has no setup-node step")
+		t.Fatal("ci.yml has no setup-node step")
 	}
 
-	bridgeJob := workflowJob(t, wf, "next-bridge-typecheck")
-	cacheStep := findStepByUsesPrefix(t, jobSteps(t, bridgeJob, "next-bridge-typecheck"), "actions/cache@", "next-bridge-typecheck")
-	cacheWith := asMap(t, cacheStep["with"], "next-bridge-typecheck.cache.with")
+	bridgeJob := workflowJob(t, wf, "bridge-typecheck")
+	cacheStep := findStepByUsesPrefix(t, jobSteps(t, bridgeJob, "bridge-typecheck"), "actions/cache@", "bridge-typecheck")
+	cacheWith := asMap(t, cacheStep["with"], "bridge-typecheck.cache.with")
 	if path := fmt.Sprint(cacheWith["path"]); strings.Contains(path, "node_modules") || !strings.Contains(path, "~/.npm") {
-		t.Errorf("next-bridge-typecheck cache path = %q, want ~/.npm dependency cache only", path)
+		t.Errorf("bridge-typecheck cache path = %q, want ~/.npm dependency cache only", path)
 	}
-	key := asString(t, cacheWith["key"], "next-bridge-typecheck.cache.key")
+	key := asString(t, cacheWith["key"], "bridge-typecheck.cache.key")
 	for _, want := range []string{"runner.os", "26.14.0", "hashFiles('bridge/package-lock.json')"} {
 		if !strings.Contains(key, want) {
-			t.Errorf("next-bridge-typecheck cache key %q missing %q", key, want)
+			t.Errorf("bridge-typecheck cache key %q missing %q", key, want)
 		}
 	}
 }
 
 func TestGoJobsCacheModulesAndBuild(t *testing.T) {
-	wf, _ := loadWorkflow(t, "ci-next.yml")
+	wf, _ := loadWorkflow(t, "ci.yml")
 	jobs := workflowJobs(t, wf)
 	expected := map[string]string{
-		"next-lint":             "1.27.0",
-		"next-security":         "1.27.5",
-		"next-test-build":       "1.27.5",
-		"next-tui-linux-amd64":  "1.27.5",
-		"next-tui-linux-arm64":  "1.27.5",
-		"next-tui-darwin-amd64": "1.27.5",
-		"next-tui-darwin-arm64": "1.27.5",
+		"lint":             "1.27.0",
+		"security":         "1.27.5",
+		"test-build":       "1.27.5",
+		"tui-linux-amd64":  "1.27.5",
+		"tui-linux-arm64":  "1.27.5",
+		"tui-darwin-amd64": "1.27.5",
+		"tui-darwin-arm64": "1.27.5",
 	}
 	for id, version := range expected {
 		assertGoJobCachesModulesAndBuild(t, jobs, id, version)
@@ -81,7 +81,7 @@ func assertGoJobCachesModulesAndBuild(t *testing.T, jobs map[string]any, id, ver
 	t.Helper()
 	rawJob, ok := jobs[id]
 	if !ok {
-		t.Fatalf("ci-next.yml missing Go job %q", id)
+		t.Fatalf("ci.yml missing Go job %q", id)
 	}
 	job := asMap(t, rawJob, "jobs."+id)
 	var cacheStep map[string]any
@@ -130,9 +130,9 @@ func assertNonGoCachesExcludeGoBuild(t *testing.T, id string, job map[string]any
 }
 
 func TestNonLintGoPinsUsePatchedToolchain(t *testing.T) {
-	wf, _ := loadWorkflow(t, "ci-next.yml")
+	wf, _ := loadWorkflow(t, "ci.yml")
 	for id, rawJob := range workflowJobs(t, wf) {
-		if id == "next-lint" {
+		if id == "lint" {
 			continue
 		}
 		job := asMap(t, rawJob, "jobs."+id)
@@ -148,22 +148,28 @@ func TestNonLintGoPinsUsePatchedToolchain(t *testing.T) {
 	}
 }
 
-func TestRequiredGovulncheckWorkflowUsesPatchedPins(t *testing.T) {
-	wf, _ := loadWorkflow(t, "govulncheck.yml")
-	job := workflowJob(t, wf, "govulncheck")
-	steps := jobSteps(t, job, "govulncheck")
-	setup := findStepByUsesPrefix(t, steps, "actions/setup-go@", "govulncheck")
-	with := asMap(t, setup["with"], "govulncheck.setup-go.with")
-	if got := asString(t, with["go-version"], "govulncheck.go-version"); got != "1.27.5" {
-		t.Errorf("govulncheck go-version = %q, want 1.27.5", got)
+func TestFinalSecurityJobUsesPinnedGovulncheck(t *testing.T) {
+	wf, _ := loadWorkflow(t, "ci.yml")
+	job := workflowJob(t, wf, "security")
+	steps := jobSteps(t, job, "security")
+	setup := findStepByUsesPrefix(t, steps, "actions/setup-go@", "security")
+	with := asMap(t, setup["with"], "security.setup-go.with")
+	if got := asString(t, with["go-version"], "security.go-version"); got != "1.27.5" {
+		t.Errorf("security go-version = %q, want 1.27.5", got)
 	}
-	install := ""
+	runs := 0
+	pinned := false
 	for _, step := range steps {
-		if strings.Contains(stepRun(step), "govulncheck") && strings.Contains(stepRun(step), "go install") {
-			install = stepRun(step)
+		run := stepRun(step)
+		if !strings.Contains(run, "govulncheck") {
+			continue
+		}
+		runs++
+		if run == "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..." {
+			pinned = true
 		}
 	}
-	if !strings.Contains(install, "golang.org/x/vuln/cmd/govulncheck@v1.11.0") {
-		t.Errorf("govulncheck install = %q, want pinned v1.11.0", install)
+	if runs != 1 || !pinned {
+		t.Errorf("security govulncheck runs = %d (pinned=%v), want exactly one pinned v1.11.0 invocation", runs, pinned)
 	}
 }

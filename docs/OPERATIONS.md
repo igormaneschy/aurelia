@@ -61,17 +61,43 @@ ssh <nas-host> 'systemctl --user is-active aurelia.service; journalctl --user -u
 | Memory | ai-memory is the only backend since 2026-11-07; rollback via binary/config backups on the NAS |
 | TUI | disabled; do not delete `tui_sessions.db` (the desktop uses it) |
 
-## Local validation (no daemon)
+## CI and local validation (no daemon)
 
-Run the same quality gates as CI before pushing — this does not start or deploy
-a daemon:
+CI is defined by exactly two GitHub Actions workflows:
+
+- `.github/workflows/ci.yml` — conservative impact selection (`changes` via
+  `.github/scripts/ci_scope.py`), a single lint gate (`lint`, Go 1.27.0 with
+  golangci-lint v2.13.2), a single security gate (`security`, gosec v2.30.0
+  with the current include set and govulncheck v1.11.0), Go tests/build
+  (`test-build`, coverage, `go test -race ./internal/pipeline
+  ./internal/telegram ./internal/bridge` and the trimmed build), bridge
+  typecheck/build/test/bundle sync (`bridge-typecheck`, Node 26.14.0), the
+  conditional non-blocking `desktop-rune` job on macOS (Rust 1.100.1, Cargo
+  tests for Rune and the IPC crate), four explicit TUI jobs
+  (`tui-linux-amd64`, `tui-linux-arm64`, `tui-darwin-amd64`,
+  `tui-darwin-arm64`) using `.github/scripts/build_tui.sh` with artifact upload
+  only on release/tag/manual runs, and the fail-closed `ci-required` aggregator
+  (`final` profile).
+- `.github/workflows/gitleaks.yml` — the single always-on `scan` secret scan
+  (`gitleaks`), independent of impact selection and `ci-required`.
+
+Run the same local checks before pushing — this does not start or deploy a
+daemon:
 
 ```bash
 make check
+make race
+python3 -m py_compile .github/scripts/ci_scope.py
+python3 -m py_compile .github/scripts/ci_required.py
+bash -n .github/scripts/build_tui.sh
+go test ./internal/ciworkflow -count=1
 ```
 
-This runs `golangci-lint`, an incremental `gosec` ruleset, `govulncheck`,
-`go test ./... -short -count=1`, and `go vet ./...`.
+`make check` runs `golangci-lint`, the incremental `gosec` ruleset,
+`govulncheck`, `go test ./... -short -count=1`, `go vet ./...` and `make race`.
+`make race` runs `go test -race ./internal/pipeline ./internal/telegram
+./internal/bridge`. Use Go 1.27.0 with golangci-lint v2.13.2 for the lint gate
+and Go 1.27.5 for the other Go jobs when reproducing CI locally.
 
 ## Session resume after deploy
 

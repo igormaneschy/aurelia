@@ -7,7 +7,9 @@
 ```
 .
 ├── .air.toml                  # Hot reload config
-├── .github/workflows/         # CI: test, lint, vulncheck, gitleaks
+├── .github/
+│   ├── scripts/               # CI impact selector, fail-closed aggregator, TUI build
+│   └── workflows/             # CI: ci.yml (quality gates) + gitleaks.yml (secret scan)
 ├── AGENTS.md                  # Architecture docs for AI assistants
 ├── README.md                  # Project overview & setup
 ├── go.mod / go.sum            # Go dependencies

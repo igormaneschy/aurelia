@@ -366,7 +366,7 @@ func TestScopeUnknownIncompleteAndMalformed(t *testing.T) {
 }
 
 func TestScopeOwnCI(t *testing.T) {
-	for _, path := range []string{".github/workflows/ci-next.yml", "Makefile", "scripts/sync-pi-sdk.sh"} {
+	for _, path := range []string{".github/workflows/ci.yml", "Makefile", "scripts/sync-pi-sdk.sh"} {
 		t.Run(strings.ReplaceAll(path, "/", "_"), func(t *testing.T) {
 			res, _ := runScopeFixture(t, []byte("M\t"+path+"\n"))
 			assertFull(t, res)

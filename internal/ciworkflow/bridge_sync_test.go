@@ -12,9 +12,9 @@ type bridgeSyncStep struct {
 
 func bridgeSyncSteps(t *testing.T) (all []bridgeSyncStep, cmpSteps []bridgeSyncStep, gitSteps []bridgeSyncStep) {
 	t.Helper()
-	wf, _ := loadWorkflow(t, "ci-next.yml")
-	job := workflowJob(t, wf, "next-bridge-typecheck")
-	for _, step := range jobSteps(t, job, "next-bridge-typecheck") {
+	wf, _ := loadWorkflow(t, "ci.yml")
+	job := workflowJob(t, wf, "bridge-typecheck")
+	for _, step := range jobSteps(t, job, "bridge-typecheck") {
 		run := stepRun(step)
 		if run == "" {
 			continue
@@ -76,7 +76,7 @@ func bridgeSyncFiles(ts, generatedJS, embeddedJS string) map[string]string {
 func assertBridgeSyncStepsPresent(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
 	t.Helper()
 	if len(cmpSteps) == 0 {
-		t.Fatal("next-bridge-typecheck must run direct cmp checks for bridge JS and TS")
+		t.Fatal("bridge-typecheck must run direct cmp checks for bridge JS and TS")
 	}
 	cmpJoined := ""
 	for _, step := range cmpSteps {
@@ -91,7 +91,7 @@ func assertBridgeSyncStepsPresent(t *testing.T, allSteps, cmpSteps, gitSteps []b
 		}
 	}
 	if len(gitSteps) == 0 || !strings.Contains(gitSteps[0].run, "git diff --stat --exit-code bridge/bundle.js internal/bridge/bundle.js") {
-		t.Error("next-bridge-typecheck must keep the rebuild-vs-tracked git diff check")
+		t.Error("bridge-typecheck must keep the rebuild-vs-tracked git diff check")
 	}
 	if len(allSteps) < 2 {
 		t.Fatalf("expected both direct cmp and git diff bridge verification steps, got %d", len(allSteps))
