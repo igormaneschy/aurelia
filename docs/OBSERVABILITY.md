@@ -501,13 +501,28 @@ nenhuma coleta de produção foi feita nesta correção.
 
 ### Decisão (AUR-108)
 
-**Sem evidência para otimizar.** A amostra é insuficiente (sem coleta válida
-da janela; o registro histórico `N=0` foi obtido com consulta somente JSONL) e
-não mostra custo mensurável de latência, truncamento ou volume;
+**Evidência (2026-12-20) — coleta live no NAS, v0.70.7.** Primeira coleta
+após deploy da instrumentação, somente agregados:
+
+- Build do daemon no NAS: v0.70.7; instrumentação
+  `msg="continuity pre-turn scan"` ativa desde
+  `2026-12-19T17:44:43.988Z`, cobrindo ~18h26 da janela de 24 h.
+- Janela UTC half-open: `[2026-12-19T12:10:33Z, 2026-12-20T12:10:33Z)`.
+- 3 amostras brutas válidas confirmadas no contrato de telemetria; totais:
+  `bytes_read=888915` e `entries_read=88`; `truncated=0`, `errors=0`,
+  `outcome=none=0` e `outcome=unknown=0`.
+- `N=3 < 100`: amostra insuficiente; `p50`/`p95` não calculados (`null`).
+
+**Sem evidência para otimizar.** A amostra é insuficiente (`N < 100`, sem
+percentis) e não mostra custo mensurável de latência, truncamento ou volume;
 `ReadHandoffConfirmation` e o comportamento atual permanecem inalterados, sem
-cache, redução de leitura, novo campo persistido ou mudança de protocolo. A
-coleta live permanece pendente para uma janela futura após deploy; qualquer
+cache, redução de leitura, novo campo persistido ou mudança de protocolo.
+Manter sem cache e reavaliar em janela futura válida com `N >= 100`; qualquer
 otimização exige nova proposal com evidência suficiente.
+
+Histórico preservado: a seção "Evidência (2026-12-19) — amostra insuficiente
+(registro histórico)" acima permanece sem alteração; o registro `N=0` de
+2026-12-19 (consulta somente JSONL) não é apagado nem reescrito.
 
 ## Privacy & redaction
 
