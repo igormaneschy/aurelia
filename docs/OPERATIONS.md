@@ -73,7 +73,9 @@ CI is defined by exactly two GitHub Actions workflows:
   ./internal/telegram ./internal/bridge` and the trimmed build), bridge
   typecheck/build/test/bundle sync (`bridge-typecheck`, Node 26.14.0), the
   conditional non-blocking `desktop-rune` job on macOS (Rust 1.100.1, Cargo
-  tests for Rune and the IPC crate), four explicit TUI jobs
+  tests for Rune and the IPC crate) restricted to distribution events
+  (release, workflow_dispatch, `refs/tags/v*` pushes) — pull requests and
+  branch pushes never allocate macOS — and four explicit TUI jobs
   (`tui-linux-amd64`, `tui-linux-arm64`, `tui-darwin-amd64`,
   `tui-darwin-arm64`) using `.github/scripts/build_tui.sh` with artifact upload
   only on release/tag/manual runs, and the fail-closed `ci-required` aggregator
