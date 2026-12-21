@@ -932,7 +932,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .icon(&SEARCH)
                 .detail("⌘K")
                 .height(32.0)
-                .on_select(|s: &mut State, _| s.notice = Some("Busca global chega no P2".into()))
+                // Mesma entrada da paleta ⌘K: sessões, comandos e ações, sem notice.
+                .on_select(|s: &mut State, _| open_palette(s))
                 .build(k)
                 .key("search"),
         )
@@ -2320,7 +2321,7 @@ fn main() {
 mod tests {
     use super::*;
     use bridge::HistoryRow;
-    use rune::{Env, Runtime};
+    use rune::{Env, Mods, Runtime};
 
     const DM: i64 = -9_000_001;
 
@@ -2935,6 +2936,65 @@ mod tests {
 
         let commands = filter_palette(&s, items, "/usage");
         assert_eq!(commands, vec![PaletteItem::Command("/usage")]);
+    }
+
+    #[test]
+    fn sidebar_search_click_opens_the_palette() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        rt.click("search");
+        assert!(rt.state.palette_open, "clicking Buscar must open the same palette as ⌘K");
+        assert!(rt.state.palette_edit.focused, "the palette query field owns the keyboard");
+        assert!(rt.state.palette_edit.text.is_empty());
+        assert!(rt.state.notice.is_none(), "the row must not leave a placeholder notice");
+        assert!(rt.presented("palette-input").is_some(), "the palette dialog is actually drawn");
+    }
+
+    #[test]
+    fn sidebar_search_click_keeps_a_nonempty_draft() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.update(|s: &mut State, _: &mut Tx| {
+            s.draft = TextEdit::new("rascunho não enviado");
+        });
+        rt.frame(0.0);
+        rt.click("search");
+        assert!(rt.state.palette_open, "the palette opens from the row");
+        assert_eq!(rt.state.draft.text, "rascunho não enviado", "opening Buscar never eats the draft");
+    }
+
+    #[test]
+    fn command_k_still_toggles_the_palette_and_focus_returns_to_the_draft() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        let cmd_k = KeyEvent { key: Key::Command('k'), mods: Mods::default() };
+        rt.update(|s: &mut State, tx: &mut Tx| {
+            on_key(s, &cmd_k, tx);
+        });
+        assert!(rt.state.palette_open, "⌘K opens the palette");
+        assert!(rt.state.palette_edit.focused);
+        rt.update(|s: &mut State, tx: &mut Tx| {
+            on_key(s, &cmd_k, tx);
+        });
+        assert!(!rt.state.palette_open, "⌘K again toggles it closed");
+        assert!(rt.state.draft.focused, "closing gives the keyboard back to the draft");
+    }
+
+    #[test]
+    fn escape_closes_the_palette_and_focus_returns_to_the_draft() {
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(init(), view, (1180.0, 780.0), env);
+        rt.frame(0.0);
+        rt.click("search");
+        assert!(rt.state.palette_open);
+        rt.update(|_: &mut State, tx: &mut Tx| {
+            tx.send_key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.palette_open, "Esc closes the palette");
+        assert!(rt.state.draft.focused, "Esc gives the keyboard back to the draft");
     }
 
     #[test]
