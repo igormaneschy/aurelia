@@ -879,6 +879,7 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 
 	runeJob := workflowJob(t, wf, "desktop-rune")
 	assertSelectionCondition(t, runeJob, "desktop-rune", "desktop-rune")
+	assertRuneDistributionGate(t, runeJob)
 	assertCheckoutNoPersistence(t, runeJob, "desktop-rune")
 	runeSteps := jobSteps(t, runeJob, "desktop-rune")
 	rustSetup := findStepByUsesPrefix(t, runeSteps, "dtolnay/rust-toolchain@", "desktop-rune")

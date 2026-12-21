@@ -212,7 +212,12 @@ jobs:
   desktop-rune:
     name: desktop-rune
     needs: changes
-    if: ${{ needs.changes.result == 'success' && fromJSON(needs.changes.outputs.scope).selection['desktop-rune'] == true }}
+    # macOS runner: distribution events only (release, workflow_dispatch,
+    # refs/tags/v* pushes), mirroring the TUI artifact upload gate. Local
+    # development (pull requests, branch pushes) never allocates macOS; the
+    # gate ANDs with the selector, so distribution events still require the
+    # desktop-rune selection.
+    if: ${{ needs.changes.result == 'success' && fromJSON(needs.changes.outputs.scope).selection['desktop-rune'] == true && (github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     runs-on: macos-latest
     steps:
       - name: Checkout

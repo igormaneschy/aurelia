@@ -49,7 +49,7 @@ else
 -include $(HOME)/.aurelia/nas-tunnel.env
 endif
 
-.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign
+.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign validate validate-full validate-tests
 
 help:
 	@echo "Common targets:"
@@ -61,6 +61,9 @@ help:
 	@echo "  make lint             Run golangci-lint"
 	@echo "  make sec              Run gosec and govulncheck"
 	@echo "  make check            Run lint, security, tests, and vet"
+	@echo "  make validate         Run the CI-selected checks locally (mirrors ci.yml)"
+	@echo "  make validate-full    Run every CI check locally (gitleaks scan stays remote)"
+	@echo "  make validate-tests   Run the local-validate selector/runner unit tests"
 	@echo "  make bridge           Rebuild the TS bridge bundle"
 	@echo "  make sync-pi-sdk      Move the pinned PI SDK to the installed PI CLI version"
 	@echo "  make check-pi-sdk     Report PI SDK pin vs PI CLI drift (exit 1 if stale)"
@@ -162,6 +165,24 @@ sec:
 
 check: lint sec test race vet
 	@echo "✅ All checks passed"
+
+# --- Local CI validation (mirrors .github/workflows/ci.yml; see scripts/local-validate/) ---
+# `validate` runs only the jobs the CI selector (.github/scripts/ci_scope.py)
+# picks for the current change set (branch vs merge-base main, staged,
+# unstaged, untracked); `validate-full` runs every CI job. The gitleaks secret
+# scan stays remote (gitleaks.yml) and is never run here. Pinned tool binaries
+# install into tmp/local-validate/bin (git-ignored); no global installs.
+# python3 -B keeps the runner from writing __pycache__ under scripts/, which
+# ci_scope.py treats as own-ci (any scripts/ change forces a full selection).
+
+validate:
+	@python3 -B scripts/local-validate/local_checks.py
+
+validate-full:
+	@python3 -B scripts/local-validate/local_checks.py --full
+
+validate-tests:
+	@cd scripts/local-validate && python3 -B -m unittest discover -p '*_test.py' -v
 
 bridge:
 	cd bridge && npm run build
