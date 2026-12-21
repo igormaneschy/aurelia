@@ -329,7 +329,7 @@ Evidência automatizada (macOS, 2026-12-16):
   timeout de `run_cancel` com consulta de estado, execução já terminada, reconexão por
   `run_list`/`run_attach` sem duplicar, lacuna com histórico atualizado e eventos tardios.
 - `cargo test --manifest-path desktop-rune/crates/aurelia-ipc/Cargo.toml`: 10 testes verdes.
-- CI macOS: job `desktop-rune` em `.github/workflows/ci.yml` (visível, condicional à seleção de impacto e não bloqueante para `ci-required`) executa os dois conjuntos em `macos-latest` com Rust 1.100.1; o CI final usa apenas `ci.yml` e `gitleaks.yml`.
+- CI macOS: job `desktop-rune` em `.github/workflows/ci.yml` (visível, condicional à seleção de impacto, restrito a eventos de distribuição — release, workflow_dispatch e tags `v*` — nunca em pull requests ou pushes de branch, e não bloqueante para `ci-required`) executa os dois conjuntos em `macos-latest` com Rust 1.100.1; o CI final usa apenas `ci.yml` e `gitleaks.yml`.
 
 **Tarefa 2.7 — validação ao vivo pelo túnel NAS (2026-12-16):** Rune `--live` pelo
 túnel NAS com duas sessões simultâneas: a sessão A executou uma tarefa longa com
