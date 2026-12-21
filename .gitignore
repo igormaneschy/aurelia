@@ -45,6 +45,9 @@ data/*.sqlite3-journal
 
 # Temporary Files
 tmp/
+# Python bytecode for the local-validate runner (runs use python3 -B; this
+# entry covers caches left behind by runs predating that flag)
+scripts/local-validate/__pycache__/
 logs/
 .DS_Store
 kimi_debug.txt
