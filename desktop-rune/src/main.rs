@@ -12,17 +12,24 @@
 //! (also `--scene streaming`, `--scene inspector`, `--theme light`).
 
 mod bridge;
+mod events;
 mod probe;
+mod queue;
+mod resources;
+mod sessions;
+mod state;
 mod state_reconnect;
 #[cfg(test)]
 mod state_reconnect_tests;
 
-use std::collections::{HashMap, HashSet};
+use resources::*;
+use sessions::*;
+use state::*;
+
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
-
-use serde::{Deserialize, Serialize};
 
 use aurelia_ipc::ProjectStateContinuity;
 use bridge::{Bridge, Job, ModelEntry, SessionRow, UiEvent};
@@ -31,12 +38,12 @@ use rune::{
     col, el, row, text,
 };
 use rune_kit::shell::{
-    self, PaneMotion, PaneState, RowStatus, Sidebar, SidebarPeek, SidebarRow, SidebarSection, SidebarToggle,
-    SplitView, TabDragState, TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, Toolbar,
+    self, PaneMotion, RowStatus, Sidebar, SidebarPeek, SidebarRow, SidebarSection, SidebarToggle, SplitView,
+    TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, Toolbar,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Markdown,
-    Select, SelectState, TextArea, TextInput, root,
+    Select, TextArea, TextInput, root,
 };
 
 static PLUS: Icon = Icon {
@@ -130,218 +137,11 @@ const SLASH: &[(&str, &str)] = &[
     ("/stop", "Parar o turno"),
 ];
 
-const FAKE_ANSWER: &str = r#"## Diagnóstico do hotfix do IPC
-
-O `aurelia-ipc` está serializando o frame **antes** de checar o handshake. Resultado: o daemon responde com erro genérico e o client pinta "desconectado".
-
-Pontos que encontrei:
-
-- O handshake acontece depois do primeiro `write`.
-- O timeout de 5 s é menor que o cold start do NAS.
-- Falta retry com backoff exponencial.
-
-### Correção sugerida
-
-```rust
-async fn handshake(conn: &mut Connection) -> Result<(), IpcError> {
-    conn.write(&Hello { version: PROTOCOL }).await?;
-    conn.read_timeout(Duration::from_secs(15)).await
-}
-```
-
-| Etapa | Antes | Depois |
-| --- | --- | --- |
-| Handshake | depois do write | antes do write |
-| Timeout | 5 s | 15 s |
-| Retry | nenhum | 3× com backoff |
-
-Quer que eu abra a PR? Veja também a [nota de arquitetura](https://example.com/aurelia/ipc)."#;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Status {
-    Idle,
-    Busy,
-    Unread,
-}
-
-struct Session {
-    /// Local tab key ("sN" in the demo, "c<chat_id>" live).
-    id: String,
-    /// Daemon chat id. The demo reserves the desktop namespace (-9001000 - n).
-    chat_id: i64,
-    title: String,
-    subtitle: String,
-    /// Relative time under the row title ("há 2 h"); empty in live mode, where the daemon's
-    /// `SessionInfo` carries no timestamp.
-    detail: String,
-    status: Status,
-    /// Replies that arrived while another session was selected.
-    unread: u32,
-}
-
-/// Persisted per-chat unread state and last run each chat has seen.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct PersistedState {
-    #[serde(default)]
-    unread: HashMap<i64, u32>,
-    #[serde(default)]
-    seen_runs: HashMap<i64, String>,
-}
-
-/// One notification emitted while the app is running.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct NotificationRecord {
-    chat_id: i64,
-    title: String,
-    body: String,
-}
-
-/// One pending attachment for the next send.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Attachment {
-    path: PathBuf,
-    name: String,
-    size: u64,
-}
-
-/// One generated file row from the daemon's `file_list` or `file` event.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileRow {
-    name: String,
-    path: String,
-    size: u64,
-    mod_time: Option<i64>,
-}
-
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
-}
-
-/// One cron job rendered from `/cron list`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CronRow {
-    id: String,
-    title: String,
-    schedule: String,
-    active: bool,
-    next: String,
-    approved: bool,
-}
-
-/// The /cron review payload (commandresult.CronReview) as the transcript card shows it.
-/// Approval itself only happens in the private Telegram chat; the card reports the state and
-/// tells the user where to approve.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ReviewCard {
-    id: String,
-    schedule: String,
-    prompt: String,
-    cwd: String,
-    active: bool,
-    last_status: String,
-    next_run_at: String,
-    approved: bool,
-}
-
-/// Where the sidebar footer stands with the daemon.
-enum Conn {
-    /// Fake data, no daemon involved.
-    Demo,
-    /// `--live`, before the first ping answered.
-    Connecting,
-    Online { latency_ms: Option<u64>, nas: bool },
-    Offline { error: String },
-}
-
-/// Real project facts from the daemon's `project_state`.
-struct Project {
-    cwd: String,
-    model: String,
-}
-
-/// The assistant turn currently streaming over IPC.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LiveRun {
-    chat_id: i64,
-    /// Index in the chat transcript of the assistant bubble being filled.
-    msg: usize,
-    /// Index of the user echo owned by this run, when it was started locally.
-    user_msg: Option<usize>,
-    /// Daemon run id, once any correlated event carried it.
-    run_id: String,
-    /// Queue/direct item that owns this run, when known.
-    item_id: Option<u64>,
-    /// Last applied event sequence.
-    last_seq: u64,
-}
-
-/// Composer text, attachments and history cursor owned by one session.
-struct ComposerState {
-    draft: TextEdit,
-    attachments: Vec<Attachment>,
-    hist_index: Option<usize>,
-    hist_stash: String,
-}
-
-impl ComposerState {
-    fn empty() -> Self {
-        Self {
-            draft: TextEdit::new(""),
-            attachments: Vec::new(),
-            hist_index: None,
-            hist_stash: String::new(),
-        }
-    }
-}
-
-/// One prompt waiting in a session queue.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct QueueItem {
-    id: u64,
-    chat_id: i64,
-    text: String,
-    attachments: Vec<PathBuf>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ChatQueue {
-    items: Vec<QueueItem>,
-    active: Option<u64>,
-    paused: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ItemKind {
-    Send,
-    Command,
-}
-
-/// The send or command currently owning a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ActiveItem {
-    id: u64,
-    kind: ItemKind,
-    from_queue: bool,
-    run_id: String,
-}
-
-struct Msg {
-    user: bool,
-    text: String,
-    /// Set for the /cron review reply: the transcript draws the review card instead of the
-    /// raw markdown text, which stays as the fallback when the payload cannot be parsed.
-    review: Option<ReviewCard>,
-}
-
-struct StreamState {
-    chat_id: i64,
-    full: String,
-    shown: usize,
-    /// Index in `messages` of the assistant message being revealed.
-    msg: usize,
 }
 
 /// One row of the ⌘K palette.
@@ -359,171 +159,6 @@ fn step_index(current: usize, len: usize, delta: isize) -> usize {
     }
     let cur = current.min(len - 1) as isize;
     (cur + delta).clamp(0, len as isize - 1) as usize
-}
-
-struct State {
-    sidebar: PaneState,
-    inspector: PaneState,
-    sessions: Vec<Session>,
-    selected: String,
-    renaming: Option<String>,
-    rename: TextEdit,
-    /// Transcript of the selected session; other sessions live in `by_chat`.
-    messages: Vec<Msg>,
-    /// Per-chat transcripts, including sessions that are not selected.
-    by_chat: HashMap<i64, Vec<Msg>>,
-    draft: TextEdit,
-    /// Attachments staged for the next send of the selected session.
-    attachments: Vec<Attachment>,
-    /// Saved composers for sessions that are not selected.
-    composers: HashMap<i64, ComposerState>,
-    /// Prompt-history browsing over this session's sent messages (↑/↓ in the composer).
-    hist_index: Option<usize>,
-    hist_stash: String,
-    /// Per-session queues and pause state.
-    queues: HashMap<i64, ChatQueue>,
-    /// Monotonic id for sends, commands and queue items.
-    next_item_id: u64,
-    /// Send or command owning each session.
-    active_items: HashMap<i64, ActiveItem>,
-    streaming: Option<StreamState>,
-    notice: Option<String>,
-    tab_drag: TabDragState,
-    next_id: usize,
-    /// Present only with `--live`: job queue to the IPC worker.
-    live: Option<Bridge>,
-    conn: Conn,
-    connection_epoch: u64,
-    reconnect_pending: bool,
-    project: Option<Project>,
-    /// Presentation-only resume state per chat; never shared across sessions.
-    continuity_by_chat: HashMap<i64, ProjectStateContinuity>,
-    /// Generated files per chat, recovered via `file_list` and updated by live `file` events.
-    files_by_chat: HashMap<i64, Vec<FileRow>>,
-    models: Vec<ModelEntry>,
-    model_picker: SelectState,
-    /// Demo-only model label ("claude-opus-4.5" until the user picks another).
-    demo_model: String,
-    cron_jobs: Vec<CronRow>,
-    /// Paths with a download in flight, keyed by the daemon path.
-    downloading: Vec<String>,
-    download_bytes: HashMap<String, u64>,
-    /// Assistant turns in flight, one per session.
-    live_runs: HashMap<i64, LiveRun>,
-    /// Run pill label from progress events, per chat.
-    progress_by_chat: HashMap<i64, String>,
-    /// Transcript index of the assistant bubble that failed, per chat.
-    failed_by_chat: HashMap<i64, usize>,
-    /// Text to resend from the "Tentar de novo" button, per chat.
-    last_failed_by_chat: HashMap<i64, String>,
-    /// Visible history gap size after a reattach, per chat.
-    gaps_by_chat: HashMap<i64, u64>,
-    /// ⌘K palette: open flag, its query field, and the highlighted row.
-    palette_open: bool,
-    palette_edit: TextEdit,
-    palette_index: usize,
-    /// Highlighted row of the slash autocomplete above the composer.
-    slash_index: usize,
-    /// Draft length when Esc dismissed the slash menu: it stays hidden for that exact text.
-    slash_dismissed_for: usize,
-    /// A file drag is hovering the transcript/composer column.
-    drop_over: bool,
-    /// Live chat whose history is in flight; the transcript shows a muted placeholder.
-    loading_chat: Option<i64>,
-    /// Chat awaiting the "Apagar sessão?" confirmation dialog.
-    confirm_delete: Option<i64>,
-    /// JSON state file for unread/seen-run persistence (live mode only).
-    state_path: Option<PathBuf>,
-    /// File written by the macOS notification helper when a notification is clicked.
-    focus_request_path: Option<PathBuf>,
-    /// Chat id requested by a notification click, waiting for its session to load.
-    focus_request: Option<i64>,
-    /// Whether terminal notifications may spawn the OS helper (disabled in tests/demo).
-    notifications_enabled: bool,
-    /// Path to the bundled macOS notification helper, when available.
-    notify_helper: Option<PathBuf>,
-    /// Persisted unread counts mirrored into Session.unread on every session reload.
-    persisted_unread: HashMap<i64, u32>,
-    /// Last terminal run id the user has seen for each chat.
-    seen_runs: HashMap<i64, String>,
-    /// Latest terminal run id reported for each chat.
-    latest_terminal_runs: HashMap<i64, String>,
-    /// Terminal notifications already emitted (deduplicates replayed events).
-    notified_terminals: HashSet<String>,
-    /// In-memory trace of notifications (testable; also useful for diagnostics).
-    notification_log: Vec<NotificationRecord>,
-    /// Timestamp of the latest user message per chat; file cards older than this
-    /// turn stay only in the inspector instead of sticking under new replies.
-    last_user_message_at: HashMap<i64, Option<i64>>,
-}
-
-fn init() -> State {
-    let (sessions, files_by_chat) = state_reconnect::demo_state_fixtures();
-    State {
-        sidebar: PaneState::new(276.0).range(136.0, 640.0),
-        inspector: PaneState::new(300.0).range(240.0, 460.0).collapsed(),
-        selected: sessions[0].id.clone(),
-        sessions,
-        renaming: None,
-        rename: TextEdit::new(""),
-        messages: vec![
-            Msg { user: true, text: "Revisa o hotfix do IPC e me diz o que falta para fechar.".into(), review: None },
-            Msg { user: false, text: FAKE_ANSWER.to_owned(), review: None },
-        ],
-        by_chat: HashMap::new(),
-        draft: TextEdit::new(""),
-        attachments: Vec::new(),
-        composers: HashMap::new(),
-        hist_index: None,
-        hist_stash: String::new(),
-        queues: HashMap::new(),
-        next_item_id: 1,
-        active_items: HashMap::new(),
-        streaming: None,
-        notice: None,
-        tab_drag: TabDragState::new(),
-        next_id: 4,
-        live: None,
-        conn: Conn::Demo,
-        connection_epoch: 0,
-        reconnect_pending: false,
-        project: None,
-        continuity_by_chat: HashMap::new(),
-        files_by_chat,
-        models: vec![
-            ModelEntry { provider: "anthropic".into(), id: "claude-opus-4.5".into() },
-            ModelEntry { provider: "openai".into(), id: "gpt-5.2".into() },
-        ],
-        model_picker: SelectState::new(),
-        demo_model: "claude-opus-4.5".into(),
-        cron_jobs: Vec::new(),
-        downloading: Vec::new(),
-        download_bytes: HashMap::new(),
-        live_runs: HashMap::new(),
-        progress_by_chat: HashMap::new(),
-        failed_by_chat: HashMap::new(),
-        last_failed_by_chat: HashMap::new(),
-        gaps_by_chat: HashMap::new(),
-        palette_open: false,
-        palette_edit: TextEdit::new(""),
-        palette_index: 0,
-        slash_index: 0,
-        slash_dismissed_for: 0,
-        drop_over: false,
-        loading_chat: None,
-        confirm_delete: None,
-        state_path: None,
-        focus_request_path: None,
-        focus_request: None,
-        notifications_enabled: false,
-        notify_helper: None,
-        persisted_unread: HashMap::new(),
-        seen_runs: HashMap::new(),
-        latest_terminal_runs: HashMap::new(),
-        notified_terminals: HashSet::new(),
-        notification_log: Vec::new(),
-        last_user_message_at: HashMap::new(),
-    }
 }
 
 impl State {
@@ -610,229 +245,6 @@ impl State {
     fn selected_continuity(&self) -> Option<&ProjectStateContinuity> {
         self.selected_chat()
             .and_then(|chat_id| self.continuity_by_chat.get(&chat_id))
-    }
-
-    fn next_item_id(&mut self) -> u64 {
-        let id = self.next_item_id;
-        self.next_item_id += 1;
-        id
-    }
-
-    fn enqueue(&mut self, chat_id: i64, text: String, attachments: Vec<PathBuf>) -> u64 {
-        let id = self.next_item_id();
-        self.queues.entry(chat_id).or_default().items.push(QueueItem {
-            id,
-            chat_id,
-            text,
-            attachments,
-        });
-        id
-    }
-
-    fn queue_remove(&mut self, chat_id: i64, item_id: u64) -> bool {
-        let Some(queue) = self.queues.get_mut(&chat_id) else { return false };
-        let before = queue.items.len();
-        queue.items.retain(|item| item.id != item_id);
-        if queue.items.len() == before {
-            return false;
-        }
-        if queue.items.is_empty() {
-            queue.paused = false;
-        }
-        true
-    }
-
-    fn resume_selected_queue(&mut self) {
-        let Some(chat_id) = self.selected_chat() else { return };
-        let Some(queue) = self.queues.get_mut(&chat_id) else { return };
-        if !queue.paused {
-            return;
-        }
-        queue.paused = false;
-        self.notice = Some("Fila retomada".into());
-        if let Some(job) = self.drain_queue_for(chat_id) {
-            self.dispatch(job);
-        }
-    }
-
-    fn active_matches(&self, chat_id: i64, item_id: Option<u64>) -> bool {
-        match item_id {
-            Some(id) => self.active_items.get(&chat_id).is_some_and(|active| active.id == id),
-            None => true,
-        }
-    }
-
-    fn clear_active_item(&mut self, chat_id: i64, item_id: Option<u64>) -> Option<ActiveItem> {
-        let expected = item_id.or_else(|| self.active_items.get(&chat_id).map(|active| active.id))?;
-        let active = self.active_items.get(&chat_id)?;
-        if active.id != expected {
-            return None;
-        }
-        let active = self.active_items.remove(&chat_id)?;
-        if active.from_queue
-            && let Some(queue) = self.queues.get_mut(&chat_id)
-            && queue.active == Some(active.id)
-        {
-            queue.active = None;
-        }
-        Some(active)
-    }
-
-    /// Completes the active send/command and optionally advances or pauses the session queue.
-    fn finish_item(&mut self, chat_id: i64, item_id: Option<u64>, pause: bool) -> Vec<Job> {
-        let Some(active) = self.clear_active_item(chat_id, item_id) else {
-            if pause
-                && let Some(queue) = self.queues.get_mut(&chat_id)
-                && !queue.items.is_empty()
-            {
-                queue.paused = true;
-            }
-            return Vec::new();
-        };
-        if pause {
-            if let Some(queue) = self.queues.get_mut(&chat_id)
-                && !queue.items.is_empty()
-            {
-                queue.paused = true;
-            }
-            if active.from_queue {
-                return Vec::new();
-            }
-        }
-        if !active.from_queue
-            && self
-                .queues
-                .get(&chat_id)
-                .is_some_and(|queue| queue.items.is_empty())
-        {
-            return Vec::new();
-        }
-        self.drain_queue_for(chat_id).into_iter().collect()
-    }
-
-    fn restore_draft_for_chat(&mut self, chat_id: i64, text: String) -> bool {
-        if self.selected_chat() == Some(chat_id) {
-            if self.draft.text.trim().is_empty() {
-                self.draft = TextEdit::new(text);
-                self.draft.focused = true;
-                return true;
-            }
-            return false;
-        }
-        let composer = self.composers.entry(chat_id).or_insert_with(ComposerState::empty);
-        if composer.draft.text.trim().is_empty() {
-            composer.draft = TextEdit::new(text);
-            composer.draft.focused = true;
-            return true;
-        }
-        false
-    }
-
-    fn adopt_run_id(&mut self, chat_id: i64, item_id: Option<u64>, run_id: &str) {
-        if run_id.is_empty() {
-            return;
-        }
-        if let Some(active) = self.active_items.get_mut(&chat_id)
-            && item_id.is_none_or(|id| active.id == id)
-        {
-            if active.run_id.is_empty() {
-                active.run_id = run_id.to_owned();
-            }
-        }
-    }
-
-    /// Parks the current transcript and composer, then restores the target session's.
-    fn switch_to(&mut self, id: &str) {
-        if self.selected == id {
-            return;
-        }
-        let previous = self.selected_chat();
-        let current = std::mem::take(&mut self.messages);
-        if let Some(chat) = previous {
-            self.by_chat.insert(chat, current);
-            let composer = ComposerState {
-                draft: std::mem::replace(&mut self.draft, TextEdit::new("")),
-                attachments: std::mem::take(&mut self.attachments),
-                hist_index: self.hist_index.take(),
-                hist_stash: std::mem::take(&mut self.hist_stash),
-            };
-            self.composers.insert(chat, composer);
-        }
-        self.selected = id.to_owned();
-        self.messages = self
-            .selected_chat()
-            .and_then(|chat| self.by_chat.remove(&chat))
-            .unwrap_or_default();
-        if let Some(chat) = self.selected_chat() {
-            if let Some(composer) = self.composers.remove(&chat) {
-                self.draft = composer.draft;
-                self.attachments = composer.attachments;
-                self.hist_index = composer.hist_index;
-                self.hist_stash = composer.hist_stash;
-            } else {
-                self.draft = TextEdit::new("");
-                self.attachments.clear();
-                self.hist_index = None;
-                self.hist_stash.clear();
-            }
-        }
-    }
-
-    /// Selecting a session: parks the transcript, clears unread and reloads it live.
-    fn select(&mut self, id: &str) {
-        commit_renaming(self);
-        let changed = self.selected != id;
-        self.switch_to(id);
-        self.draft.focused = true;
-        let selected_chat = self.sessions.iter().find(|session| session.id == id).map(|session| session.chat_id);
-        if let Some(chat_id) = selected_chat {
-            if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
-                session.unread = 0;
-                if session.status == Status::Unread {
-                    session.status = Status::Idle;
-                }
-            }
-            self.persisted_unread.remove(&chat_id);
-            if let Some(run_id) = self.latest_terminal_runs.get(&chat_id).cloned() {
-                self.seen_runs.insert(chat_id, run_id);
-            }
-            self.persist_state();
-        }
-        if changed
-            && self.live.is_some()
-            && let Some(chat_id) = self.selected_chat()
-        {
-            self.loading_chat = Some(chat_id);
-            self.dispatch(Job::Open { chat_id });
-            self.dispatch(Job::ProjectState { chat_id });
-            self.dispatch(Job::FileList { chat_id });
-        }
-    }
-
-    fn load_persisted_state(&mut self) {
-        let Some(path) = self.state_path.as_ref() else { return };
-        let Ok(content) = fs::read_to_string(path) else { return };
-        let Ok(saved) = serde_json::from_str::<PersistedState>(&content) else { return };
-        self.persisted_unread = saved.unread;
-        self.seen_runs = saved.seen_runs;
-    }
-
-    fn persist_state(&self) {
-        let Some(path) = self.state_path.as_ref() else { return };
-        let saved = PersistedState {
-            unread: self.persisted_unread.clone(),
-            seen_runs: self.seen_runs.clone(),
-        };
-        let Ok(encoded) = serde_json::to_string_pretty(&saved) else { return };
-        if let Some(parent) = path.parent()
-            && let Err(error) = fs::create_dir_all(parent)
-        {
-            eprintln!("[aurelia-rune] state dir: {error}");
-            return;
-        }
-        if let Err(error) = fs::write(path, encoded) {
-            eprintln!("[aurelia-rune] persist state: {error}");
-        }
     }
 
     fn handle_focus_request(&mut self) -> bool {
@@ -931,15 +343,6 @@ impl State {
         }
     }
 
-    /// The transcript of `chat_id`: the live vector when selected, otherwise the parked one.
-    fn transcript_mut(&mut self, chat_id: i64) -> &mut Vec<Msg> {
-        if self.selected_chat() == Some(chat_id) {
-            &mut self.messages
-        } else {
-            self.by_chat.entry(chat_id).or_default()
-        }
-    }
-
     fn bump_unread(&mut self, chat_id: i64) {
         let mut persist = false;
         let mut new_count = None;
@@ -979,748 +382,6 @@ impl State {
         self.reconnect_pending = true;
         self.invalidate_daemon_state();
         self.dispatch(Job::Boot);
-    }
-
-    fn stop_live(&mut self) {
-        let Some(chat_id) = self.selected_chat() else { return };
-        if !self.live_runs.contains_key(&chat_id) {
-            return;
-        }
-        let run_id = self
-            .live_runs
-            .get(&chat_id)
-            .map(|run| run.run_id.clone())
-            .filter(|run_id| !run_id.is_empty())
-            .or_else(|| {
-                self.active_items
-                    .get(&chat_id)
-                    .map(|active| active.run_id.clone())
-                    .filter(|run_id| !run_id.is_empty())
-            });
-        let item_id = self
-            .live_runs
-            .get(&chat_id)
-            .and_then(|run| run.item_id)
-            .or_else(|| self.active_items.get(&chat_id).map(|active| active.id));
-        self.dispatch(Job::Cancel { chat_id, run_id, item_id });
-        self.notice = Some("Solicitando parada…".into());
-    }
-
-    /// Dispatches the next pending item of one session queue, marking it active.
-    fn drain_queue_for(&mut self, chat_id: i64) -> Option<Job> {
-        if self.live.is_none()
-            || self.active_items.contains_key(&chat_id)
-            || self.live_runs.contains_key(&chat_id)
-        {
-            return None;
-        }
-        loop {
-            let item = {
-                let queue = self.queues.get_mut(&chat_id)?;
-                if queue.paused || queue.active.is_some() || queue.items.is_empty() {
-                    return None;
-                }
-                queue.items.remove(0)
-            };
-            if !self.sessions.iter().any(|session| session.chat_id == chat_id) {
-                self.notice = Some("Prompt descartado: a sessão foi fechada".into());
-                continue;
-            }
-            let kind = if item.text.trim_start().starts_with('/') {
-                ItemKind::Command
-            } else {
-                ItemKind::Send
-            };
-            if let Some(queue) = self.queues.get_mut(&chat_id) {
-                queue.active = Some(item.id);
-            }
-            self.active_items.insert(
-                chat_id,
-                ActiveItem {
-                    id: item.id,
-                    kind,
-                    from_queue: true,
-                    run_id: String::new(),
-                },
-            );
-            if self.selected_chat() == Some(chat_id) {
-                self.notice = None;
-            }
-            if matches!(kind, ItemKind::Send) {
-                self.last_user_message_at.insert(chat_id, Some(unix_now()));
-            }
-            return Some(match kind {
-                ItemKind::Command => Job::Command {
-                    chat_id,
-                    text: item.text,
-                    item_id: Some(item.id),
-                },
-                ItemKind::Send => Job::Send {
-                    chat_id,
-                    text: item.text,
-                    attachments: item.attachments,
-                    item_id: Some(item.id),
-                },
-            });
-        }
-    }
-
-    fn apply_sessions(&mut self, rows: Vec<SessionRow>) -> Vec<Job> {
-        let previous = self.selected_chat();
-        let persisted = self.persisted_unread.clone();
-        self.sessions = rows
-            .into_iter()
-            .map(|row| {
-                let unread = persisted.get(&row.chat_id).copied().unwrap_or(0);
-                Session {
-                    id: format!("c{}", row.chat_id),
-                    chat_id: row.chat_id,
-                    title: row.title,
-                    subtitle: row.subtitle,
-                    detail: String::new(),
-                    status: if row.busy {
-                        Status::Busy
-                    } else if unread > 0 {
-                        Status::Unread
-                    } else {
-                        Status::Idle
-                    },
-                    unread,
-                }
-            })
-            .collect();
-        if self.sessions.is_empty() {
-            self.selected.clear();
-            self.messages.clear();
-            self.notice = Some("Nenhuma sessão no daemon".into());
-            return Vec::new();
-        }
-        let focus_target = self.focus_request.and_then(|chat_id| {
-            self.sessions
-                .iter()
-                .find(|session| session.chat_id == chat_id)
-                .map(|session| session.id.clone())
-        });
-        if focus_target.is_some() {
-            self.focus_request = None;
-        }
-        let target = focus_target
-            .or_else(|| {
-                previous
-                    .and_then(|chat| self.sessions.iter().find(|session| session.chat_id == chat))
-                    .map(|session| session.id.clone())
-            })
-            .unwrap_or_else(|| self.sessions[0].id.clone());
-        self.selected = target;
-        if let Some(chat_id) = self.selected_chat() {
-            if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
-                session.unread = 0;
-                if session.status == Status::Unread {
-                    session.status = Status::Idle;
-                }
-            }
-            self.persisted_unread.remove(&chat_id);
-            if let Some(run_id) = self.latest_terminal_runs.get(&chat_id).cloned() {
-                self.seen_runs.insert(chat_id, run_id);
-            }
-        }
-        self.persist_state();
-        self.messages.clear();
-        self.live_runs.clear();
-        self.progress_by_chat.clear();
-        self.failed_by_chat.clear();
-        self.last_failed_by_chat.clear();
-        self.gaps_by_chat.clear();
-        self.loading_chat = None;
-        let Some(chat_id) = self.selected_chat() else {
-            return Vec::new();
-        };
-        vec![
-            Job::Open { chat_id },
-            Job::ProjectState { chat_id },
-            Job::FileList { chat_id },
-            Job::Models,
-            Job::Command { chat_id, text: "/cron list".into(), item_id: None },
-        ]
-    }
-
-    /// Applies a history answer, reconciling it with an active run without duplicating bubbles.
-    fn apply_history_for_chat(&mut self, chat_id: i64, rows: Vec<bridge::HistoryRow>) {
-        let last_user = rows
-            .iter()
-            .filter(|row| row.user)
-            .filter_map(|row| row.timestamp)
-            .max();
-        self.last_user_message_at.insert(chat_id, last_user);
-        let messages: Vec<Msg> = rows
-            .into_iter()
-            .map(|row| Msg { user: row.user, text: row.text, review: None })
-            .collect();
-        let selected = self.selected_chat() == Some(chat_id);
-        if let Some(live) = self.live_runs.get(&chat_id).cloned() {
-            let current = self.transcript_mut(chat_id);
-            let assistant_text = current
-                .get(live.msg)
-                .map(|message| message.text.clone())
-                .unwrap_or_default();
-            let user_echo = live
-                .user_msg
-                .and_then(|index| current.get(index))
-                .filter(|message| message.user)
-                .map(|message| message.text.clone());
-            let mut merged = messages;
-            let has_user_echo = user_echo.is_some();
-            let ends_with_same_user = merged
-                .last()
-                .is_some_and(|message| message.user && user_echo.as_deref() == Some(message.text.as_str()));
-            if let Some(text) = user_echo
-                && !ends_with_same_user
-                && !merged.last().is_some_and(|message| message.user)
-            {
-                merged.push(Msg { user: true, text, review: None });
-            }
-            let user_msg = if merged.last().is_some_and(|message| message.user) {
-                Some(merged.len() - 1)
-            } else {
-                None
-            };
-            let assistant_idx = merged.len();
-            merged.push(Msg { user: false, text: assistant_text, review: None });
-            let transcript = self.transcript_mut(chat_id);
-            *transcript = merged;
-            if let Some(run) = self.live_runs.get_mut(&chat_id) {
-                run.msg = assistant_idx;
-                run.user_msg = if has_user_echo { user_msg } else { run.user_msg.or(user_msg) };
-            }
-        } else if selected {
-            self.messages = messages;
-            self.failed_by_chat.remove(&chat_id);
-            self.last_failed_by_chat.remove(&chat_id);
-        } else {
-            self.by_chat.insert(chat_id, messages);
-            self.failed_by_chat.remove(&chat_id);
-            self.last_failed_by_chat.remove(&chat_id);
-        }
-        if selected {
-            if self.loading_chat == Some(chat_id) {
-                self.loading_chat = None;
-            }
-            self.draft.focused = true;
-        }
-    }
-
-    /// Pure application of one IPC event; returns follow-up jobs for the caller to dispatch.
-    fn apply_bridge(&mut self, event: UiEvent) -> Vec<Job> {
-        let mut follow = Vec::new();
-        if !self.accepts_epoch(&event) {
-            return follow;
-        }
-        match event {
-            UiEvent::Conn { epoch, online, nas, latency_ms, error, .. } => {
-                self.apply_conn(epoch, online, nas, latency_ms, error);
-            }
-            UiEvent::SessionsLoaded(rows) => follow.extend(self.apply_sessions(rows)),
-            UiEvent::LatestRuns { runs } => {
-                for (chat_id, run_id) in runs {
-                    self.latest_terminal_runs.insert(chat_id, run_id.clone());
-                    match self.seen_runs.get(&chat_id) {
-                        None => {
-                            self.seen_runs.insert(chat_id, run_id);
-                        }
-                        Some(seen) if *seen == run_id => {}
-                        Some(_) => {
-                            if self.selected_chat() == Some(chat_id) {
-                                self.seen_runs.insert(chat_id, run_id);
-                            } else {
-                                self.bump_unread(chat_id);
-                            }
-                        }
-                    }
-                }
-                self.persist_state();
-            }
-            UiEvent::HistoryLoaded { chat_id, rows, .. } => {
-                if !self.should_discard_history(chat_id) {
-                    self.apply_history_for_chat(chat_id, rows);
-                }
-            }
-            UiEvent::StreamStarted { chat_id, item_id, run_id, text, .. } => {
-                if let Some(id) = item_id
-                    && !self.active_matches(chat_id, Some(id))
-                {
-                    return follow;
-                }
-                if item_id.is_none()
-                    && self.active_items.contains_key(&chat_id)
-                    && self.correlated_active_item(chat_id, None, &run_id).is_none()
-                {
-                    return follow;
-                }
-                if let Some(live) = self.live_runs.get(&chat_id) {
-                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                        return follow;
-                    }
-                    return follow;
-                }
-                let (msg, user_msg) = {
-                    let transcript = self.transcript_mut(chat_id);
-                    transcript.push(Msg { user: true, text, review: None });
-                    transcript.push(Msg { user: false, text: String::new(), review: None });
-                    (transcript.len() - 1, Some(transcript.len() - 2))
-                };
-                self.live_runs.insert(
-                    chat_id,
-                    LiveRun {
-                        chat_id,
-                        msg,
-                        user_msg,
-                        run_id: run_id.clone(),
-                        item_id,
-                        last_seq: 0,
-                    },
-                );
-                self.adopt_run_id(chat_id, item_id, &run_id);
-                self.mark_running(chat_id, true);
-                self.progress_by_chat
-                    .insert(chat_id, "Aurelia trabalhando…".to_owned());
-                self.failed_by_chat.remove(&chat_id);
-                self.last_failed_by_chat.remove(&chat_id);
-                self.gaps_by_chat.remove(&chat_id);
-            }
-            UiEvent::StreamResumed { chat_id, item_id, run_id, seq, .. } => {
-                if let Some(live) = self.live_runs.get(&chat_id) {
-                    if !run_id.is_empty() && !live.run_id.is_empty() && live.run_id != run_id {
-                        return follow;
-                    }
-                    return follow;
-                }
-                if self.active_items.contains_key(&chat_id)
-                    && self.correlated_active_item(chat_id, item_id, &run_id).is_none()
-                {
-                    return follow;
-                }
-                let msg = {
-                    let transcript = self.transcript_mut(chat_id);
-                    let msg = transcript.len();
-                    transcript.push(Msg { user: false, text: String::new(), review: None });
-                    msg
-                };
-                self.live_runs.insert(
-                    chat_id,
-                    LiveRun {
-                        chat_id,
-                        msg,
-                        user_msg: None,
-                        run_id: run_id.clone(),
-                        item_id,
-                        last_seq: seq,
-                    },
-                );
-                self.adopt_run_id(chat_id, item_id, &run_id);
-                self.mark_running(chat_id, true);
-                self.progress_by_chat
-                    .insert(chat_id, "Aurelia trabalhando…".to_owned());
-                self.failed_by_chat.remove(&chat_id);
-                self.last_failed_by_chat.remove(&chat_id);
-            }
-            UiEvent::StreamChunk { chat_id, item_id, run_id, seq, text, .. } => {
-                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
-                    return follow;
-                };
-                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
-                    return follow;
-                }
-                if seq > 0 && seq > live.last_seq + 1 {
-                    let dropped = seq - live.last_seq - 1;
-                    self.gaps_by_chat.insert(chat_id, dropped);
-                    if self.selected_chat() == Some(chat_id) {
-                        self.notice = Some(format!(
-                            "Lacuna de {dropped} evento(s) — recarregando histórico…"
-                        ));
-                    }
-                }
-                if let Some(run) = self.live_runs.get_mut(&chat_id) {
-                    if run.run_id.is_empty() && !run_id.is_empty() {
-                        run.run_id = run_id.clone();
-                    }
-                    if run.item_id.is_none() && item_id.is_some() {
-                        run.item_id = item_id;
-                    }
-                    if seq > 0 {
-                        run.last_seq = seq;
-                    }
-                    let msg = run.msg;
-                    if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
-                        message.text.push_str(&text);
-                    }
-                }
-                self.adopt_run_id(chat_id, item_id, &run_id);
-                if self.selected_chat() != Some(chat_id) {
-                    self.bump_unread(chat_id);
-                }
-            }
-            UiEvent::StreamMessage { chat_id, item_id, run_id, seq, text, .. } => {
-                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
-                    return follow;
-                };
-                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
-                    return follow;
-                }
-                if seq > 0 && seq > live.last_seq + 1 {
-                    let dropped = seq - live.last_seq - 1;
-                    self.gaps_by_chat.insert(chat_id, dropped);
-                }
-                if let Some(run) = self.live_runs.get_mut(&chat_id) {
-                    if run.run_id.is_empty() && !run_id.is_empty() {
-                        run.run_id = run_id.clone();
-                    }
-                    if run.item_id.is_none() && item_id.is_some() {
-                        run.item_id = item_id;
-                    }
-                    if seq > 0 {
-                        run.last_seq = seq;
-                    }
-                    let msg = run.msg;
-                    if let Some(message) = self.transcript_mut(chat_id).get_mut(msg) {
-                        message.text = text;
-                    }
-                }
-                self.adopt_run_id(chat_id, item_id, &run_id);
-            }
-            UiEvent::StreamProgress { chat_id, item_id, run_id, seq, label, .. } => {
-                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
-                    return follow;
-                };
-                if seq > 0 && live.last_seq > 0 && seq <= live.last_seq {
-                    return follow;
-                }
-                if let Some(run) = self.live_runs.get_mut(&chat_id) {
-                    if run.run_id.is_empty() && !run_id.is_empty() {
-                        run.run_id = run_id.clone();
-                    }
-                    if seq > 0 {
-                        run.last_seq = seq;
-                    }
-                }
-                self.adopt_run_id(chat_id, item_id, &run_id);
-                self.progress_by_chat.insert(chat_id, label);
-            }
-            UiEvent::StreamGap { chat_id, run_id, seq, dropped, .. } => {
-                if let Some(live) = self.live_runs.get(&chat_id) {
-                    if (!live.run_id.is_empty() && run_id != live.run_id)
-                        || (seq > 0 && seq <= live.last_seq && live.last_seq > 0)
-                    {
-                        return follow;
-                    }
-                }
-                self.gaps_by_chat.insert(chat_id, dropped);
-                if let Some(run) = self.live_runs.get_mut(&chat_id) {
-                    if run.run_id.is_empty() && !run_id.is_empty() {
-                        run.run_id = run_id;
-                    }
-                    if seq > 0 {
-                        run.last_seq = run.last_seq.max(seq.saturating_sub(1));
-                    }
-                }
-                if self.selected_chat() == Some(chat_id) {
-                    self.notice = Some(format!(
-                        "Lacuna de {dropped} evento(s) — histórico atualizado"
-                    ));
-                } else {
-                    self.notice = Some(format!("Lacuna de {dropped} evento(s) em outra sessão"));
-                }
-            }
-            UiEvent::StreamDone { chat_id, item_id, run_id, seq, .. } => {
-                let Some(live) = self.stream_target(chat_id, item_id, &run_id) else {
-                    return follow;
-                };
-                if seq > 0 && live.last_seq > 0 && seq < live.last_seq {
-                    return follow;
-                }
-                self.live_runs.remove(&chat_id);
-                self.progress_by_chat.remove(&chat_id);
-                self.mark_running(chat_id, false);
-                let effective = item_id.or(live.item_id);
-                self.record_terminal(chat_id, &run_id, effective, "concluiu");
-                follow.extend(self.finish_item(chat_id, effective, false));
-                // A first turn may have accepted a handoff; refresh its
-                // presentation state for this chat only.
-                follow.push(Job::ProjectState { chat_id });
-            }
-            UiEvent::StreamCancelled { chat_id, item_id, run_id, .. } => {
-                let live = match self.live_runs.get(&chat_id) {
-                    Some(_) => match self.stream_target(chat_id, item_id, &run_id) {
-                        Some(live) => Some(live),
-                        None => return follow,
-                    },
-                    None => {
-                        if self.correlated_active_item(chat_id, item_id, &run_id).is_none() {
-                            return follow;
-                        }
-                        None
-                    }
-                };
-                let mut effective = item_id;
-                if let Some(live) = live {
-                    self.live_runs.remove(&chat_id);
-                    effective = effective.or(live.item_id);
-                    if let Some(message) = self.transcript_mut(chat_id).get_mut(live.msg) {
-                        if message.text.is_empty() {
-                            message.text = "(cancelada)".to_owned();
-                        } else {
-                            message.text.push_str("\n\n_(cancelada)_");
-                        }
-                    }
-                }
-                self.progress_by_chat.remove(&chat_id);
-                self.mark_running(chat_id, false);
-                self.record_terminal(chat_id, &run_id, effective, "foi cancelada");
-                follow.extend(self.finish_item(chat_id, effective, true));
-                let pending = self
-                    .queues
-                    .get(&chat_id)
-                    .map(|queue| queue.items.len())
-                    .unwrap_or(0);
-                self.notice = Some(if pending == 0 {
-                    "Resposta cancelada".to_owned()
-                } else {
-                    format!("Resposta cancelada · {pending} na fila (pausada)")
-                });
-            }
-            UiEvent::StreamFailed { chat_id, item_id, run_id, message, retry, .. } => {
-                let live = match self.live_runs.get(&chat_id) {
-                    Some(_) => match self.stream_target(chat_id, item_id, &run_id) {
-                        Some(live) => Some(live),
-                        None => return follow,
-                    },
-                    None => {
-                        if self.active_items.contains_key(&chat_id)
-                            && self.correlated_active_item(chat_id, item_id, &run_id).is_none()
-                        {
-                            return follow;
-                        }
-                        None
-                    }
-                };
-                if self.loading_chat == Some(chat_id) {
-                    self.loading_chat = None;
-                }
-                if let Some(live) = live {
-                    self.live_runs.remove(&chat_id);
-                    self.progress_by_chat.remove(&chat_id);
-                    let selected = self.selected_chat() == Some(chat_id);
-                    if let Some(message) = self.transcript_mut(chat_id).get_mut(live.msg)
-                        && message.text.is_empty()
-                    {
-                        message.text = "_(sem resposta)_".to_owned();
-                    }
-                    self.failed_by_chat.insert(chat_id, live.msg);
-                    self.last_failed_by_chat.insert(chat_id, retry);
-                    self.mark_running(chat_id, false);
-                    if selected {
-                        self.notice = Some(format!("Falhou: {message}"));
-                    } else {
-                        self.notice = Some(format!("Falhou em outra sessão: {message}"));
-                    }
-                    let effective = item_id.or(live.item_id);
-                    self.record_terminal(chat_id, &run_id, effective, "falhou");
-                    follow.extend(self.finish_item(chat_id, effective, true));
-                } else {
-                    self.progress_by_chat.remove(&chat_id);
-                    if self.restore_draft_for_chat(chat_id, retry.clone()) {
-                        self.last_failed_by_chat.insert(chat_id, retry);
-                    }
-                    if self.selected_chat() == Some(chat_id) {
-                        self.notice = Some(format!("Falhou: {message}"));
-                    } else {
-                        self.notice = Some(format!("Falhou em outra sessão: {message}"));
-                    }
-                    self.record_terminal(chat_id, &run_id, item_id, "falhou");
-                    follow.extend(self.finish_item(chat_id, item_id, true));
-                }
-            }
-            UiEvent::CancelUnconfirmed { chat_id, message, .. } => {
-                if self.selected_chat() == Some(chat_id) {
-                    self.notice = Some(message);
-                } else {
-                    self.notice = Some(format!("Parada não confirmada em outra sessão: {message}"));
-                }
-            }
-            UiEvent::ProjectLoaded { chat_id, cwd, model, continuity, .. } => {
-                if self.selected_chat() == Some(chat_id) {
-                    self.project = Some(Project { cwd, model });
-                }
-                if let Some(continuity) = continuity {
-                    self.continuity_by_chat.insert(chat_id, continuity);
-                } else {
-                    self.continuity_by_chat.remove(&chat_id);
-                }
-            }
-            UiEvent::FileGenerated { chat_id, file } => {
-                if self.sessions.iter().any(|session| session.chat_id == chat_id) {
-                    let rows = self.files_by_chat.entry(chat_id).or_default();
-                    upsert_file_row(
-                        rows,
-                        FileRow { name: file.name, path: file.path, size: file.size, mod_time: file.mod_time },
-                    );
-                }
-            }
-            UiEvent::FilesLoaded { chat_id, files, .. } => {
-                // Responses for a chat the user already left are stale: never apply them to
-                // the selected conversation or overwrite another session's cards.
-                if self.selected_chat() != Some(chat_id) {
-                    return follow;
-                }
-                let mut rows = Vec::new();
-                for file in files {
-                    upsert_file_row(
-                        &mut rows,
-                        FileRow { name: file.name, path: file.path, size: file.size, mod_time: file.mod_time },
-                    );
-                }
-                self.files_by_chat.insert(chat_id, rows);
-            }
-            UiEvent::ModelsLoaded(models) => {
-                self.models = models;
-            }
-            UiEvent::SessionCreated { chat_id, name } => {
-                self.continuity_by_chat.remove(&chat_id);
-                if !self.sessions.iter().any(|session| session.chat_id == chat_id) {
-                    self.sessions.push(Session {
-                        id: format!("c{chat_id}"),
-                        chat_id,
-                        title: name,
-                        subtitle: "0 mensagens".into(),
-                        detail: String::new(),
-                        status: Status::Idle,
-                        unread: 0,
-                    });
-                }
-                self.switch_to(&format!("c{chat_id}"));
-                self.notice = Some("Sessão criada".into());
-                follow.extend([
-                    Job::Open { chat_id },
-                    Job::ProjectState { chat_id },
-                    Job::FileList { chat_id },
-                ]);
-            }
-            UiEvent::SessionDeleted { chat_id } => {
-                let was_selected = self.selected_chat() == Some(chat_id);
-                self.sessions.retain(|session| session.chat_id != chat_id);
-                self.by_chat.remove(&chat_id);
-                self.files_by_chat.remove(&chat_id);
-                self.composers.remove(&chat_id);
-                self.queues.remove(&chat_id);
-                self.active_items.remove(&chat_id);
-                self.live_runs.remove(&chat_id);
-                self.progress_by_chat.remove(&chat_id);
-                self.failed_by_chat.remove(&chat_id);
-                self.last_failed_by_chat.remove(&chat_id);
-                self.gaps_by_chat.remove(&chat_id);
-                self.continuity_by_chat.remove(&chat_id);
-                self.persisted_unread.remove(&chat_id);
-                self.seen_runs.remove(&chat_id);
-                self.latest_terminal_runs.remove(&chat_id);
-                self.persist_state();
-                if was_selected {
-                    match self.sessions.first().map(|session| session.id.clone()) {
-                        Some(first) => {
-                            self.switch_to(&first);
-                            if let Some(target) = self.selected_chat() {
-                                follow.extend([
-                                    Job::Open { chat_id: target },
-                                    Job::ProjectState { chat_id: target },
-                                    Job::FileList { chat_id: target },
-                                ]);
-                            }
-                        }
-                        None => {
-                            self.selected.clear();
-                            self.messages.clear();
-                            self.notice = Some("Nenhuma sessão no daemon".into());
-                        }
-                    }
-                }
-            }
-            UiEvent::SessionRenamed { chat_id, name } => {
-                if let Some(session) = self.sessions.iter_mut().find(|session| session.chat_id == chat_id) {
-                    session.title = name;
-                }
-            }
-            UiEvent::CommandDone { chat_id, item_id, text, kind, data, .. } => {
-                if let Some(id) = item_id
-                    && !self.active_matches(chat_id, Some(id))
-                {
-                    return follow;
-                }
-                match kind.as_str() {
-                    "cron_list" => self.cron_jobs = parse_cron_list(&data),
-                    "cron_review" => {
-                        let review = parse_cron_review(&data);
-                        if review.is_some() || !text.trim().is_empty() {
-                            self.transcript_mut(chat_id).push(Msg {
-                                user: false,
-                                text: text.clone(),
-                                review,
-                            });
-                        }
-                    }
-                    _ => {
-                        if !text.trim().is_empty() {
-                            self.transcript_mut(chat_id).push(Msg { user: false, text: text.clone(), review: None });
-                        }
-                        if kind == "error" {
-                            self.notice = Some(text);
-                        }
-                        if kind == "model" {
-                            follow.push(Job::ProjectState { chat_id });
-                        }
-                        if kind == "reset" || kind == "cwd" {
-                            self.continuity_by_chat.remove(&chat_id);
-                            follow.push(Job::ProjectState { chat_id });
-                        }
-                        if kind == "cron_action" {
-                            follow.push(Job::Command { chat_id, text: "/cron list".into(), item_id: None });
-                        }
-                    }
-                }
-                if let Some(id) = item_id {
-                    follow.extend(self.finish_item(chat_id, Some(id), kind == "error"));
-                }
-            }
-            UiEvent::DownloadProgress { path, bytes } => {
-                self.download_bytes.insert(path.clone(), bytes);
-                if !self.downloading.contains(&path) {
-                    self.downloading.push(path);
-                }
-            }
-            UiEvent::DownloadDone { path, dest, size } => {
-                self.downloading.retain(|entry| entry != &path);
-                self.download_bytes.remove(&path);
-                self.notice = Some(format!("Salvo em {dest} ({})", human_size(size)));
-            }
-            UiEvent::DownloadFailed { path, message } => {
-                self.downloading.retain(|entry| entry != &path);
-                self.download_bytes.remove(&path);
-                self.notice = Some(format!("Download falhou: {message}"));
-            }
-            UiEvent::Failed { message } => {
-                if self.loading_chat.is_some() {
-                    self.loading_chat = None;
-                }
-                self.notice = Some(message);
-            }
-        }
-        follow
-    }
-}
-
-/// Inserts or refreshes one generated file, deduplicating by daemon path.
-fn upsert_file_row(rows: &mut Vec<FileRow>, file: FileRow) {
-    if let Some(existing) = rows.iter_mut().find(|row| row.path == file.path) {
-        *existing = file;
-    } else {
-        rows.push(file);
     }
 }
 
@@ -1763,53 +424,6 @@ fn attachment_name(path: &Path) -> String {
         .and_then(|name| name.to_str())
         .map(|name| name.to_owned())
         .unwrap_or_else(|| "anexo".to_owned())
-}
-
-/// Parses the daemon's `/cron list` payload (`commandresult.CronList`) into rows.
-fn parse_cron_list(data: &serde_json::Value) -> Vec<CronRow> {
-    let Some(jobs) = data.get("jobs").and_then(|jobs| jobs.as_array()) else {
-        return Vec::new();
-    };
-    jobs.iter()
-        .map(|job| {
-            let prompt = job["prompt"].as_str().unwrap_or_default().trim();
-            let line = prompt.lines().next().unwrap_or_default();
-            let title = if line.chars().count() > 48 {
-                let head: String = line.chars().take(45).collect();
-                format!("{head}...")
-            } else {
-                line.to_owned()
-            };
-            CronRow {
-                id: job["id"].as_str().unwrap_or_default().to_owned(),
-                title: if title.is_empty() { "cron sem prompt".to_owned() } else { title },
-                schedule: job["schedule"].as_str().unwrap_or_default().to_owned(),
-                active: job["active"].as_bool().unwrap_or(false),
-                next: job["next_run_at"].as_str().unwrap_or_default().to_owned(),
-                approved: job["approval_recorded"].as_bool().unwrap_or(false),
-            }
-        })
-        .collect()
-}
-
-/// Parses the daemon's /cron review payload (commandresult.CronReview). The review card keeps
-/// the full job id: it is what the Telegram approval command needs.
-fn parse_cron_review(data: &serde_json::Value) -> Option<ReviewCard> {
-    let job = data.get("job")?;
-    let id = job["id"].as_str().unwrap_or_default().to_owned();
-    if id.is_empty() {
-        return None;
-    }
-    Some(ReviewCard {
-        id,
-        schedule: job["schedule"].as_str().unwrap_or_default().to_owned(),
-        prompt: job["prompt"].as_str().unwrap_or_default().to_owned(),
-        cwd: job["cwd"].as_str().unwrap_or_default().to_owned(),
-        active: job["active"].as_bool().unwrap_or(false),
-        last_status: job["last_status"].as_str().unwrap_or_default().to_owned(),
-        next_run_at: job["next_run_at"].as_str().unwrap_or_default().to_owned(),
-        approved: job["approval_recorded"].as_bool().unwrap_or(false),
-    })
 }
 
 fn scene_session(_: &mut State) {}
@@ -2053,28 +667,6 @@ fn open_link(s: &mut State, url: &str) {
     s.notice = Some(if allowed { format!("Abrindo link: {url}") } else { format!("Link bloqueado: {url}") });
 }
 
-fn new_session(s: &mut State) {
-    if s.live.is_some() {
-        s.dispatch(Job::CreateSession { name: "Nova sessão".into() });
-        s.notice = Some("Criando sessão…".into());
-        return;
-    }
-    s.next_id += 1;
-    let id = format!("s{}", s.next_id);
-    let n = s.sessions.len() + 1;
-    s.sessions.push(Session {
-        id: id.clone(),
-        chat_id: -9_001_000 - s.next_id as i64,
-        title: format!("Nova sessão {n}"),
-        subtitle: "~/aurelia".into(),
-        detail: "agora".into(),
-        status: Status::Idle,
-        unread: 0,
-    });
-    s.switch_to(&id);
-    s.notice = Some("Nova sessão criada".into());
-}
-
 // ---------------------------------------------------------------- palette / slash
 
 fn palette_items(s: &State) -> Vec<PaletteItem> {
@@ -2235,53 +827,6 @@ fn palette_activate(s: &mut State, item: PaletteItem) {
             }
             s.draft.focused = true;
         }
-    }
-}
-
-/// Removes a session after confirmation, reusing the live/demo close flows.
-fn delete_session(s: &mut State, chat_id: i64) {
-    s.confirm_delete = None;
-    if s.live.is_some() {
-        s.dispatch(Job::DeleteSession { chat_id });
-        s.notice = Some("Apagando sessão…".into());
-        return;
-    }
-    if s.sessions.len() <= 1 {
-        return;
-    }
-    let Some(index) = s.sessions.iter().position(|session| session.chat_id == chat_id) else { return };
-    let removed = s.sessions.remove(index);
-    s.by_chat.remove(&chat_id);
-    if s.selected == removed.id {
-        if let Some(next) = s.sessions.get(index.min(s.sessions.len() - 1)) {
-            let id = next.id.clone();
-            s.switch_to(&id);
-        } else {
-            s.selected.clear();
-            s.messages.clear();
-        }
-    }
-    s.notice = Some("Sessão apagada".into());
-}
-
-/// Ends a pending sidebar rename: applies the typed title locally and, live,
-/// asks the daemon to rename. Idempotent (second call is a no-op) so the editor's
-/// own submit and our capture/select commits can all fire safely.
-fn commit_renaming(s: &mut State) {
-    let Some(id) = s.renaming.take() else { return };
-    let title = s.rename.text.trim().to_owned();
-    if title.is_empty() {
-        return;
-    }
-    let mut chat_id = None;
-    if let Some(x) = s.sessions.iter_mut().find(|x| x.id == id) {
-        x.title = title.clone();
-        chat_id = Some(x.chat_id);
-    }
-    if s.live.is_some()
-        && let Some(chat_id) = chat_id
-    {
-        s.dispatch(Job::RenameSession { chat_id, name: title });
     }
 }
 
@@ -5189,5 +3734,336 @@ mod tests {
             assert!(!s.continuity_by_chat.contains_key(&DM), "{kind} clears target continuity");
             assert!(s.continuity_by_chat.contains_key(&other), "{kind} keeps other session continuity");
         }
+    }
+
+    // Contract tests for rune-state-decomposition: each one pins the observable behavior of
+    // one event category against the unchanged production of 864a76f. An extraction that
+    // changes state, jobs, notices, unread or terminal correlation must fail here.
+
+    #[test]
+    fn apply_bridge_contract_sessions_history_continuity() {
+        let (mut s, _jobs) = live_state();
+        let other = DM + 1;
+
+        let follow = s.apply_bridge(UiEvent::SessionsLoaded(vec![
+            bridge::SessionRow { chat_id: DM, title: "DM".into(), subtitle: "0 mensagens".into(), busy: false },
+            bridge::SessionRow { chat_id: other, title: "Outra".into(), subtitle: "1 mensagem".into(), busy: true },
+        ]));
+        assert_eq!(follow, vec![
+            Job::Open { chat_id: DM },
+            Job::ProjectState { chat_id: DM },
+            Job::FileList { chat_id: DM },
+            Job::Models,
+            Job::Command { chat_id: DM, text: "/cron list".into(), item_id: None },
+        ]);
+        assert_eq!(s.selected, format!("c{DM}"), "the previous selection survives the reload");
+        assert_eq!(s.sessions[1].status, Status::Busy);
+
+        s.apply_bridge(UiEvent::LatestRuns { runs: vec![(other, "run-x".into())] });
+        assert_eq!(s.latest_terminal_runs.get(&other).map(String::as_str), Some("run-x"));
+        assert_eq!(s.seen_runs.get(&other).map(String::as_str), Some("run-x"));
+        s.apply_bridge(UiEvent::LatestRuns { runs: vec![(other, "run-y".into())] });
+        assert_eq!(s.sessions[1].unread, 1, "a new terminal run for a background chat bumps unread");
+        assert_eq!(s.sessions[1].status, Status::Busy, "bump_unread never downgrades Busy");
+        s.apply_bridge(UiEvent::LatestRuns { runs: vec![(DM, "run-dm".into())] });
+        assert_eq!(s.seen_runs.get(&DM).map(String::as_str), Some("run-dm"), "a selected chat consumes its run without unread");
+        assert_eq!(s.sessions[0].unread, 0);
+
+        let follow = s.apply_bridge(UiEvent::HistoryLoaded {
+            epoch: 0, chat_id: DM,
+            rows: vec![
+                HistoryRow { user: true, text: "pergunta".into(), timestamp: Some(100) },
+                HistoryRow { user: false, text: "resposta".into(), timestamp: Some(101) },
+            ],
+        });
+        assert!(follow.is_empty());
+        assert_eq!(s.messages.len(), 2);
+        assert_eq!(s.messages[1].text, "resposta");
+        assert_eq!(s.last_user_message_at.get(&DM).copied().flatten(), Some(100));
+        assert!(s.draft.focused);
+
+        s.apply_bridge(UiEvent::HistoryLoaded {
+            epoch: 0, chat_id: other,
+            rows: vec![HistoryRow { user: false, text: "hist outra".into(), timestamp: None }],
+        });
+        assert_eq!(s.by_chat.get(&other).map(Vec::len), Some(1), "background history stays parked");
+        assert_eq!(s.messages.len(), 2, "the selected transcript is untouched");
+
+        s.apply_bridge(UiEvent::SessionRenamed { chat_id: other, name: "Renomeada".into() });
+        assert_eq!(s.sessions[1].title, "Renomeada");
+
+        let created = DM + 2;
+        let follow = s.apply_bridge(UiEvent::SessionCreated { chat_id: created, name: "Nova".into() });
+        assert_eq!(follow, vec![
+            Job::Open { chat_id: created },
+            Job::ProjectState { chat_id: created },
+            Job::FileList { chat_id: created },
+        ]);
+        assert_eq!(s.selected, format!("c{created}"));
+        assert_eq!(s.notice.as_deref(), Some("Sessão criada"));
+        assert_eq!(s.by_chat.get(&DM).map(Vec::len), Some(2), "the previous transcript is parked on switch");
+
+        s.apply_bridge(UiEvent::ProjectLoaded {
+            epoch: 0, chat_id: created, cwd: "/proj".into(), model: "claude".into(),
+            continuity: Some(continuity("confirmed", "personal/aurelia", "pi")),
+        });
+        assert_eq!(s.project.as_ref().map(|p| p.cwd.as_str()), Some("/proj"));
+        assert!(s.continuity_by_chat.contains_key(&created));
+        s.apply_bridge(UiEvent::ProjectLoaded {
+            epoch: 0, chat_id: created, cwd: "/proj2".into(), model: "m2".into(), continuity: None,
+        });
+        assert!(!s.continuity_by_chat.contains_key(&created), "continuity None clears the banner");
+
+        let follow = s.apply_bridge(UiEvent::SessionDeleted { chat_id: other });
+        assert!(follow.is_empty(), "deleting a background session dispatches nothing");
+        assert!(!s.sessions.iter().any(|session| session.chat_id == other));
+        assert!(!s.by_chat.contains_key(&other));
+        assert_eq!(s.selected, format!("c{created}"));
+
+        let follow = s.apply_bridge(UiEvent::SessionDeleted { chat_id: created });
+        assert_eq!(follow, vec![
+            Job::Open { chat_id: DM },
+            Job::ProjectState { chat_id: DM },
+            Job::FileList { chat_id: DM },
+        ]);
+        assert_eq!(s.selected, format!("c{DM}"), "selection falls back to the first session");
+
+        let follow = s.apply_bridge(UiEvent::SessionDeleted { chat_id: DM });
+        assert!(follow.is_empty());
+        assert!(s.sessions.is_empty());
+        assert!(s.selected.is_empty());
+        assert!(s.messages.is_empty());
+        assert_eq!(s.notice.as_deref(), Some("Nenhuma sessão no daemon"));
+    }
+
+    #[test]
+    fn apply_bridge_contract_stream_queue_cancel() {
+        // Confirmed cancel keeps the queue paused and appends the cancel marker.
+        let (mut s, mut jobs) = live_state();
+        s.draft = TextEdit::new("primeiro");
+        send_draft(&mut s);
+        let item1 = s.active_items.get(&DM).expect("active send").id;
+        assert!(matches!(jobs.try_recv(), Ok(Job::Send { item_id: Some(id), .. }) if id == item1));
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), text: "primeiro".into() });
+        s.enqueue(DM, "segundo".into(), Vec::new());
+        let item2 = s.queues.get(&DM).expect("queue").items[0].id;
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), seq: 1, text: "ola".into() });
+        s.apply_bridge(UiEvent::StreamProgress { epoch: 0, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), seq: 2, label: "trabalhando".into() });
+        assert_eq!(s.selected_progress(), Some("trabalhando"));
+
+        let follow = s.apply_bridge(UiEvent::StreamCancelled { epoch: 0, chat_id: DM, item_id: Some(item1), run_id: "run-1".into() });
+        assert!(follow.is_empty());
+        assert!(!s.live_runs.contains_key(&DM));
+        assert!(!s.active_items.contains_key(&DM));
+        assert_eq!(s.messages[1].text, "ola\n\n_(cancelada)_");
+        let queue = s.queues.get(&DM).expect("queue");
+        assert!(queue.paused);
+        assert_eq!(queue.items.iter().map(|item| item.id).collect::<Vec<_>>(), vec![item2]);
+        assert_eq!(s.notice.as_deref(), Some("Resposta cancelada · 1 na fila (pausada)"));
+
+        s.apply_bridge(UiEvent::CancelUnconfirmed { chat_id: DM, run_id: "run-1".into(), message: "parada não confirmada".into() });
+        assert_eq!(s.notice.as_deref(), Some("parada não confirmada"));
+
+        s.resume_selected_queue();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Send { chat_id, text, item_id: Some(id), .. })
+            if chat_id == DM && text == "segundo" && id == item2));
+        assert!(!s.queues.get(&DM).expect("queue").paused);
+        assert!(s.notice.is_none(), "draining the selected chat queue clears the resume notice");
+
+        // StreamDone advances the queue exactly once and refreshes the project state.
+        let (mut s, mut jobs) = live_state();
+        s.draft = TextEdit::new("a");
+        send_draft(&mut s);
+        let first = s.active_items.get(&DM).expect("active").id;
+        let _ = jobs.try_recv();
+        s.enqueue(DM, "b".into(), Vec::new());
+        let second = s.queues.get(&DM).expect("queue").items[0].id;
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 0, chat_id: DM, item_id: Some(first), run_id: "run-1".into(), text: "a".into() });
+        let follow = s.apply_bridge(UiEvent::StreamDone { epoch: 0, chat_id: DM, item_id: Some(first), run_id: "run-1".into(), seq: 1 });
+        assert_eq!(follow, vec![
+            Job::Send { chat_id: DM, text: "b".into(), attachments: Vec::new(), item_id: Some(second) },
+            Job::ProjectState { chat_id: DM },
+        ]);
+        assert_eq!(s.active_items.get(&DM).map(|active| (active.id, active.from_queue)), Some((second, true)));
+        assert_eq!(s.queues.get(&DM).expect("queue").items.len(), 0);
+        assert!(!s.queues.get(&DM).expect("queue").paused);
+
+        // A resumed run accumulates chunk, gap and full message, then fails with retry.
+        let (mut s, mut jobs) = live_state();
+        s.apply_bridge(UiEvent::StreamResumed { epoch: 0, chat_id: DM, item_id: None, run_id: "run-r".into(), seq: 1 });
+        assert!(s.live_runs.contains_key(&DM));
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 0, chat_id: DM, item_id: None, run_id: "run-r".into(), seq: 2, text: "abc".into() });
+        s.apply_bridge(UiEvent::StreamGap { epoch: 0, chat_id: DM, run_id: "run-r".into(), seq: 3, dropped: 1 });
+        assert_eq!(s.selected_gap(), Some(1));
+        assert_eq!(s.notice.as_deref(), Some("Lacuna de 1 evento(s) — histórico atualizado"));
+        s.apply_bridge(UiEvent::StreamMessage { epoch: 0, chat_id: DM, item_id: None, run_id: "run-r".into(), seq: 3, text: "final".into() });
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("final"));
+
+        let follow = s.apply_bridge(UiEvent::StreamFailed { epoch: 0, chat_id: DM, item_id: None, run_id: "run-r".into(), message: "erro".into(), retry: "reenviar".into() });
+        assert!(follow.is_empty());
+        assert!(!s.live_runs.contains_key(&DM));
+        assert!(s.failed_by_chat.contains_key(&DM));
+        assert_eq!(s.last_failed_by_chat.get(&DM).map(String::as_str), Some("reenviar"));
+        assert_eq!(s.notice.as_deref(), Some("Falhou: erro"));
+
+        retry_failed(&mut s);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Send { chat_id, text, .. }) if chat_id == DM && text == "reenviar"));
+        assert!(s.active_items.contains_key(&DM));
+        assert!(!s.failed_by_chat.contains_key(&DM));
+        assert!(s.last_failed_by_chat.is_empty());
+    }
+
+    #[test]
+    fn apply_bridge_contract_reconnect_stale_events() {
+        let (mut s, mut jobs) = live_state();
+        s.apply_bridge(UiEvent::Conn { epoch: 1, online: true, socket: "s".into(), nas: false, latency_ms: Some(1), error: None });
+        s.draft = TextEdit::new("pedido");
+        send_draft(&mut s);
+        let item1 = s.active_items.get(&DM).expect("active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 1, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), text: "pedido".into() });
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 1, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), seq: 1, text: "resposta".into() });
+        s.project = Some(Project { cwd: "/cache".into(), model: "m".into() });
+        s.files_by_chat.insert(DM, vec![FileRow { name: "old.txt".into(), path: "old.txt".into(), size: 1, mod_time: None }]);
+
+        // A generation bump through the event stream invalidates caches without a UI reconnect.
+        let follow = s.apply_bridge(UiEvent::Conn { epoch: 2, online: true, socket: "s".into(), nas: false, latency_ms: Some(2), error: None });
+        assert!(follow.is_empty());
+        assert_eq!(s.connection_epoch, 2);
+        assert!(!s.reconnect_pending);
+        assert!(s.project.is_none());
+        assert!(s.files_by_chat.is_empty());
+        assert!(s.messages.is_empty());
+        assert!(!s.live_runs.contains_key(&DM));
+        assert!(!s.active_items.contains_key(&DM));
+
+        // Old-generation events cannot touch anything after the bump.
+        s.apply_bridge(UiEvent::StreamChunk { epoch: 1, chat_id: DM, item_id: Some(item1), run_id: "run-1".into(), seq: 2, text: "STALE".into() });
+        assert!(s.messages.is_empty());
+        assert!(s.live_runs.is_empty());
+
+        // A new run attaches to its own item exactly once.
+        s.draft = TextEdit::new("novo");
+        send_draft(&mut s);
+        let item2 = s.active_items.get(&DM).expect("new active").id;
+        let _ = jobs.try_recv();
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 2, chat_id: DM, item_id: Some(item2), run_id: "run-2".into(), text: "novo".into() });
+        assert_eq!(s.live_runs.get(&DM).map(|run| run.item_id), Some(Some(item2)));
+        assert_eq!(s.active_items.get(&DM).map(|active| active.run_id.as_str()), Some("run-2"));
+        s.enqueue(DM, "depois".into(), Vec::new());
+        let queued = s.queues.get(&DM).expect("queue").items[0].id;
+
+        // A duplicate start for another run never replaces the attached run.
+        s.apply_bridge(UiEvent::StreamStarted { epoch: 2, chat_id: DM, item_id: Some(item2), run_id: "run-3".into(), text: "ignorado".into() });
+        assert_eq!(s.live_runs.get(&DM).map(|run| run.run_id.as_str()), Some("run-2"));
+        assert_eq!(s.messages.len(), 2, "the duplicate start adds no bubbles");
+
+        // Events correlated to another item cannot finish or fail the active run.
+        let follow = s.apply_bridge(UiEvent::StreamDone { epoch: 2, chat_id: DM, item_id: Some(item2 + 50), run_id: "run-2".into(), seq: 1 });
+        assert!(follow.is_empty());
+        assert!(s.live_runs.contains_key(&DM));
+        assert_eq!(s.active_items.get(&DM).map(|active| active.id), Some(item2));
+        let follow = s.apply_bridge(UiEvent::StreamFailed { epoch: 2, chat_id: DM, item_id: Some(item2 + 50), run_id: "run-2".into(), message: "outra".into(), retry: "x".into() });
+        assert!(follow.is_empty());
+        assert!(!s.failed_by_chat.contains_key(&DM));
+        assert!(s.last_failed_by_chat.is_empty());
+        assert_eq!(s.active_items.get(&DM).map(|active| active.id), Some(item2));
+
+        // A failure restricted to its own item pauses the queue and keeps the next item.
+        let follow = s.apply_bridge(UiEvent::StreamFailed { epoch: 2, chat_id: DM, item_id: Some(item2), run_id: "run-2".into(), message: "erro".into(), retry: "novo".into() });
+        assert!(follow.is_empty());
+        assert!(!s.live_runs.contains_key(&DM));
+        assert!(!s.active_items.contains_key(&DM));
+        assert!(s.failed_by_chat.contains_key(&DM));
+        assert_eq!(s.last_failed_by_chat.get(&DM).map(String::as_str), Some("novo"));
+        assert_eq!(s.notice.as_deref(), Some("Falhou: erro"));
+        let queue = s.queues.get(&DM).expect("queue");
+        assert!(queue.paused);
+        assert_eq!(queue.items.iter().map(|item| item.id).collect::<Vec<_>>(), vec![queued]);
+    }
+
+    #[test]
+    fn apply_bridge_contract_resources_notifications() {
+        let (mut s, mut jobs) = live_state();
+        let (other, _) = add_second_chat(&mut s);
+
+        let follow = s.apply_bridge(UiEvent::Conn { epoch: 1, online: true, socket: "s".into(), nas: true, latency_ms: Some(7), error: None });
+        assert!(follow.is_empty());
+        assert_eq!(s.connection_epoch, 1);
+        assert!(matches!(s.conn, Conn::Online { latency_ms: Some(7), nas: true }));
+
+        let follow = s.apply_bridge(UiEvent::ProjectLoaded { epoch: 1, chat_id: DM, cwd: "/proj".into(), model: "claude-x".into(), continuity: Some(continuity("confirmed", "personal/aurelia", "pi")) });
+        assert!(follow.is_empty());
+        assert_eq!(s.project.as_ref().map(|p| p.cwd.as_str()), Some("/proj"));
+        assert!(s.continuity_by_chat.contains_key(&DM));
+
+        let file = |name: &str, size: u64| bridge::FileEntry { name: name.into(), path: format!("/tmp/{name}"), size, mod_time: Some(5) };
+        let follow = s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file("a.txt", 10) });
+        assert!(follow.is_empty());
+        s.apply_bridge(UiEvent::FileGenerated { chat_id: DM, file: file("a.txt", 20) });
+        assert_eq!(s.selected_files().len(), 1, "the same path upserts instead of duplicating");
+        assert_eq!(s.selected_files()[0].size, 20);
+        s.apply_bridge(UiEvent::FileGenerated { chat_id: DM + 77, file: file("x.txt", 1) });
+        assert!(!s.files_by_chat.contains_key(&(DM + 77)), "unknown chats never get file rows");
+
+        let follow = s.apply_bridge(UiEvent::FilesLoaded { epoch: 1, chat_id: DM, files: vec![file("b.txt", 5)] });
+        assert!(follow.is_empty());
+        assert_eq!(s.selected_files().iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), vec!["/tmp/b.txt"], "FilesLoaded replaces the chat rows");
+        s.apply_bridge(UiEvent::FilesLoaded { epoch: 1, chat_id: other, files: vec![file("leak.txt", 1)] });
+        assert!(!s.files_by_chat.contains_key(&other), "stale FilesLoaded for a background chat is dropped");
+
+        let follow = s.apply_bridge(UiEvent::ModelsLoaded(vec![bridge::ModelEntry { provider: "anthropic".into(), id: "claude-7".into() }]));
+        assert!(follow.is_empty());
+        assert_eq!(s.models.len(), 1);
+
+        let follow = s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: None, text: "saída".into(), kind: "info".into(), data: serde_json::Value::Null });
+        assert!(follow.is_empty());
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("saída"));
+
+        let follow = s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: None, text: String::new(), kind: "model".into(), data: serde_json::Value::Null });
+        assert_eq!(follow, vec![Job::ProjectState { chat_id: DM }]);
+        let follow = s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: None, text: String::new(), kind: "reset".into(), data: serde_json::Value::Null });
+        assert_eq!(follow, vec![Job::ProjectState { chat_id: DM }]);
+        assert!(!s.continuity_by_chat.contains_key(&DM), "reset clears continuity");
+        let follow = s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: None, text: String::new(), kind: "cron_action".into(), data: serde_json::Value::Null });
+        assert_eq!(follow, vec![Job::Command { chat_id: DM, text: "/cron list".into(), item_id: None }]);
+        s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: None, text: "comando falhou".into(), kind: "error".into(), data: serde_json::Value::Null });
+        assert_eq!(s.notice.as_deref(), Some("comando falhou"));
+
+        s.draft = TextEdit::new("/status");
+        send_draft(&mut s);
+        let command = s.active_items.get(&DM).expect("command active").id;
+        assert!(matches!(jobs.try_recv(), Ok(Job::Command { item_id: Some(id), .. }) if id == command));
+        let follow = s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: DM, item_id: Some(command), text: "tudo ok".into(), kind: "status".into(), data: serde_json::Value::Null });
+        assert!(follow.is_empty());
+        assert!(!s.active_items.contains_key(&DM));
+        assert_eq!(s.messages.last().map(|m| m.text.as_str()), Some("tudo ok"));
+
+        // Resource events for background chats never bump unread or leak notices.
+        s.apply_bridge(UiEvent::CommandDone { epoch: 1, chat_id: other, item_id: None, text: "geral".into(), kind: "info".into(), data: serde_json::Value::Null });
+        assert_eq!(s.by_chat.get(&other).map(Vec::len), Some(1));
+        assert_eq!(s.sessions.iter().find(|session| session.chat_id == other).map(|session| session.unread), Some(0));
+        assert_eq!(s.sessions.iter().find(|session| session.chat_id == DM).map(|session| session.unread), Some(0));
+
+        let follow = s.apply_bridge(UiEvent::DownloadProgress { path: "/tmp/a.txt".into(), bytes: 5 });
+        assert!(follow.is_empty());
+        assert_eq!(s.downloading, vec!["/tmp/a.txt".to_string()]);
+        assert_eq!(s.download_bytes.get("/tmp/a.txt").copied(), Some(5));
+        let follow = s.apply_bridge(UiEvent::DownloadDone { path: "/tmp/a.txt".into(), dest: "/home/user/a.txt".into(), size: 10 });
+        assert!(follow.is_empty());
+        assert!(s.downloading.is_empty());
+        assert!(!s.download_bytes.contains_key("/tmp/a.txt"));
+        assert_eq!(s.notice.as_deref(), Some("Salvo em /home/user/a.txt (10 B)"));
+        s.apply_bridge(UiEvent::DownloadProgress { path: "/tmp/b.txt".into(), bytes: 1 });
+        let follow = s.apply_bridge(UiEvent::DownloadFailed { path: "/tmp/b.txt".into(), message: "sem permissão".into() });
+        assert!(follow.is_empty());
+        assert!(s.downloading.is_empty());
+        assert_eq!(s.notice.as_deref(), Some("Download falhou: sem permissão"));
+
+        s.loading_chat = Some(DM);
+        let follow = s.apply_bridge(UiEvent::Failed { message: "IPC quebrou".into() });
+        assert!(follow.is_empty());
+        assert_eq!(s.loading_chat, None);
+        assert_eq!(s.notice.as_deref(), Some("IPC quebrou"));
     }
 }
