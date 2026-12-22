@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.70.9] - 2026-12-22
+
+### Changed
+- Refactored Bridge query handling and Telegram command dispatch into focused modules, preserving existing behavior, permissions and session lifecycle. Improved embedded Bridge fallback reliability.
+
 ## [0.70.8] - 2026-12-21
 
 ### Changed
