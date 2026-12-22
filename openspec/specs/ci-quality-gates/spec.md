@@ -86,14 +86,14 @@ Durante a migração, os três workflows legados `.github/workflows/ci.yml`, `.g
 - **THEN** a execução é sempre completa, sem seleção por impacto
 
 ### Requirement: Explicit TUI target jobs and release uploads
-O CI SHALL definir quatro jobs TUI explícitos, com ids e nomes visíveis distintos e estáveis por alvo (linux/darwin × amd64/arm64), usando lógica comum de build. Cada alvo SHALL ter resultado individual observável. Artefatos TUI SHALL ser enviados somente em release, tag ou execução manual; em PR e push da `main` os alvos selecionados compilam sem upload.
+O CI SHALL definir quatro jobs TUI explícitos, com ids e nomes visíveis distintos e estáveis por alvo (linux/darwin × amd64/arm64), usando lógica comum de build. Cada alvo SHALL ter resultado individual observável. Artefatos TUI SHALL ser enviados somente em tag ou execução manual; em PR e push da `main` os alvos selecionados compilam sem upload.
 
 #### Scenario: TUI in PR or main push
 - **WHEN** a seleção exige TUI em PR ou push da `main`
 - **THEN** os quatro jobs explícitos compilam e nenhum artefato é enviado
 
-#### Scenario: TUI in release, tag or manual
-- **WHEN** a execução é release, tag ou manual
+#### Scenario: TUI in tag or manual
+- **WHEN** a execução é tag ou manual
 - **THEN** os quatro jobs explícitos compilam e os artefatos são enviados
 
 #### Scenario: TUI not selected
@@ -143,14 +143,14 @@ O CI SHALL definir quatro jobs TUI explícitos, com ids e nomes visíveis distin
 - **THEN** o check `scan` reprova sem depender de `ci-required`
 
 ### Requirement: Concurrency cancels only stale PR runs
-Os workflows SHALL cancelar execuções obsoletas somente em `pull_request`, agrupando pela mesma PR. Pushes na `main`, tags, releases e execuções manuais SHALL NOT ser cancelados por uma execução mais nova.
+Os workflows SHALL cancelar execuções obsoletas somente em `pull_request`, agrupando pela mesma PR. Pushes na `main`, tags e execuções manuais SHALL NOT ser cancelados por uma execução mais nova.
 
 #### Scenario: New commit on a PR
 - **WHEN** uma PR recebe um novo commit enquanto a execução anterior está em andamento
 - **THEN** a execução anterior da mesma PR é cancelada
 
-#### Scenario: New main push or release run
-- **WHEN** uma nova execução inicia para `main`, tag, release ou manual
+#### Scenario: New main push or tag run
+- **WHEN** uma nova execução inicia para `main`, tag ou manual
 - **THEN** a execução em andamento não é cancelada pela execução mais nova
 
 ### Requirement: Staged migration uses unique next- identities

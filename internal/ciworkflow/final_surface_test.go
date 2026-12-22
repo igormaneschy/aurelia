@@ -59,18 +59,23 @@ func TestFinalWorkflowSurface(t *testing.T) {
 	assertUniqueWorkflowIdentities(t)
 }
 
+// assertFinalTUIRestrictedUpload pins the TUI artifact upload gate with the
+// COMPLETE normalized condition, mirroring assertRuneDistributionGate:
+// uploads run only for tag pushes and manual dispatch. Exact equality is
+// deliberate -- the release trigger was retired (a published release
+// re-ran distribution next to the tag push, duplicating uploads), so a
+// substring check would still pass when a dead 'release' clause or any
+// extra event clause is appended.
 func assertFinalTUIRestrictedUpload(t *testing.T, id string, step map[string]any) {
 	t.Helper()
-	condition := asString(t, step["if"], id+".upload.if")
-	for _, want := range []string{
-		"github.event_name == 'release'",
-		"github.event_name == 'workflow_dispatch'",
-		"github.event_name == 'push'",
-		"startsWith(github.ref, 'refs/tags/v')",
-	} {
-		if !strings.Contains(condition, want) {
-			t.Errorf("%s upload condition %q missing %q", id, condition, want)
-		}
+	raw, ok := step["if"]
+	if !ok {
+		t.Fatalf("%s upload step missing if condition", id)
+	}
+	condition := strings.Join(strings.Fields(asString(t, raw, id+".upload.if")), " ")
+	want := "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}"
+	if condition != want {
+		t.Errorf("%s upload: normalized if condition does not match the tag/manual contract\n got: %s\nwant: %s", id, condition, want)
 	}
 	uploadWith := asMap(t, step["with"], id+".upload.with")
 	target := strings.TrimPrefix(id, "tui-")
