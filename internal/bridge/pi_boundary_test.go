@@ -16,9 +16,13 @@ import (
 // See .specs/project/ROADMAP.md and docs/pi-sdk-api-validation.md
 // for the full architecture decisions.
 
-// activeCodeLines returns lines from the embedded PI Bridge TypeScript source
-// that are non-empty and not solely a // line comment. Inline // comments
-// are stripped so trailing explanations are ignored.
+// activeCodeLines returns lines from the embedded PI Bridge source that are
+// non-empty and not solely a // line comment. Inline // comments are stripped
+// so trailing explanations are ignored. Since bridge-responsibility-split the
+// embedded artifact is the GENERATED bundle (internal/bridge/bundle.ts is
+// `make bridge`'s copy of bridge/bundle.js), so assertions are written in
+// bundle-surviving form: esbuild (no minify) preserves local variable names
+// and object-literal shape, and drops `export` keywords and type annotations.
 //
 // NOTE: Block comments (/* */) are NOT stripped because the bridge source
 // does not use them and the /* pattern appears inside string literals
@@ -116,7 +120,9 @@ func TestBridgeSettingsManager_inMemoryCompaction(t *testing.T) {
 // beforeToolCall hook, not the legacy Claude SDK session event pattern.
 func TestBridgeSecurityHook_usesBeforeToolCall(t *testing.T) {
 	// 1. Assignment: the hook is actively wrapped by assigning a new function.
-	if !activeCodeContains("export function installSecurityHook(") ||
+	// The `export ` keyword is absent in the generated bundle, so match the
+	// function definition itself (the TS source contains it as a substring).
+	if !activeCodeContains("function installSecurityHook(") ||
 		!activeCodeContains("agent.beforeToolCall = async") {
 		t.Fatal("PI boundary violation: Security preflight must wrap " +
 			"session.agent.beforeToolCall (the PI SDK tool preflight hook) in active code, " +
@@ -156,18 +162,21 @@ func TestBridgeSessionOnToolCall_absent(t *testing.T) {
 	}
 }
 
-func TestBridgeHealthTimer_visibleToFinally(t *testing.T) {
-	if !activeCodeContains("let healthTimer: ReturnType<typeof setInterval> | undefined") {
-		t.Fatal("bridge healthTimer must be declared before query setup so finally can clear it after early errors")
+func TestBridgeHealthTimer_guardedCleanup(t *testing.T) {
+	// After the bridge-responsibility-split the health timer lives on the
+	// event-monitor state (query-events.ts) so the monitor's dispose path can
+	// clear it on every cleanup route, not only on the happy-path finally.
+	if !activeCodeContains("state.healthTimer = startHealthMonitor(") {
+		t.Fatal("bridge healthTimer must be stored on the monitor state so cleanup can reach it after early errors")
 	}
-	if !activeCodeContains("healthTimer = setInterval(() => {") {
-		t.Fatal("bridge healthTimer must assign the outer variable, not shadow it inside try")
+	if !activeCodeContains("return setInterval(() => {") {
+		t.Fatal("bridge health monitor must create the interval explicitly")
 	}
 	if activeCodeContains("const healthTimer = setInterval") {
-		t.Fatal("bridge healthTimer must not be block-scoped with const; finally must be able to clear it")
+		t.Fatal("bridge healthTimer must not be block-scoped with const; the monitor dispose path must be able to clear it")
 	}
-	if !activeCodeContains("if (healthTimer) clearInterval(healthTimer)") {
-		t.Fatal("bridge finally must guard and clear healthTimer")
+	if !activeCodeContains("if (state.healthTimer) clearInterval(state.healthTimer)") {
+		t.Fatal("bridge monitor dispose must guard and clear healthTimer")
 	}
 }
 
@@ -190,7 +199,7 @@ func TestBridgeSessionHistory_normalizesNumericTimestamps(t *testing.T) {
 // Architecture decision: Session tracking runs through bridge-emitted
 // session_file references, not direct file-system access.
 func TestBridgeSessionFile_emitted(t *testing.T) {
-	const target = "session_file: liveSession.sessionFile"
+	const target = "session_file: session.sessionFile"
 
 	// Must appear within the system event emission block (event: "system").
 	if !activeCodeWindowContains(`event: "system"`, target, 10) {

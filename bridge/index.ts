@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, truncateSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import {
@@ -12,7 +12,10 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { buildImageContents } from "./query-result";
+import { runQuery } from "./query";
+import type { QueryRuntimeDeps } from "./query";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -61,7 +64,7 @@ interface RequestOptions {
   user_id?: number;
 }
 
-interface Request {
+export interface Request {
   command: string;
   prompt: string;
   request_id?: string;
@@ -70,7 +73,7 @@ interface Request {
   options?: RequestOptions;
 }
 
-interface OutEvent {
+export interface OutEvent {
   event: string;
   request_id?: string;
   [key: string]: unknown;
@@ -93,7 +96,7 @@ export interface ActiveRequest {
   abort?(runAbort: () => Promise<void>): Promise<void>;
 }
 
-type PiAgentSession = Awaited<ReturnType<typeof createAgentSession>>["session"];
+export type PiAgentSession = Awaited<ReturnType<typeof createAgentSession>>["session"];
 type ChatSessionOwner = symbol;
 
 // Public AgentSession members used by the bridge lifecycle adapter. Keeping
@@ -1016,22 +1019,6 @@ export function measuredElapsed(
   return elapsed >= 0 ? elapsed : undefined;
 }
 
-// Tool-aware health thresholds. A tool in flight means the silence belongs to
-// the tool, not the model: the bridge emits tool_running (progress) and never
-// stall/steer. tool_slow is an honest, once-per-tool warning for a command
-// that genuinely runs long.
-const TOOL_SLOW_WARN_MS = 10 * 60 * 1000;
-// HEALTH_TICK_MS is the health-monitor cadence: stall/steer thresholds are
-// evaluated, tool_running and provider_wait are emitted, at this rate.
-const HEALTH_TICK_MS = 15_000;
-// Provider wait: the window between a turn starting and its first streamed
-// chunk. The provider is prefilling the prompt, which is legitimate work — on
-// a local model it dominates latency (observed at ~500 tok/s: 52s for a 28k
-// context, 185s for 92k, ~4min on a 366k-token session). Silence in this
-// window is the provider's, never the model's, so it is reported as progress
-// and can never escalate to stall/steer.
-const PROVIDER_WAIT_TICK_MS = 15_000;
-
 /** Oldest still-open tool, as reported by ToolDurationTracker.inflight(). */
 export interface InflightTool {
   toolCallID: string;
@@ -1039,98 +1026,11 @@ export interface InflightTool {
   elapsedMs: number;
 }
 
-export interface HealthDecisionInput {
-  silentMs: number;
-  inflight: InflightTool | null;
-  /**
-   * True while the current turn has not produced its first streamed chunk yet
-   * (no assistant delta, no tool call). The request is in flight at the
-   * provider; the silence is prefill, not a stalled model.
-   */
-  awaitingFirstChunk: boolean;
-  stallWarningSent: boolean;
-  stallUrgentSent: boolean;
-  toolSlowWarned: boolean;
-}
-
-export interface HealthDecision {
-  toolRunning?: InflightTool;
-  toolSlow?: boolean;
-  /** Milliseconds spent waiting for the provider's first chunk of this turn. */
-  providerWaitMs?: number;
-  stall?: "warning" | "urgent";
-  steer?: "warning" | "urgent";
-}
-
-/**
- * Pure tool- and provider-aware health decision for the streaming monitor.
- *
- * While a tool is executing, the absence of SDK events is expected: emit
- * `toolRunning` (progress) and never `stall`/`steer`, which would tell the
- * model to stop a legitimate command. `toolSlow` fires once per tool beyond
- * TOOL_SLOW_WARN_MS.
- *
- * While the provider owes us the first chunk of the current turn, the silence
- * is prefill: emit `providerWaitMs` (progress) and never `stall`/`steer`.
- * Steering cannot help there — the SDK only drains steering messages at the
- * next turn, so the steer would arrive *after* the answer (observed live on
- * 2026-09-11: an urgent "stop your current activity" steer landed right after
- * a successful memory write and bought a duplicate assistant turn).
- *
- * Before the provider's first chunk the historical stall/steer ladder is
- * preserved.
- */
-export function healthDecisionFor(input: HealthDecisionInput): HealthDecision {
-  const out: HealthDecision = {};
-  const { inflight, silentMs } = input;
-  if (inflight) {
-    out.toolRunning = inflight;
-    if (inflight.elapsedMs >= TOOL_SLOW_WARN_MS && !input.toolSlowWarned) {
-      out.toolSlow = true;
-    }
-    return out;
-  }
-  if (input.awaitingFirstChunk) {
-    if (silentMs >= PROVIDER_WAIT_TICK_MS) {
-      out.providerWaitMs = silentMs;
-    }
-    return out;
-  }
-  if (silentMs >= 60_000 && !input.stallWarningSent) {
-    out.stall = "warning";
-    out.steer = "warning";
-  }
-  if (silentMs >= 120_000 && !input.stallUrgentSent) {
-    out.stall = "urgent";
-    out.steer = "urgent";
-  }
-  return out;
-}
-
-/**
- * Pure stall-detection decision for the health monitor when no tool is in
- * flight and the provider already produced its first chunk. Kept as the narrow
- * projection for callers/tests that do not track tool or provider state;
- * delegates to healthDecisionFor so thresholds have one source.
- */
-export function stallTelemetryFor(
-  silentMs: number,
-  warningSent: boolean,
-  urgentSent: boolean,
-): { stall?: "warning" | "urgent"; steer?: "warning" | "urgent" } {
-  const decision = healthDecisionFor({
-    silentMs,
-    inflight: null,
-    awaitingFirstChunk: false,
-    stallWarningSent: warningSent,
-    stallUrgentSent: urgentSent,
-    toolSlowWarned: true,
-  });
-  const out: { stall?: "warning" | "urgent"; steer?: "warning" | "urgent" } = {};
-  if (decision.stall) out.stall = decision.stall;
-  if (decision.steer) out.steer = decision.steer;
-  return out;
-}
+// Health/stall decision helpers moved to query-events.ts (task 2.3 of
+// openspec/changes/bridge-responsibility-split). Re-exported here because
+// tests and callers import the bridge module surface from index.ts.
+export { healthDecisionFor, stallTelemetryFor } from "./query-events";
+export type { HealthDecision, HealthDecisionInput } from "./query-events";
 
 // Redact common credential patterns from log/error messages to prevent leaking
 // sensitive content (API keys, tokens, auth headers, private keys) through logs.
@@ -2482,8 +2382,23 @@ async function createPiSessionSerialized(opts: RequestOptions | undefined) {
 }
 const serializePiSessionCreation = createPiSessionSerializer();
 
+// ── Query test seam ─────────────────────────────────────────────────────────
+// Characterization tests (query.test.ts) swap PI session creation for a
+// deterministic fake so the real handleQuery flow runs without the PI runtime
+// (extension loading, SQLite store, network). The hook is owned here, beside
+// the serializer; production never sets it, so the real path
+// (serializePiSessionCreation -> createPiSessionSerialized) and the external
+// NDJSON protocol are unchanged.
+export type PiSessionFactory = (opts: unknown) => Promise<{ session: PiAgentSession }>;
+let piSessionFactoryForTests: PiSessionFactory | undefined;
+export function setPiSessionFactoryForTests(factory: PiSessionFactory | undefined): void {
+  piSessionFactoryForTests = factory;
+}
+
 const createPiSession = (opts: RequestOptions | undefined, isCanceled?: () => boolean) =>
-  serializePiSessionCreation(createPiSessionSerialized.bind(undefined, opts), isCanceled);
+  piSessionFactoryForTests
+    ? piSessionFactoryForTests(opts)
+    : serializePiSessionCreation(createPiSessionSerialized.bind(undefined, opts), isCanceled);
 
 async function createPiSessionInner(opts: RequestOptions | undefined) {
   const cwd = opts?.cwd || process.cwd();
@@ -2754,621 +2669,63 @@ export function emitQueryFailureTerminal(lifecycle: QueryCancellationLifecycle, 
 
 // ── Handle a single query command ────────────────────────────────────────────
 
+// Narrow runtime context for query.ts (task 2.4): index.ts owns the shared
+// registries, the NDJSON emitter, the serialized PI session factory and the
+// sanitization/telemetry primitives; query.ts receives them as callbacks and
+// duplicates none of it. Module-level: every entry is a stable function or
+// constant, so the object is built once.
+const queryRuntimeDeps: QueryRuntimeDeps = {
+  emit,
+  log: redactedLog,
+  redact: redactSDKError,
+  chatKey,
+  claimChatOwner: claimChatSessionOwner,
+  ownsChat: ownsChatSession,
+  cleanupChat: cleanupChatSession,
+  lookupChatSession: (key) => chatSessions.get(key),
+  hasChatSession: (key) => chatSessions.has(key),
+  deleteChatOwner: (key) => { chatSessionOwners.delete(key); },
+  registerChatSession: (key, owner, state) =>
+    registerSessionIfOwner(chatSessionOwners, chatSessions, key, owner, state),
+  rememberSessionInfo: (sessionId, sessionFile) => {
+    lastSessionID = sessionId;
+    rememberSession(sessionId, { id: sessionId, file: sessionFile });
+  },
+  createPiSession: (options) => createPiSession(options),
+  disposeSession: disposeBridgeSession,
+  createRequestLifecycle: createBridgeSessionRequestLifecycle,
+  createCancellationLifecycle: createQueryCancellationLifecycle,
+  setActiveRequest: (reqId, request) => { activeRequests.set(reqId, request); },
+  getActiveRequest: (reqId) => activeRequests.get(reqId),
+  deleteActiveRequest: (reqId) => { activeRequests.delete(reqId); },
+  translateTools: translateAllowedTools,
+  waitForTools: waitForRegisteredTools,
+  installSecurityHook: (session, security) => installSecurityHook(session.agent, security),
+  safeRequestID,
+  snapshotUsage: snapshotSessionUsage,
+  executionMetrics: executionMetricsForRequest,
+  startIdleTimer,
+  createToolDurationTracker: () => new ToolDurationTracker(),
+  emitQueryFailureTerminal,
+  sanitizeBridgeText,
+  maxEventTextRunes: MAX_EVENT_TEXT_RUNES,
+  maxCounterValue: MAX_COUNTER_VALUE,
+  safeLabel,
+  safeToolCallID,
+  sanitizeToolInput,
+  textFromContent,
+  boundedCounter,
+  compactionReason,
+  compactionEndPayload,
+  measuredElapsed,
+  clampElapsedMs: boundedElapsedMs,
+};
+
+/** Thin coordination (task 2.4): no domain rule lives here — query.ts owns
+ * the request context, state and pipeline; this entry point only delegates.
+ * Command dispatch and the stdio protocol are unchanged. */
 async function handleQuery(req: Request): Promise<void> {
-  const reqId = req.request_id || "";
-  const opts = req.options;
-  const chatID = opts?.chat_id || opts?.security?.chat_id || 0;
-  const threadID = opts?.thread_id ?? opts?.security?.thread_id ?? 0;
-  const userID = opts?.user_id ?? opts?.security?.user_id ?? 0;
-  const cKey = chatKey(chatID, threadID, userID);
-  const sessionOwner = claimChatSessionOwner(cKey);
-  const emitReq = (obj: OutEvent) => emit({ ...obj, request_id: reqId });
-
-  // Request-local telemetry state: never shared between requests or with
-  // handleCompactSession. Pruned/cleared in the finally below.
-  const toolDurations = new ToolDurationTracker();
-  let compactionStartAt: number | undefined;
-  let compactionEndObserved = false;
-
-  // Operational log: IDs and non-sensitive configuration only — never the
-  // prompt text.
-  redactedLog(
-    `query start — rid=${reqId} chat=${chatID} thread=${threadID} user=${userID} provider=${opts?.provider ?? "default"} model=${opts?.model ?? "default"} resume=${opts?.resume ?? "none"}`,
-  );
-
-  const timeoutMs = 30 * 60 * 1000;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  let canceled = false;
-  let terminalEmitted = false;
-  let turnCount = 0;
-  let usageBefore: SessionUsageSnapshot | undefined;
-  let session: Awaited<ReturnType<typeof createPiSession>>["session"] | undefined;
-  let healthTimer: ReturnType<typeof setInterval> | undefined;
-  const startedAt = Date.now();
-  const sessionLifecycle = createBridgeSessionRequestLifecycle();
-  let activeRequest: ActiveRequest | undefined;
-  const queryLifecycle = createQueryCancellationLifecycle({
-    emitTerminal: (event) => { terminalEmitted = true; emitReq(event); },
-    cleanup: () => Promise.all([cleanupChatSession(cKey, sessionOwner), sessionLifecycle.cancel()]).then(() => undefined),
-    release: () => { if (activeRequest && activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId); },
-  });
-
-  const emitTerminalError = (message: string): void => {
-    queryLifecycle.emitTerminalOnce({ event: "error", message: redactSDKError(message) });
-  };
-
-  const cancelActive = async (reason: string): Promise<void> => {
-    if (canceled) return;
-    canceled = true;
-    redactedLog(`query cancel — rid=${reqId} reason=${reason}`);
-    await queryLifecycle.cancel(reason);
-  };
-
-  activeRequest = { cancel: cancelActive, abort: queryLifecycle.abort };
-  activeRequests.set(reqId, activeRequest);
-  timeout = setTimeout(async () => {
-    redactedLog(`query timeout — rid=${reqId} no result after 30 minutes`);
-    await cancelActive("query timeout: no result after 30 minutes");
-  }, timeoutMs);
-
-  try {
-    // Clean up any existing session for this chat
-    await cleanupChatSession(cKey);
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      throw new Error("request canceled");
-    }
-
-    // Compute effective tools before session creation so we can report
-    // the full list (including extension tools like mcp, code_search, etc.)
-    // even if the PI SDK's getActiveToolNames() returns a stale/incomplete
-    // set (see lessons/pi-sdk-extension-tools-must-survive-allowlist.md).
-    const effectiveToolNames = translateAllowedTools(
-      opts?.allowed_tools,
-      opts?.disallowed_tools,
-    ) ?? [];
-
-    const piSession = await sessionLifecycle.createSession(() => createPiSession(opts));
-    const liveSession = piSession.session;
-    session = liveSession;
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    await sessionLifecycle.bindSession(liveSession);
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      // This request became stale while extension binding was pending. It
-      // never owned chatSessions, so dispose this exact session directly;
-      // key-only cleanup could remove the replacement session.
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-
-    const sessionID = liveSession.sessionId;
-    lastSessionID = sessionID;
-    rememberSession(sessionID, { id: sessionID, file: liveSession.sessionFile });
-
-    // Extension tools register asynchronously after bindExtensions. Wait for
-    // the allowed subset before the first turn; without this, the model can be
-    // started with a partial registry (observed with web_search/fetch_content
-    // and the ai-memory tools).
-    const expectedExtensionTools = [
-      "web_search",
-      "fetch_content",
-      "memory_query",
-      "memory_write_page",
-    ].filter((name) => effectiveToolNames.includes(name));
-    const piActive = await waitForRegisteredTools(
-      liveSession as unknown as RegisteredToolSession,
-      expectedExtensionTools,
-    );
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    const missingExtensionTools = expectedExtensionTools.filter(
-      (name) => !piActive.includes(name),
-    );
-    if (missingExtensionTools.length > 0) {
-      redactedLog(
-        `extension tools missing after wait — rid=${reqId} missing=[${missingExtensionTools.join(",")}] registered=[${piActive.join(",")}]`,
-      );
-    }
-    const hasMcpProxy = effectiveToolNames.includes("mcp");
-    const hasWebSearch = effectiveToolNames.includes("web_search");
-    const profile = opts?.security?.profile ?? "none";
-    redactedLog(
-      `session tools — rid=${reqId} profile=${profile} ` +
-      `active=[${effectiveToolNames.join(",")}] ` +
-      `pi_active=[${piActive.join(",")}] ` +
-      `mcp_proxy=${hasMcpProxy ? "on" : "off"} web_search=${hasWebSearch ? "on" : "off"}`,
-    );
-
-    emitReq({
-      event: "system",
-      session_id: sessionID,
-      session_file: liveSession.sessionFile,
-      tools: effectiveToolNames,
-      model: liveSession.model ? `${liveSession.model.provider}/${liveSession.model.id}` : "",
-    });
-
-    // Set up persistent subscription for this session
-    // Counts events for health diagnostics (logged after 30s of silence).
-    let lastEventTime = Date.now();
-    // Provider-wait tracking: when the current turn started and whether its
-    // first chunk already arrived. Silence before that chunk is prefill, not a
-    // stalled model (see healthDecisionFor). Seeded now so the initial window
-    // is covered even if the first turn_start is missed.
-    let turnStartedAt: number | undefined = Date.now();
-    let turnFirstChunkSeen = false;
-    const markFirstChunk = (): void => {
-      if (turnFirstChunkSeen) return;
-      turnFirstChunkSeen = true;
-      if (turnStartedAt !== undefined) {
-        const waited = measuredElapsed(turnStartedAt, Date.now());
-        if (waited !== undefined && waited >= 1_000) {
-          redactedLog(`provider first chunk after ${Math.round(waited / 1000)}s (rid=${reqId})`);
-        }
-      }
-    };
-    const rawUnsubPersistent = liveSession.subscribe((event) => {
-      try {
-        if (terminalEmitted) return;
-        const sdkEvent = event as any;
-        const rid = safeRequestID(chatSessions.get(cKey)?.currentReqId || reqId);
-        const eReq = (obj: OutEvent) => emit({ ...obj, request_id: rid });
-
-        switch (sdkEvent?.type) {
-          // lastEventTime is only updated on content-producing events so lifecycle
-          // events (turn_start/end, compactions, retries) don't mask real stalls.
-          case "message_update": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const update = sdkEvent.assistantMessageEvent;
-            if (update?.type === "text_delta" && typeof update.delta === "string") {
-              eReq({ event: "assistant", text: sanitizeBridgeText(update.delta, MAX_EVENT_TEXT_RUNES) });
-            }
-            break;
-          }
-          case "tool_execution_start": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const safeName = safeLabel(sdkEvent.toolName, "tool");
-            const safeID = toolDurations.start(sdkEvent.toolCallId, Date.now(), safeName);
-            redactedLog(`tool: ${safeName} id=${safeID} rid=${rid}`);
-            eReq({
-              event: "tool_use",
-              // Keep the legacy id field while adding the explicit field used
-              // by Go to pair the safe start/result identifiers.
-              id: safeID,
-              tool_call_id: safeID,
-              name: safeName,
-              input: sanitizeToolInput(sdkEvent.args),
-            });
-            break;
-          }
-          case "tool_execution_end": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const pair = toolDurations.endWithID(sdkEvent.toolCallId);
-            const safeID = pair?.toolCallID ?? safeToolCallID(sdkEvent.toolCallId);
-            // duration_ms is telemetry only: never add command, args/raw result.
-            // tool_call_id is a safe request-local correlation digest;
-            // duration_measured marks an observed start/end pair.
-            eReq({
-              event: "tool_result",
-              content: textFromContent(sdkEvent.result?.content),
-              tool_call_id: safeID,
-              ...(pair
-                ? { duration_measured: true, duration_ms: pair.durationMs }
-                : {}),
-            });
-            break;
-          }
-          case "agent_start":
-            eReq({ event: "agent_start" });
-            break;
-          case "agent_end":
-            eReq({ event: "agent_end" });
-            break;
-          case "turn_start":
-            // A new turn means a new provider request: from here until the
-            // first chunk the silence is prefill (provider_wait), not a stall.
-            turnStartedAt = Date.now();
-            turnFirstChunkSeen = false;
-            eReq({ event: "turn_start" });
-            break;
-          case "turn_end":
-            turnCount = Math.min(turnCount + 1, MAX_COUNTER_VALUE);
-            eReq({ event: "turn_end" });
-            break;
-          case "auto_retry_start":
-            eReq({
-              event: "auto_retry_start",
-              attempt: boundedCounter(sdkEvent.attempt),
-              max_attempts: boundedCounter(sdkEvent.maxAttempts),
-              error: safeLabel(sdkEvent.errorMessage, "unknown"),
-            });
-            break;
-          case "auto_retry_end":
-            eReq({
-              event: "auto_retry_end",
-              success: sdkEvent.success === true,
-              attempt: boundedCounter(sdkEvent.attempt),
-              error: safeLabel(sdkEvent.finalError, "unknown"),
-            });
-            break;
-          case "compaction_start":
-            if (compactionStartAt === undefined) {
-              compactionStartAt = Date.now();
-              compactionEndObserved = false;
-              eReq({ event: "compaction_start", reason: compactionReason(sdkEvent.reason) });
-            }
-            break;
-          case "compaction_end": {
-            if (compactionEndObserved) break;
-            compactionEndObserved = true;
-            const result = sdkEvent.result as Record<string, unknown> | undefined;
-            const tokensBefore = boundedCounter(result?.tokensBefore) ?? 0;
-            const tokensAfter = boundedCounter(result?.estimatedTokensAfter);
-            const durationMs = measuredElapsed(compactionStartAt);
-            compactionStartAt = undefined;
-            eReq(compactionEndPayload({
-              reason: compactionReason(sdkEvent.reason),
-              tokensBefore,
-              success: !!result && sdkEvent.aborted !== true && typeof sdkEvent.errorMessage !== "string",
-              errored: !result || sdkEvent.aborted === true || typeof sdkEvent.errorMessage === "string",
-              tokensAfter,
-              durationMs,
-            }));
-            break;
-          }
-          default:
-            break;
-        }
-      } catch (err: unknown) {
-        // A malformed SDK callback must not tear down the persistent
-        // subscription or kill the Bridge process. Emit only a bounded log.
-        redactedLog(`malformed SDK event ignored: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    });
-
-    // Unsubscribe wrapper: the persistent subscription outlives this request
-    // (session stays alive for steer/followUp), so tearing it down must also
-    // drop the request-local telemetry state captured by its closure.
-    const unsubPersistent = () => {
-      toolDurations.clear();
-      compactionStartAt = undefined;
-      compactionEndObserved = false;
-      rawUnsubPersistent();
-    };
-
-    // Health check: monitor for stalls during active query.
-    // Tool-aware: while a tool is executing, its silence is not a model stall.
-    //   - tool_running every tick proves the tool is alive (progress, live-only)
-    //   - tool_slow once per tool beyond TOOL_SLOW_WARN_MS (honest warning)
-    //   - stall/steer only when no tool is in flight (model genuinely silent)
-    // Stall/steer NDJSON events are telemetry only (source=bridge_health);
-    // they are never user-facing text and never carry the steer payload.
-    let stallSteerSent = false;
-    let stallUrgentSent = false;
-    let toolSlowWarnedFor: string | null = null;
-    healthTimer = setInterval(() => {
-      if (terminalEmitted || canceled) {
-        clearInterval(healthTimer);
-        return;
-      }
-      const now = Date.now();
-      const silent = now - lastEventTime;
-      const inflight = toolDurations.inflight(now);
-      const inflightID = inflight?.toolCallID ?? null;
-      // True while the provider still owes us the first chunk of this turn.
-      const awaitingFirstChunk = turnStartedAt !== undefined && !turnFirstChunkSeen;
-
-      // A different (or finished) tool resets the once-per-tool slow warning.
-      if (toolSlowWarnedFor !== null && toolSlowWarnedFor !== inflightID) {
-        toolSlowWarnedFor = null;
-      }
-
-      // Resumed activity — an in-flight tool (silence belongs to the command)
-      // or a provider still prefilling (silence belongs to the request) —
-      // clears the stall escalation flags.
-      if (silent < 30_000 || inflight || awaitingFirstChunk) {
-        stallSteerSent = false;
-        stallUrgentSent = false;
-      }
-      if (silent >= 30_000 && !inflight) {
-        // Prefill and model silence look identical on the wire but mean
-        // different things: keep the log honest about which one this is.
-        redactedLog(
-          awaitingFirstChunk
-            ? `provider wait: no first chunk yet after ${Math.round(silent / 1000)}s (rid=${reqId})`
-            : `streaming stall: no PI SDK events for ${Math.round(silent / 1000)}s (rid=${reqId})`,
-        );
-      }
-
-      const decision = healthDecisionFor({
-        silentMs: silent,
-        inflight,
-        awaitingFirstChunk,
-        stallWarningSent: stallSteerSent,
-        stallUrgentSent: stallUrgentSent,
-        toolSlowWarned: toolSlowWarnedFor !== null,
-      });
-
-      if (decision.toolRunning) {
-        emitReq({
-          event: "tool_running",
-          tool_call_id: decision.toolRunning.toolCallID,
-          name: decision.toolRunning.name,
-          elapsed_ms: boundedElapsedMs(decision.toolRunning.elapsedMs),
-          source: "bridge_health",
-        });
-      }
-      if (decision.providerWaitMs !== undefined) {
-        // Live-only progress: the provider is computing (prefill / slow
-        // model). Never persisted, never a stall, never a steer.
-        emitReq({
-          event: "provider_wait",
-          elapsed_ms: boundedElapsedMs(decision.providerWaitMs),
-          source: "bridge_health",
-        });
-      }
-      if (decision.toolSlow && inflight) {
-        toolSlowWarnedFor = inflight.toolCallID;
-        redactedLog(
-          `tool slow: ${inflight.name} running for ${Math.round(inflight.elapsedMs / 1000)}s (rid=${reqId})`,
-        );
-        emitReq({
-          event: "tool_slow",
-          tool_call_id: inflight.toolCallID,
-          name: inflight.name,
-          elapsed_ms: boundedElapsedMs(inflight.elapsedMs),
-          source: "bridge_health",
-        });
-      }
-      if (decision.stall === "warning") {
-        stallSteerSent = true;
-        emitReq({
-          event: "stall",
-          severity: "warning",
-          silent_ms: silent,
-          source: "bridge_health",
-        });
-      }
-      if (decision.stall === "urgent") {
-        stallUrgentSent = true;
-        emitReq({
-          event: "stall",
-          severity: "urgent",
-          silent_ms: silent,
-          source: "bridge_health",
-        });
-      }
-      if (decision.steer === "warning") {
-        try {
-          liveSession.steer(
-            "Continue please. You have been silent for over a minute. " +
-            "If you have finished your current task, present your findings."
-          ).then(() => {
-            // Telemetry only when the steer was actually delivered; a failed
-            // steer must not be recorded as if it happened (timeline honesty).
-            emitReq({
-              event: "steer",
-              severity: "warning",
-              silent_ms: silent,
-              source: "bridge_health",
-            });
-            redactedLog(`stall steer sent at ${Math.round(silent / 1000)}s (rid=${reqId})`);
-          }).catch((err: unknown) => {
-            redactedLog(`stall steer failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        } catch (err: unknown) {
-          redactedLog(`stall steer failed (sync): ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      if (decision.steer === "urgent") {
-        try {
-          liveSession.steer(
-            "You have been silent for over 2 minutes. " +
-            "Stop your current activity and present a summary of what you have done so far."
-          ).then(() => {
-            emitReq({
-              event: "steer",
-              severity: "urgent",
-              silent_ms: silent,
-              source: "bridge_health",
-            });
-            redactedLog(`stall urgent steer sent at ${Math.round(silent / 1000)}s (rid=${reqId})`);
-          }).catch((err: unknown) => {
-            redactedLog(`stall urgent steer failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        } catch (err: unknown) {
-          redactedLog(`stall urgent steer failed (sync): ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-    }, HEALTH_TICK_MS);
-
-    // Register security tool_call hook if enabled.
-    // Uses session.agent.beforeToolCall (PI SDK hook that can block tools) rather than
-    // the non-existent session.on("tool_call") — the Agent class exposes beforeToolCall
-    // as a direct property, and AgentSession._installAgentToolHooks() already sets it for
-    // the extension runner. We wrap the existing hook to chain security before extensions.
-    let unsubHook: (() => void) | undefined;
-    if (opts?.security?.enabled) {
-      unsubHook = installSecurityHook(liveSession.agent, opts.security!);
-    }
-
-    // Store the chat session
-    const cs: ChatSessionState = {
-      session: liveSession,
-      owner: sessionOwner,
-      sessionId: sessionID,
-      sessionFile: liveSession.sessionFile,
-      currentReqId: reqId,
-      cwd: opts?.cwd || process.cwd(),
-      unsubPersistent,
-      unsubHook,
-      createdAt: Date.now(),
-    };
-    if (!registerSessionIfOwner(chatSessionOwners, chatSessions, cKey, sessionOwner, cs)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-
-    // Re-check cancel after storing — guards race between session setup and cancel
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      const current = chatSessions.get(cKey);
-      if (current?.session === liveSession && current.owner === sessionOwner) {
-        await cleanupChatSession(cKey, sessionOwner);
-      } else {
-        await disposeBridgeSession(liveSession);
-      }
-      throw new Error("request canceled");
-    }
-
-    // Baseline for per-execution metrics: capture right before the user
-    // prompt so cumulative session counters from resumed runs are excluded.
-    // A failed snapshot stays unknown rather than aborting the query.
-    try {
-      usageBefore = snapshotSessionUsage(liveSession.getSessionStats());
-    } catch {
-      usageBefore = undefined;
-    }
-
-    try {
-      const images = opts?.images;
-      const imageBlocks = buildImageContents(images, reqId, "query");
-      if (images && images.length > 0 && imageBlocks.length > 0) {
-        const contentBlocks: Array<TextContent | ImageContent> = [{ type: "text", text: req.prompt }];
-        contentBlocks.push(...imageBlocks);
-        await liveSession.sendUserMessage(contentBlocks);
-      } else if (images && images.length > 0) {
-        // All attachments were skipped (logged above) — send text only so
-        // the turn still progresses instead of stalling.
-        await liveSession.sendUserMessage([{ type: "text", text: req.prompt }]);
-      } else {
-        await liveSession.prompt(req.prompt, { source: "rpc" });
-      }
-    } finally {
-      // Keep subscription alive — session stays for steer/followUp/abort
-      // Only clean up if canceled (disposed via cancelActive or canceled guard)
-    }
-
-    // Check for PI SDK error state after prompt completes.
-    // The SDK clears state.errorMessage at run start, so we also check:
-    // 1. state.errorMessage (set during current run failures)
-    // 2. Last message stopReason (set on API errors)
-    // 3. Heuristic: 0 tokens with work claimed = silent failure
-    if (!terminalEmitted && !canceled) {
-      const stats = liveSession.getSessionStats();
-      const piError = liveSession.state.errorMessage;
-      const lastMessages = liveSession.state.messages ?? [];
-      let stopReason: string | undefined;
-      let lastErrorMsg: string | undefined;
-      if (lastMessages.length > 0) {
-        const lastMsg = lastMessages[lastMessages.length - 1];
-        if (lastMsg.role === "assistant") {
-          stopReason = (lastMsg as any).stopReason;
-          lastErrorMsg = (lastMsg as any).errorMessage;
-        }
-      }
-      const decision = queryLifecycle.classifyCompletion({
-        piError,
-        stopReason,
-        lastErrorMsg,
-        zeroTokens: stats.tokens.input === 0 && stats.tokens.output === 0 && stats.cost === 0,
-        turnCount,
-        assistantMessages: stats.assistantMessages,
-      });
-      if (decision.errorMessage) {
-        redactedLog(`query PI SDK error: rid=${reqId} stopReason=${stopReason ?? "unknown"} ${decision.errorMessage}`);
-        emitTerminalError(decision.errorMessage);
-      } else if (decision.intentionalAbort) {
-        emitTerminalError("request canceled");
-      }
-    }
-
-    if (!terminalEmitted && !canceled) {
-      const stats = liveSession.getSessionStats();
-      const content = liveSession.getLastAssistantText() ?? "";
-      const executionMetrics = executionMetricsForRequest(
-        usageBefore,
-        snapshotSessionUsage(stats),
-        turnCount,
-      );
-      queryLifecycle.emitTerminalOnce({
-        event: "result",
-        content,
-        cost_usd: stats.cost,
-        session_id: sessionID,
-        session_file: liveSession.sessionFile,
-        duration_ms: Date.now() - startedAt,
-        num_turns: turnCount || stats.assistantMessages,
-        input_tokens: stats.tokens.input,
-        output_tokens: stats.tokens.output,
-        ...(executionMetrics ? { execution_metrics: executionMetrics } : {}),
-      });
-
-      // Start idle timer — session stays alive for subsequent steer/followUp/abort
-      const currentCs = chatSessions.get(cKey);
-      if (currentCs?.owner === sessionOwner) {
-        startIdleTimer(currentCs, cKey);
-      }
-    }
-  } catch (err: unknown) {
-    // Remove a failed session whether setup stopped before storage or failed
-    // after it was stored. Never clean a newer replacement for this request.
-    if (session) {
-      const current = chatSessions.get(cKey);
-      if (current?.session === session && current.owner === sessionOwner && ownsChatSession(cKey, sessionOwner)) {
-        await cleanupChatSession(cKey, sessionOwner);
-      } else {
-        // The request may have been superseded after it lost ownership. Do
-        // not use key-only cleanup here: the key may now address a newer
-        // session, or no session may have been registered at all.
-        await disposeBridgeSession(session);
-      }
-    }
-    if (!terminalEmitted) emitQueryFailureTerminal(queryLifecycle, err, (raw) => redactedLog(`query error: rid=${reqId} ${raw}`));
-  } finally {
-    if (timeout) clearTimeout(timeout);
-    if (healthTimer) clearInterval(healthTimer);
-    if (activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId);
-    // Request-local telemetry cleanup: drop ALL tool duration state and the
-    // compaction marker so nothing outlives this request (prune would leave
-    // leaked starts behind for the persistent subscription to observe).
-    toolDurations.clear();
-    compactionStartAt = undefined;
-    sessionLifecycle.markSessionCreationComplete();
-    if (!chatSessions.has(cKey) && ownsChatSession(cKey, sessionOwner)) {
-      chatSessionOwners.delete(cKey);
-    }
-    // Session is NOT disposed here when stored — it stays in chatSessions for steer/followUp/abort
-  }
-}
-
-// ── Image attachments ─────────────────────────────────────────────────
-// Converts Go-side image attachments to PI SDK image blocks, skipping
-// entries without inline data. Shared by query, steer and follow-up so a
-// concurrent image message (steer/follow-up) carries the same bytes as an
-// idle one instead of degrading to text-only.
-function buildImageContents(images: ImageAttachment[] | undefined, reqId: string, context: string): ImageContent[] {
-  const blocks: ImageContent[] = [];
-  if (!images) {
-    return blocks;
-  }
-  for (const img of images) {
-    if (!img.data || !img.media_type) {
-      redactedLog(`${context} image skipped: missing inline data or media type rid=${reqId}`);
-      continue;
-    }
-    blocks.push({
-      type: "image",
-      data: img.data,
-      mimeType: img.media_type,
-    });
-  }
-  return blocks;
+  await runQuery(req, queryRuntimeDeps);
 }
 
 // ── Handle steer command ────────────────────────────────────
@@ -3390,7 +2747,7 @@ async function handleSteer(req: Request): Promise<void> {
   redactedLog(`steer — rid=${reqId} chat=${chatID} thread=${threadID} user=${userID}`);
 
   try {
-    const imageBlocks = buildImageContents(req.options?.images, reqId, "steer");
+    const imageBlocks = buildImageContents(req.options?.images, reqId, "steer", redactedLog);
     if (imageBlocks.length > 0) {
       await cs.session.steer(req.prompt, imageBlocks);
     } else {
@@ -3520,7 +2877,7 @@ async function handleFollowUp(req: Request): Promise<void> {
   redactedLog(`followUp — rid=${reqId} chat=${chatID} thread=${threadID} user=${userID}`);
 
   try {
-    const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp");
+    const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp", redactedLog);
     const delivery = await deliverFollowUp(chatSessions, cKey, {
       prompt: req.prompt,
       images: imageBlocks,
@@ -4048,7 +3405,7 @@ export async function cancelActiveBridgeRequest(target: string, reason: string):
   return true;
 }
 
-async function handleRequest(line: string): Promise<void> {
+export async function handleRequest(line: string): Promise<void> {
 	if (serializedByteLength(line) > MAX_BRIDGE_REQUEST_BYTES) {
 		const requestID = safeRequestIDFromLine(line);
 		emit({ event: "error", ...(requestID ? { request_id: requestID } : {}), message: "request exceeds maximum serialized size" });

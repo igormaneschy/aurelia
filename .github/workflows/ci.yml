@@ -189,14 +189,14 @@ jobs:
       - name: Build bridge
         working-directory: bridge
         run: npm run build
-      - name: Verify bridge sources and bundle match
+      - name: Verify bridge generated artifacts match
         run: |
-          if ! cmp -s bridge/index.ts internal/bridge/bundle.ts; then
-            echo "ERROR: bridge/index.ts is out of sync with internal/bridge/bundle.ts. Run 'make bridge' and commit the changes."
+          if ! cmp -s bridge/bundle.js internal/bridge/bundle.ts; then
+            echo "ERROR: bridge/bundle.js is out of sync with internal/bridge/bundle.ts (embedded fallback). Run 'make bridge' and commit the changes."
             exit 1
           fi
           if ! cmp -s bridge/bundle.js internal/bridge/bundle.js; then
-            echo "ERROR: bridge/bundle.js is out of sync with internal/bridge/bundle.js. Run 'cd bridge && npm run build && cp bundle.js ../internal/bridge/bundle.js' and commit the changes."
+            echo "ERROR: bridge/bundle.js is out of sync with internal/bridge/bundle.js. Run 'make bridge' and commit the changes."
             exit 1
           fi
       - name: Test bridge policy

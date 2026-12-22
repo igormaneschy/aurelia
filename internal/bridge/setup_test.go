@@ -14,20 +14,66 @@ import (
 
 func TestEmbeddedBridgeSourcePresent(t *testing.T) {
 	if len(EmbeddedBridgeTS) == 0 {
-		t.Fatal("expected embedded TypeScript bridge source")
+		t.Fatal("expected embedded generated bridge bundle")
 	}
 	if !strings.Contains(string(EmbeddedBridgeTS), "createAgentSession") {
-		t.Fatal("embedded bridge source does not look like the PI SDK bridge")
+		t.Fatal("embedded bridge bundle does not look like the PI SDK bridge")
 	}
 }
 
+// TestEmbeddedBridgeSourceMatchesEditableSource is the fallback sync contract:
+// internal/bridge/bundle.ts is `make bridge`'s copy of the GENERATED
+// bridge/bundle.js (not a copy of bridge/index.ts), and EnsureBridge writes
+// it straight to bundle.js without re-running esbuild. If the two diverge,
+// the daemon would ship a stale bundle on machines without a repo checkout.
 func TestEmbeddedBridgeSourceMatchesEditableSource(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "..", "bridge", "index.ts"))
+	generated, err := os.ReadFile(filepath.Join("..", "..", "bridge", "bundle.js"))
 	if err != nil {
-		t.Fatalf("read editable bridge source: %v", err)
+		t.Fatalf("read generated bridge bundle: %v", err)
 	}
-	if !bytes.Equal(bytes.TrimSpace(EmbeddedBridgeTS), bytes.TrimSpace(source)) {
-		t.Fatal("internal/bridge/bundle.ts is out of sync with bridge/index.ts; run make bridge")
+	if !bytes.Equal(bytes.TrimSpace(EmbeddedBridgeTS), bytes.TrimSpace(generated)) {
+		t.Fatal("internal/bridge/bundle.ts is out of sync with generated bridge/bundle.js; run make bridge")
+	}
+}
+
+// TestEmbeddedBridgeFallbackContainsQueryModules proves the standalone
+// fallback carries the bridge-responsibility-split decomposition: esbuild
+// emits a `// <file>` boundary comment per bundled module, so the query
+// modules named by the OpenSpec design must all appear inside the embedded
+// artifact — not just the pre-split single-file bridge.
+func TestEmbeddedBridgeFallbackContainsQueryModules(t *testing.T) {
+	embedded := string(EmbeddedBridgeTS)
+	for _, mod := range []string{"query.ts", "query-session.ts", "query-events.ts", "query-result.ts"} {
+		if !strings.Contains(embedded, "// "+mod) {
+			t.Errorf("embedded fallback bundle lacks the %s module — rerun make bridge after the query decomposition is wired (bridge/index.ts must import it)", mod)
+		}
+	}
+}
+
+// TestWriteBridgeSourceWritesGeneratedBundle exercises the real fallback write
+// path without network or npm: the embedded generated bundle lands atomically
+// as bundle.js, no .tmp residue remains, and the old contract's index.ts is
+// no longer materialized.
+func TestWriteBridgeSourceWritesGeneratedBundle(t *testing.T) {
+	if len(EmbeddedBridgeTS) == 0 {
+		t.Skip("no embedded bridge artifact")
+	}
+	targetDir := t.TempDir()
+	if err := writeBridgeSource(targetDir); err != nil {
+		t.Fatalf("writeBridgeSource: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(targetDir, "bundle.js"))
+	if err != nil {
+		t.Fatalf("bundle.js not written: %v", err)
+	}
+	if !bytes.Equal(written, EmbeddedBridgeTS) {
+		t.Fatal("bundle.js does not match the embedded generated bundle")
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "bundle.js.tmp")); !os.IsNotExist(err) {
+		t.Errorf("bundle.js.tmp residue left behind: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "index.ts")); !os.IsNotExist(err) {
+		t.Error("fallback must not materialize index.ts anymore; the embedded artifact is the generated bundle")
 	}
 }
 
@@ -68,6 +114,72 @@ func TestBridgePackageJSONCanBuildBundle(t *testing.T) {
 	if pkg.Dependencies["esbuild"] != "0.28.1" {
 		t.Fatalf("esbuild dependency must be 0.28.1, got %q", pkg.Dependencies["esbuild"])
 	}
+}
+
+// TestBridgePackageJSONPreservesExternalAndBanner guards the two build-script
+// flags the PI SDK runtime depends on (see bridgePackageJSONTemplate in
+// setup.go and ai-memory gotchas/pi-sdk-bundle-externalization):
+//
+//   - `--external:@earendil-works/*` keeps the SDK in node_modules. Bundling
+//     it makes the SDK's extension loader compute import aliases against
+//     bundle.js instead of its own dist directory, so every extension
+//     (pi-mcp-adapter → mcp, ai-memory wiki tools, pi-web-access →
+//     web_search) fails to load with "Cannot find module".
+//   - `--banner:js` with createRequire lets the bundle resolve the SDK's
+//     cli.js at runtime despite the bundled import.meta.url.
+//
+// Two manifests carry a build script and both must keep the protections: the
+// daemon writes bridgePackageJSON, the repo builds with bridge/package.json.
+func TestBridgePackageJSONPreservesExternalAndBanner(t *testing.T) {
+	const (
+		externalFlag = "--external:@earendil-works/*"
+		bannerFlag   = "--banner:js="
+	)
+
+	buildScriptOf := func(t *testing.T, manifest []byte, origin string) string {
+		t.Helper()
+		var pkg struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if err := json.Unmarshal(manifest, &pkg); err != nil {
+			t.Fatalf("parse %s: %v", origin, err)
+		}
+		return pkg.Scripts["build"]
+	}
+
+	verifyBuildScript := func(t *testing.T, origin, build string) {
+		t.Helper()
+		if build == "" {
+			t.Fatalf("%s: scripts.build is missing", origin)
+		}
+		if !strings.Contains(build, externalFlag) {
+			t.Errorf("%s: build script lost %s — bundling the PI SDK breaks the extension-loader aliases and every extension tool dies: %q",
+				origin, externalFlag, build)
+		}
+		_, banner, hasBanner := strings.Cut(build, bannerFlag)
+		if !hasBanner {
+			t.Errorf("%s: build script lost %s with createRequire — the bundle cannot resolve the SDK cli.js at runtime: %q",
+				origin, bannerFlag, build)
+			return
+		}
+		for _, want := range []string{"createRequire", "import.meta.url", "from 'module'"} {
+			if !strings.Contains(banner, want) {
+				t.Errorf("%s: --banner:js no longer contains %q — createRequire must stay in the banner: %q",
+					origin, want, banner)
+			}
+		}
+	}
+
+	const templateOrigin = "bridgePackageJSON template (daemon)"
+	verifyBuildScript(t, templateOrigin, buildScriptOf(t, []byte(bridgePackageJSON), templateOrigin))
+
+	repoPath := filepath.Join("..", "..", "bridge", "package.json")
+	repoData, err := os.ReadFile(repoPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", repoPath, err)
+	}
+	const repoOrigin = "bridge/package.json (repo)"
+	verifyBuildScript(t, repoOrigin, buildScriptOf(t, repoData, repoOrigin))
 }
 
 // TestPiSDKVersionMatchesSourceManifest keeps piSDKVersion (what the daemon
@@ -346,6 +458,143 @@ func readyBridgeTarget(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return targetDir
+}
+
+// fakeNPMOnPath installs an executable `npm` stub as the ONLY npm reachable
+// through PATH, so the real npm — and the network behind it — can never run.
+// Every invocation appends its arguments, one line each, to logFile; the stub
+// exits with exitCode ("0" success, "1" failure). PATH is replaced entirely
+// (not merely prepended) to prove the fallback needs nothing else.
+func fakeNPMOnPath(t *testing.T, logFile, exitCode string) {
+	t.Helper()
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + logFile + "\nexit " + exitCode + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "npm"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+}
+
+// staleBridgeTarget builds a bridge target whose bundle.js and .source-hash
+// are both stale: an old bundle on disk, a hash matching nothing current, and
+// node_modules pre-seeded with the PINNED PI SDK versions so version drift is
+// NOT the rebuild trigger. Only the embedded generated bundle's hash can make
+// this target current again — the exact scenario the fallback exists for.
+func staleBridgeTarget(t *testing.T) string {
+	t.Helper()
+	targetDir := t.TempDir()
+	for _, pkg := range piSDKPackages {
+		pkgDir := filepath.Join(targetDir, "node_modules", pkg)
+		if err := os.MkdirAll(pkgDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := fmt.Sprintf("{\"name\": %q, \"version\": %q}", pkg, piSDKVersion)
+		if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "bundle.js"), []byte(staleBridgeBundle), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourceHashPath(targetDir), []byte("stale-hash"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return targetDir
+}
+
+const staleBridgeBundle = "// stale bundle from an older daemon\n"
+
+// TestEnsureBridge_OfflineGeneratedBundleFallback exercises the REAL
+// EnsureBridge fallback path end to end, offline and without real data:
+// isolated HOME, a fake npm stub as the only npm on PATH, and a stale target.
+// It proves the embedded generated bundle is installed byte-for-byte, the
+// source hash is refreshed only after success, the createRequire banner
+// appears exactly once (the artifact is written as-is, never re-bundled), and
+// npm is invoked for install only — never `npm run build`.
+func TestEnsureBridge_OfflineGeneratedBundleFallback(t *testing.T) {
+	if len(EmbeddedBridgeTS) == 0 {
+		t.Skip("no embedded bridge artifact")
+	}
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	npmLog := filepath.Join(t.TempDir(), "npm.log")
+	fakeNPMOnPath(t, npmLog, "0")
+
+	targetDir := staleBridgeTarget(t)
+	gotDir, err := EnsureBridge(targetDir, nil)
+	if err != nil {
+		t.Fatalf("EnsureBridge: %v", err)
+	}
+	if gotDir != targetDir {
+		t.Fatalf("EnsureBridge dir = %q, want %q", gotDir, targetDir)
+	}
+
+	written, err := os.ReadFile(filepath.Join(targetDir, "bundle.js"))
+	if err != nil {
+		t.Fatalf("read bundle.js: %v", err)
+	}
+	if !bytes.Equal(written, EmbeddedBridgeTS) {
+		t.Fatal("bundle.js is not the embedded generated bundle, byte-for-byte")
+	}
+	if n := strings.Count(string(written), "createRequire as __piCreateRequire"); n != 1 {
+		t.Fatalf("createRequire banner appears %d times, want exactly 1 — a re-bundle would duplicate it", n)
+	}
+	if !isSourceHashCurrent(targetDir) {
+		t.Error("source hash not refreshed after successful fallback install")
+	}
+	logData, err := os.ReadFile(npmLog)
+	if err != nil {
+		t.Fatalf("fake npm was never invoked: %v", err)
+	}
+	if got := strings.TrimSpace(string(logData)); got != "install --production --no-optional" {
+		t.Fatalf("fake npm invocations = %q, want exactly one 'install --production --no-optional' (no rebundle)", got)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "bundle.js.tmp")); !os.IsNotExist(err) {
+		t.Errorf("bundle.js.tmp residue: %v", err)
+	}
+}
+
+// TestEnsureBridge_OfflineInstallFailureKeepsHashStale proves the failure
+// path: when the fake npm install fails, EnsureBridge errors out WITHOUT
+// validating the target — the stale hash stays stale (so the next daemon
+// start retries instead of trusting a half-installed tree), the stale bundle
+// stays in place, and no .tmp residue is left.
+func TestEnsureBridge_OfflineInstallFailureKeepsHashStale(t *testing.T) {
+	if len(EmbeddedBridgeTS) == 0 {
+		t.Skip("no embedded bridge artifact")
+	}
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	npmLog := filepath.Join(t.TempDir(), "npm.log")
+	fakeNPMOnPath(t, npmLog, "1")
+
+	targetDir := staleBridgeTarget(t)
+	if _, err := EnsureBridge(targetDir, nil); err == nil {
+		t.Fatal("EnsureBridge must fail when npm install fails")
+	}
+	hashData, err := os.ReadFile(sourceHashPath(targetDir))
+	if err != nil {
+		t.Fatalf("read source hash: %v", err)
+	}
+	if string(hashData) != "stale-hash" {
+		t.Fatalf("source hash changed to %q on failed install; it must stay stale so the next run retries", hashData)
+	}
+	if isSourceHashCurrent(targetDir) {
+		t.Error("failed install must not leave the target hash-current")
+	}
+	bundleData, err := os.ReadFile(filepath.Join(targetDir, "bundle.js"))
+	if err != nil {
+		t.Fatalf("read bundle.js: %v", err)
+	}
+	if string(bundleData) != staleBridgeBundle {
+		t.Error("failed install overwrote bundle.js; the artifact must only be written after success")
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "bundle.js.tmp")); !os.IsNotExist(err) {
+		t.Errorf("bundle.js.tmp residue after failure: %v", err)
+	}
+	if _, err := os.Stat(sourceHashPath(targetDir) + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("source-hash .tmp residue after failure: %v", err)
+	}
 }
 
 // TestEnsureBridge_SymlinksExtensionsFromPICLI verifies the daemon PI agent dir

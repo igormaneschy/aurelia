@@ -186,7 +186,12 @@ validate-tests:
 
 bridge:
 	cd bridge && npm run build
-	cp bridge/index.ts internal/bridge/bundle.ts
+	# internal/bridge/bundle.ts is the standalone fallback artifact: the GENERATED
+	# bundle (esbuild output), not the TypeScript source. EnsureBridge materializes
+	# it straight to bundle.js; re-running esbuild on it would duplicate the
+	# createRequire banner. Both internal copies stay byte-identical to
+	# bridge/bundle.js (CI and local-validate cmp them).
+	cp bridge/bundle.js internal/bridge/bundle.ts
 	cp bridge/bundle.js internal/bridge/bundle.js
 
 # --- PI SDK ---
