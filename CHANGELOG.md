@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.71.0] - 2026-12-22
+
+### Fixed
+- **Runs locais (AUR-110/111):** sincroniza cancelamento e ciclo de vida — pedidos de cancelamento nunca se perdem, o estado terminal só fica visível após a bookkeeping da sessão e o shutdown aguarda todos os workers iniciados.
+- **Rune (AUR-109):** eventos de conexão de epochs anteriores são ignorados e não sobrescrevem o estado online após reconexão.
+- **Telegram (AUR-112/113):** o indicador de ação de chat para de iniciar notificações após a parada e mensagens de erro de comando são redigidas antes do envio.
+
+### Changed
+- **CI:** gatilhos `release.published` aposentados; macOS passa a rodar apenas em eventos de distribuição.
+
 ## [0.70.9] - 2026-12-22
 
 ### Changed
