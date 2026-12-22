@@ -524,6 +524,85 @@ Histórico preservado: a seção "Evidência (2026-12-19) — amostra insuficien
 (registro histórico)" acima permanece sem alteração; o registro `N=0` de
 2026-12-19 (consulta somente JSONL) não é apagado nem reescrito.
 
+### Investigação (2026-12-22) — semântica das flags e correlação segura (AUR-114)
+
+Investigação somente leitura sobre a telemetria AUR-108; nenhuma otimização,
+cache, coleta nova, consulta nova ao NAS ou mudança de código foi realizada.
+
+#### Semântica das flags no código
+
+Mapeamento verificado em `internal/memorycontext/continuity.go` (base
+v0.70.9/`9765f5e`):
+
+| Flag | Código produtor | Semântica verificada |
+|---|---|---|
+| `outcome` | constantes linhas 21–23; default linha 96; atribuições linhas 101, 119, 125–130 | `confirmed`: janela com projeto correspondente, não truncada, com candidato de handoff na branch ativa antes do primeiro assistant/tool result (`evaluateHandoffWindow` com `found=true`, `err=nil`). `none`: sem projeto/arquivo resolvido (101), header de outro projeto (119) ou janela conclusiva sem evidência de handoff (130). `unknown`: valor inicial (96) e todos os caminhos com erro inconclusivo (125–126): falha de abertura, header/IO/JSON inválido, janela truncada ou ausência de evidência conclusiva de turno. |
+| `truncated` | atribuição linha 113; detecção linhas 147–148 e 164–165 | Reflete `window.truncated`: `true` quando o total de bytes ultrapassa 1 MiB (`continuityScanMaxBytes`, 16) ou quando há um 65º registro não vazio antes de decodificar a próxima entrada (`continuityScanMaxEntries`, 17). `entries_read` fica limitado a 64; `bytes_read` pode incluir a linha que fez o total ultrapassar 1 MiB. Janela truncada gera erro em `evaluateHandoffWindow`, portanto `errors=1` e `outcome=unknown`. |
+| `errors` | atribuições linhas 106, 115, 125 | `0` ou `1`: incrementa uma única vez na falha de `os.Open` (106), em erro de `readHandoffWindow` (115) ou em erro de `evaluateHandoffWindow` (125). Projeto não correspondente e ausência de evidência em janela conclusiva retornam `none` com `errors=0`. |
+
+Campos complementares confirmados: `duration_ms` mede a chamada inteira via
+`time.Since(started).Milliseconds()` no defer (linhas 92–95); `bytes_read` é a
+soma dos bytes lidos na janela limitada e `entries_read` é
+`len(window.entries)`. Não foi encontrada divergência semântica entre o código e
+o contrato de `docs/OBSERVABILITY.md`; a única nuance registrada é
+`bytes_read` poder superar 1 MiB pelo tamanho da linha que dispara
+`truncated=true`, sem alterar o limite de leitura.
+
+#### Sítio de emissão e parser
+
+- `internal/telegram/continuity_notice.go`: `rememberContinuityBeforeTurn`
+  só emite `slog.Info("continuity pre-turn scan", ...)` (linha 68) quando
+  `continuityNoticeScope` (linhas 62, 136–150) resolve store de sessões,
+  projeto e arquivo de sessão não vazio. Os campos emitidos são exatamente os
+  seis do contrato — `duration_ms`, `bytes_read`, `entries_read`,
+  `truncated`, `outcome`, `errors` — sem caminho, projeto, chat/user,
+  sessão, prompt ou conteúdo de handoff. `hadEvidence` só é verdadeiro quando
+  `err == nil && found`.
+- `scripts/scan_window.py`: `SCAN_MSG="continuity pre-turn scan"`,
+  `ALLOWED_OUTCOMES=("confirmed", "none", "unknown")` e `MIN_SAMPLES=100`;
+  `parse_scan` exige os seis campos com tipos válidos (inclusive
+  `errors in (0, 1)`), aplica a janela UTC half-open `[start, end)` pelo
+  `time` do registro e descarta linhas malformadas ou ruído sem ecoar
+  conteúdo; campos extras são descartados. `build_report` agrega somente
+  contagens/totais e `nearest_rank_percentile` (1-based,
+  `ceil(q * N)`); com `N < 100` (incluindo `N = 0`), `duration_ms_p50` e
+  `duration_ms_p95` são `null` e `sample_status="amostra insuficiente"`.
+
+#### Metodologia de correlação segura
+
+- Permitido: apenas agregados numéricos e de estado — `window_start`,
+  `window_end`, `scans`, `duration_ms_p50`/`duration_ms_p95` (somente com
+  `N >= 100`; caso contrário `null`), `sample_status`,
+  `bytes_read_total`, `entries_read_total`, `truncated`, contagens
+  `confirmed`/`none`/`unknown` e `errors`.
+- Proibido: logs crus, IDs de sessão/chat/usuário, caminhos, prompts, origem ou
+  conteúdo de handoff, e qualquer correlação por evento ou identificador.
+- Janela UTC half-open de 24–48 h com `N >= 100` para percentis; abaixo disso,
+  declarar amostra insuficiente sem estimar valores. Janelas que atravessam
+  releases não são comparadas para inferir regressão.
+
+#### Evidência (2026-12-22) — janela da auditoria
+
+Dados agregados já coletados na auditoria de 22/12/2026 (sem consulta nova ao
+NAS):
+
+- Janela UTC half-open: `[2026-12-20T12:00:00Z, 2026-12-22T12:00:00Z)`.
+- `N=27`; `unknown=17`, `confirmed=10`, `none=0`; `truncated=17`;
+  `errors=17`; `bytes_read_total=6818329`; `entries_read_total=1391`.
+- `p50=null`, `p95=null`; `sample_status="amostra insuficiente"` (`N < 100`).
+- Sem correlação por evento verificada; a coincidência numérica entre
+  `unknown`, `truncated` e `errors` não foi tratada como correlação.
+- A janela atravessa releases (incluindo v0.70.9), portanto não é usada para
+  inferir regressão entre versões.
+
+#### Conclusão (AUR-114)
+
+**Sem evidência para otimizar.** A amostra é insuficiente (`N=27 < 100`), sem
+percentis e sem custo mensurável que justifique mudança de comportamento; o
+scan permanece sem cache, sem redução de leitura e sem coleta nova. Pendência:
+aguardar janela futura válida com `N >= 100` e autorização específica antes de
+qualquer proposta de otimização.
+
 ## Privacy & redaction
 
 - All secrets (API keys, tokens, passwords) are redacted before storage
