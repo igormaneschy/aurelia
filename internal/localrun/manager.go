@@ -100,10 +100,10 @@ func (m *Manager) Start(opts StartOptions) (*Run, error) {
 	}
 	run := newRun(opts.RunID, opts.ChatID, opts.ThreadID, opts.UserID, opts.RequestID, m.opts.BufferLimit, m.now)
 	run.emitFiles = opts.EmitFiles
+	m.wg.Add(1)
 	m.active[opts.ChatID] = run
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.execute(run, opts)
@@ -212,8 +212,8 @@ func (m *Manager) finalize(run *Run, state State, out *Output) {
 		run.append(ipc.IPCEvent{Type: ipc.EventTypeRunState, Body: string(body)})
 	}
 	run.append(ipc.IPCEvent{Type: ipc.EventTypeStreamEnd, Done: true})
-	run.finish(state, errText, completed)
 	m.complete(run)
+	run.finish(state, errText, completed)
 }
 
 func (m *Manager) complete(run *Run) {

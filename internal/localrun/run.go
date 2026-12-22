@@ -95,17 +95,18 @@ func (r *Run) setPipelineCancel(cancel func()) {
 
 func (r *Run) requestCancel() {
 	r.mu.Lock()
-	cancel := r.cancel
-	terminal := r.terminal
-	r.mu.Unlock()
-	if terminal {
+	if r.terminal {
+		r.mu.Unlock()
 		return
 	}
+	cancel := r.cancel
+	if cancel == nil {
+		r.cancelRequested = true
+	}
+	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
-		return
 	}
-	r.cancelRequested = true
 }
 
 func (r *Run) isTerminal() bool {
