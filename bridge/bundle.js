@@ -15,6 +15,655 @@ import {
   SessionManager,
   SettingsManager
 } from "@earendil-works/pi-coding-agent";
+
+// query-result.ts
+function buildImageContents(images, reqId, context, log2) {
+  const blocks = [];
+  if (!images) {
+    return blocks;
+  }
+  for (const img of images) {
+    if (!img.data || !img.media_type) {
+      log2("".concat(context, " image skipped: missing inline data or media type rid=").concat(reqId));
+      continue;
+    }
+    blocks.push({
+      type: "image",
+      data: img.data,
+      mimeType: img.media_type
+    });
+  }
+  return blocks;
+}
+async function sendQueryPrompt(ctx, session) {
+  const images = ctx.images;
+  const imageBlocks = buildImageContents(images, ctx.reqId, "query", ctx.log);
+  if (images && images.length > 0 && imageBlocks.length > 0) {
+    const contentBlocks = [{ type: "text", text: ctx.prompt }];
+    contentBlocks.push(...imageBlocks);
+    await session.sendUserMessage(contentBlocks);
+  } else if (images && images.length > 0) {
+    await session.sendUserMessage([{ type: "text", text: ctx.prompt }]);
+  } else {
+    await session.prompt(ctx.prompt, { source: "rpc" });
+  }
+}
+function captureQueryUsageBaseline(ctx, session) {
+  try {
+    return ctx.snapshotUsage(session.getSessionStats());
+  } catch {
+    return void 0;
+  }
+}
+function detectQueryPiError(ctx, session, turnCount) {
+  if (ctx.isTerminalEmitted() || ctx.isRequestCanceled()) return;
+  const stats = session.getSessionStats();
+  const piError = session.state.errorMessage;
+  const lastMessages = session.state.messages ?? [];
+  let stopReason;
+  let lastErrorMsg;
+  if (lastMessages.length > 0) {
+    const lastMsg = lastMessages[lastMessages.length - 1];
+    if (lastMsg.role === "assistant") {
+      stopReason = lastMsg.stopReason;
+      lastErrorMsg = lastMsg.errorMessage;
+    }
+  }
+  const decision = ctx.classifyCompletion({
+    piError,
+    stopReason,
+    lastErrorMsg,
+    zeroTokens: stats.tokens.input === 0 && stats.tokens.output === 0 && stats.cost === 0,
+    turnCount,
+    assistantMessages: stats.assistantMessages
+  });
+  if (decision.errorMessage) {
+    ctx.log("query PI SDK error: rid=".concat(ctx.reqId, " stopReason=").concat(stopReason ?? "unknown", " ").concat(decision.errorMessage));
+    ctx.emitTerminalOnce({ event: "error", message: ctx.redact(decision.errorMessage) });
+  } else if (decision.intentionalAbort) {
+    ctx.emitTerminalOnce({ event: "error", message: ctx.redact("request canceled") });
+  }
+}
+function emitQueryResultTerminal(ctx, session, params) {
+  if (ctx.isTerminalEmitted() || ctx.isRequestCanceled()) return;
+  const stats = session.getSessionStats();
+  const content = session.getLastAssistantText() ?? "";
+  const executionMetrics = ctx.computeExecutionMetrics(params.usageBefore, ctx.snapshotUsage(stats), params.turnCount);
+  ctx.emitTerminalOnce({
+    event: "result",
+    content,
+    cost_usd: stats.cost,
+    session_id: params.sessionId,
+    session_file: session.sessionFile,
+    duration_ms: Date.now() - params.startedAt,
+    num_turns: params.turnCount || stats.assistantMessages,
+    input_tokens: stats.tokens.input,
+    output_tokens: stats.tokens.output,
+    ...executionMetrics ? { execution_metrics: executionMetrics } : {}
+  });
+  const currentCs = ctx.lookupChatSession();
+  if (currentCs?.owner === ctx.sessionOwner) {
+    ctx.startIdleTimer(currentCs, ctx.chatKey);
+  }
+}
+
+// query-events.ts
+function attachQueryEventMonitor(ctx, session) {
+  const state = {
+    // Seeded now so the initial silence window is covered even if turn_start is missed.
+    lastEventTime: Date.now(),
+    turnStartedAt: Date.now(),
+    turnFirstChunkSeen: false,
+    compactionStartAt: void 0,
+    compactionEndObserved: false,
+    stallSteerSent: false,
+    stallUrgentSent: false,
+    toolSlowWarnedFor: null,
+    healthTimer: void 0
+  };
+  const rawUnsub = session.subscribe(createSubscriptionListener(ctx, state));
+  state.healthTimer = startHealthMonitor(ctx, session, state);
+  return {
+    // Subscription outlives this request (stays for steer/followUp); tearing
+    // it down must also drop request-local telemetry captured by its closure.
+    unsubscribe: () => {
+      ctx.toolDurations.clear();
+      state.compactionStartAt = void 0;
+      state.compactionEndObserved = false;
+      rawUnsub();
+    },
+    dispose: () => {
+      if (state.healthTimer) clearInterval(state.healthTimer);
+      ctx.toolDurations.clear();
+      state.compactionStartAt = void 0;
+    }
+  };
+}
+function createSubscriptionListener(ctx, state) {
+  return (event) => {
+    try {
+      if (ctx.isTerminalEmitted()) return;
+      const sdkEvent = event;
+      const rid = ctx.resolveCurrentRequestID();
+      const eReq = (obj) => ctx.emit({ ...obj, request_id: rid });
+      dispatchSdkEvent(ctx, state, sdkEvent, rid, eReq);
+    } catch (err) {
+      ctx.log("malformed SDK event ignored: ".concat(err instanceof Error ? err.message : String(err)));
+    }
+  };
+}
+function dispatchSdkEvent(ctx, state, sdkEvent, rid, eReq) {
+  switch (sdkEvent?.type) {
+    case "message_update":
+      handleMessageUpdate(ctx, state, sdkEvent, eReq);
+      break;
+    case "tool_execution_start":
+      handleToolExecutionStart(ctx, state, sdkEvent, rid, eReq);
+      break;
+    case "tool_execution_end":
+      handleToolExecutionEnd(ctx, state, sdkEvent, eReq);
+      break;
+    case "agent_start":
+      eReq({ event: "agent_start" });
+      break;
+    case "agent_end":
+      eReq({ event: "agent_end" });
+      break;
+    case "turn_start":
+      state.turnStartedAt = Date.now();
+      state.turnFirstChunkSeen = false;
+      eReq({ event: "turn_start" });
+      break;
+    case "turn_end":
+      ctx.onTurnEnd();
+      eReq({ event: "turn_end" });
+      break;
+    case "auto_retry_start":
+      eReq({
+        event: "auto_retry_start",
+        attempt: ctx.boundedCounter(sdkEvent.attempt),
+        max_attempts: ctx.boundedCounter(sdkEvent.maxAttempts),
+        error: ctx.safeLabel(sdkEvent.errorMessage, "unknown")
+      });
+      break;
+    case "auto_retry_end":
+      eReq({
+        event: "auto_retry_end",
+        success: sdkEvent.success === true,
+        attempt: ctx.boundedCounter(sdkEvent.attempt),
+        error: ctx.safeLabel(sdkEvent.finalError, "unknown")
+      });
+      break;
+    case "compaction_start":
+      handleCompactionStart(ctx, state, sdkEvent, eReq);
+      break;
+    case "compaction_end":
+      handleCompactionEnd(ctx, state, sdkEvent, eReq);
+      break;
+    default:
+      break;
+  }
+}
+function handleMessageUpdate(ctx, state, sdkEvent, eReq) {
+  state.lastEventTime = Date.now();
+  markFirstChunk(ctx, state);
+  const update = sdkEvent.assistantMessageEvent;
+  if (update?.type === "text_delta" && typeof update.delta === "string") {
+    eReq({ event: "assistant", text: ctx.sanitizeBridgeText(update.delta, ctx.maxEventTextRunes) });
+  }
+}
+function handleToolExecutionStart(ctx, state, sdkEvent, rid, eReq) {
+  state.lastEventTime = Date.now();
+  markFirstChunk(ctx, state);
+  const safeName = ctx.safeLabel(sdkEvent.toolName, "tool");
+  const safeID = ctx.toolDurations.start(sdkEvent.toolCallId, Date.now(), safeName);
+  ctx.log("tool: ".concat(safeName, " id=").concat(safeID, " rid=").concat(rid));
+  eReq({ event: "tool_use", id: safeID, tool_call_id: safeID, name: safeName, input: ctx.sanitizeToolInput(sdkEvent.args) });
+}
+function handleToolExecutionEnd(ctx, state, sdkEvent, eReq) {
+  state.lastEventTime = Date.now();
+  markFirstChunk(ctx, state);
+  const pair = ctx.toolDurations.endWithID(sdkEvent.toolCallId);
+  const safeID = pair?.toolCallID ?? ctx.safeToolCallID(sdkEvent.toolCallId);
+  eReq({
+    event: "tool_result",
+    content: ctx.textFromContent(sdkEvent.result?.content),
+    tool_call_id: safeID,
+    ...pair ? { duration_measured: true, duration_ms: pair.durationMs } : {}
+  });
+}
+function handleCompactionStart(ctx, state, sdkEvent, eReq) {
+  if (state.compactionStartAt === void 0) {
+    state.compactionStartAt = Date.now();
+    state.compactionEndObserved = false;
+    eReq({ event: "compaction_start", reason: ctx.compactionReason(sdkEvent.reason) });
+  }
+}
+function handleCompactionEnd(ctx, state, sdkEvent, eReq) {
+  if (state.compactionEndObserved) return;
+  state.compactionEndObserved = true;
+  const result = sdkEvent.result;
+  const tokensBefore = ctx.boundedCounter(result?.tokensBefore) ?? 0;
+  const tokensAfter = ctx.boundedCounter(result?.estimatedTokensAfter);
+  const durationMs = ctx.measuredElapsed(state.compactionStartAt);
+  state.compactionStartAt = void 0;
+  eReq(ctx.compactionEndPayload({
+    reason: ctx.compactionReason(sdkEvent.reason),
+    tokensBefore,
+    success: !!result && sdkEvent.aborted !== true && typeof sdkEvent.errorMessage !== "string",
+    errored: !result || sdkEvent.aborted === true || typeof sdkEvent.errorMessage === "string",
+    tokensAfter,
+    durationMs
+  }));
+}
+function markFirstChunk(ctx, state) {
+  if (state.turnFirstChunkSeen) return;
+  state.turnFirstChunkSeen = true;
+  if (state.turnStartedAt !== void 0) {
+    const waited = ctx.measuredElapsed(state.turnStartedAt, Date.now());
+    if (waited !== void 0 && waited >= 1e3) {
+      ctx.log("provider first chunk after ".concat(Math.round(waited / 1e3), "s (rid=").concat(ctx.requestID, ")"));
+    }
+  }
+}
+function startHealthMonitor(ctx, session, state) {
+  return setInterval(() => {
+    if (ctx.isTerminalEmitted() || ctx.isCanceled()) {
+      clearInterval(state.healthTimer);
+      return;
+    }
+    const now = Date.now();
+    const silent = now - state.lastEventTime;
+    const inflight = ctx.toolDurations.inflight(now);
+    const inflightID = inflight?.toolCallID ?? null;
+    const awaitingFirstChunk = state.turnStartedAt !== void 0 && !state.turnFirstChunkSeen;
+    if (state.toolSlowWarnedFor !== null && state.toolSlowWarnedFor !== inflightID) {
+      state.toolSlowWarnedFor = null;
+    }
+    if (silent < 3e4 || inflight || awaitingFirstChunk) {
+      state.stallSteerSent = false;
+      state.stallUrgentSent = false;
+    }
+    if (silent >= 3e4 && !inflight) {
+      ctx.log(
+        awaitingFirstChunk ? "provider wait: no first chunk yet after ".concat(Math.round(silent / 1e3), "s (rid=").concat(ctx.requestID, ")") : "streaming stall: no PI SDK events for ".concat(Math.round(silent / 1e3), "s (rid=").concat(ctx.requestID, ")")
+      );
+    }
+    const decision = healthDecisionFor({
+      silentMs: silent,
+      inflight,
+      awaitingFirstChunk,
+      stallWarningSent: state.stallSteerSent,
+      stallUrgentSent: state.stallUrgentSent,
+      toolSlowWarned: state.toolSlowWarnedFor !== null
+    });
+    applyHealthDecision(ctx, session, state, decision, silent, inflight);
+  }, HEALTH_TICK_MS);
+}
+function applyHealthDecision(ctx, session, state, decision, silent, inflight) {
+  const emitFixed = (obj) => ctx.emit({ ...obj, request_id: ctx.requestID });
+  if (decision.toolRunning) {
+    emitFixed({
+      event: "tool_running",
+      tool_call_id: decision.toolRunning.toolCallID,
+      name: decision.toolRunning.name,
+      elapsed_ms: ctx.clampElapsedMs(decision.toolRunning.elapsedMs),
+      source: "bridge_health"
+    });
+  }
+  if (decision.providerWaitMs !== void 0) {
+    emitFixed({ event: "provider_wait", elapsed_ms: ctx.clampElapsedMs(decision.providerWaitMs), source: "bridge_health" });
+  }
+  if (decision.toolSlow && inflight) {
+    state.toolSlowWarnedFor = inflight.toolCallID;
+    ctx.log("tool slow: ".concat(inflight.name, " running for ").concat(Math.round(inflight.elapsedMs / 1e3), "s (rid=").concat(ctx.requestID, ")"));
+    emitFixed({
+      event: "tool_slow",
+      tool_call_id: inflight.toolCallID,
+      name: inflight.name,
+      elapsed_ms: ctx.clampElapsedMs(inflight.elapsedMs),
+      source: "bridge_health"
+    });
+  }
+  if (decision.stall === "warning") {
+    state.stallSteerSent = true;
+    emitFixed({ event: "stall", severity: "warning", silent_ms: silent, source: "bridge_health" });
+  }
+  if (decision.stall === "urgent") {
+    state.stallUrgentSent = true;
+    emitFixed({ event: "stall", severity: "urgent", silent_ms: silent, source: "bridge_health" });
+  }
+  if (decision.steer === "warning") {
+    sendStallSteer(ctx, session, "warning", silent);
+  }
+  if (decision.steer === "urgent") {
+    sendStallSteer(ctx, session, "urgent", silent);
+  }
+}
+var STALL_STEER_WARNING_PROMPT = "Continue please. You have been silent for over a minute. If you have finished your current task, present your findings.";
+var STALL_STEER_URGENT_PROMPT = "You have been silent for over 2 minutes. Stop your current activity and present a summary of what you have done so far.";
+function sendStallSteer(ctx, session, severity, silent) {
+  const prompt = severity === "urgent" ? STALL_STEER_URGENT_PROMPT : STALL_STEER_WARNING_PROMPT;
+  const label = severity === "urgent" ? "stall urgent steer" : "stall steer";
+  const emitFixed = (obj) => ctx.emit({ ...obj, request_id: ctx.requestID });
+  try {
+    session.steer(prompt).then(() => {
+      emitFixed({ event: "steer", severity, silent_ms: silent, source: "bridge_health" });
+      ctx.log("".concat(label, " sent at ").concat(Math.round(silent / 1e3), "s (rid=").concat(ctx.requestID, ")"));
+    }).catch((err) => {
+      ctx.log("".concat(label, " failed: ").concat(err instanceof Error ? err.message : String(err)));
+    });
+  } catch (err) {
+    ctx.log("".concat(label, " failed (sync): ").concat(err instanceof Error ? err.message : String(err)));
+  }
+}
+var TOOL_SLOW_WARN_MS = 10 * 60 * 1e3;
+var HEALTH_TICK_MS = 15e3;
+var PROVIDER_WAIT_TICK_MS = 15e3;
+function healthDecisionFor(input) {
+  const out = {};
+  const { inflight, silentMs } = input;
+  if (inflight) {
+    out.toolRunning = inflight;
+    if (inflight.elapsedMs >= TOOL_SLOW_WARN_MS && !input.toolSlowWarned) {
+      out.toolSlow = true;
+    }
+    return out;
+  }
+  if (input.awaitingFirstChunk) {
+    if (silentMs >= PROVIDER_WAIT_TICK_MS) {
+      out.providerWaitMs = silentMs;
+    }
+    return out;
+  }
+  if (silentMs >= 6e4 && !input.stallWarningSent) {
+    out.stall = "warning";
+    out.steer = "warning";
+  }
+  if (silentMs >= 12e4 && !input.stallUrgentSent) {
+    out.stall = "urgent";
+    out.steer = "urgent";
+  }
+  return out;
+}
+function stallTelemetryFor(silentMs, warningSent, urgentSent) {
+  const decision = healthDecisionFor({
+    silentMs,
+    inflight: null,
+    awaitingFirstChunk: false,
+    stallWarningSent: warningSent,
+    stallUrgentSent: urgentSent,
+    toolSlowWarned: true
+  });
+  const out = {};
+  if (decision.stall) out.stall = decision.stall;
+  if (decision.steer) out.steer = decision.steer;
+  return out;
+}
+
+// query-session.ts
+var EXPECTED_EXTENSION_TOOLS = ["web_search", "fetch_content", "memory_query", "memory_write_page"];
+function createQuerySessionContext(inputs) {
+  const { claimChatOwner, ...rest } = inputs;
+  return { ...rest, sessionOwner: claimChatOwner(rest.chatKey) };
+}
+async function ensureQuerySessionOwned(ctx, session) {
+  if (!ctx.isRequestCanceled() && ctx.ownsChat()) return;
+  if (session) await ctx.disposeSession(session);
+  throw new Error("request canceled");
+}
+function releaseQueryChatOwnership(ctx) {
+  if (!ctx.hasChatSession() && ctx.ownsChat()) {
+    ctx.deleteChatOwner();
+  }
+}
+async function waitForQueryExtensionTools(ctx, session, effectiveToolNames) {
+  const expectedExtensionTools = EXPECTED_EXTENSION_TOOLS.filter((name) => effectiveToolNames.includes(name));
+  const piActive = await ctx.waitForTools(session, expectedExtensionTools);
+  await ensureQuerySessionOwned(ctx, session);
+  const missingExtensionTools = expectedExtensionTools.filter(
+    (name) => !piActive.includes(name)
+  );
+  if (missingExtensionTools.length > 0) {
+    ctx.log(
+      "extension tools missing after wait \u2014 rid=".concat(ctx.reqId, " missing=[").concat(missingExtensionTools.join(","), "] registered=[").concat(piActive.join(","), "]")
+    );
+  }
+  const hasMcpProxy = effectiveToolNames.includes("mcp");
+  const hasWebSearch = effectiveToolNames.includes("web_search");
+  const profile = ctx.options?.security?.profile ?? "none";
+  ctx.log(
+    "session tools \u2014 rid=".concat(ctx.reqId, " profile=").concat(profile, " ") + "active=[".concat(effectiveToolNames.join(","), "] ") + "pi_active=[".concat(piActive.join(","), "] ") + "mcp_proxy=".concat(hasMcpProxy ? "on" : "off", " web_search=").concat(hasWebSearch ? "on" : "off")
+  );
+}
+function emitQuerySessionSystemEvent(ctx, session, sessionId, effectiveToolNames) {
+  ctx.emitReq({
+    event: "system",
+    session_id: sessionId,
+    session_file: session.sessionFile,
+    tools: effectiveToolNames,
+    model: session.model ? "".concat(session.model.provider, "/").concat(session.model.id) : ""
+  });
+}
+async function prepareQuerySession(ctx) {
+  await ctx.cleanupChat();
+  await ensureQuerySessionOwned(ctx);
+  const effectiveToolNames = ctx.translateTools(ctx.options?.allowed_tools, ctx.options?.disallowed_tools) ?? [];
+  const created = await ctx.binding.createSession(() => ctx.createPiSession(ctx.options));
+  const session = created.session;
+  ctx.trackedSession = session;
+  await ensureQuerySessionOwned(ctx, session);
+  await ctx.binding.bindSession(session);
+  await ensureQuerySessionOwned(ctx, session);
+  ctx.rememberSessionInfo(session.sessionId, session.sessionFile);
+  await waitForQueryExtensionTools(ctx, session, effectiveToolNames);
+  emitQuerySessionSystemEvent(ctx, session, session.sessionId, effectiveToolNames);
+  return { session, sessionId: session.sessionId };
+}
+async function publishQuerySession(ctx, prepared, unsubPersistent) {
+  let unsubHook;
+  if (ctx.options?.security?.enabled) {
+    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security);
+  }
+  const chatSession = {
+    session: prepared.session,
+    owner: ctx.sessionOwner,
+    sessionId: prepared.sessionId,
+    sessionFile: prepared.session.sessionFile,
+    currentReqId: ctx.reqId,
+    cwd: ctx.options?.cwd || process.cwd(),
+    unsubPersistent,
+    unsubHook,
+    createdAt: Date.now()
+  };
+  if (!ctx.registerChatSession(chatSession)) {
+    await ctx.disposeSession(prepared.session);
+    throw new Error("request canceled");
+  }
+  if (ctx.isRequestCanceled() || !ctx.ownsChat()) {
+    const current = ctx.lookupChatSession();
+    if (current?.session === prepared.session && current.owner === ctx.sessionOwner) {
+      await ctx.cleanupChat(ctx.sessionOwner);
+    } else {
+      await ctx.disposeSession(prepared.session);
+    }
+    throw new Error("request canceled");
+  }
+  return chatSession;
+}
+async function cleanupQuerySessionFailure(ctx, session) {
+  if (!session) return;
+  const current = ctx.lookupChatSession();
+  if (current?.session === session && current.owner === ctx.sessionOwner && ctx.ownsChat()) {
+    await ctx.cleanupChat(ctx.sessionOwner);
+  } else {
+    await ctx.disposeSession(session);
+  }
+}
+
+// query.ts
+var QUERY_TIMEOUT_MS = 30 * 60 * 1e3;
+function createQueryRequest(req, deps) {
+  const opts = req.options;
+  const reqId = req.request_id || "";
+  const chatID = opts?.chat_id || opts?.security?.chat_id || 0;
+  const threadID = opts?.thread_id ?? opts?.security?.thread_id ?? 0;
+  const userID = opts?.user_id ?? opts?.security?.user_id ?? 0;
+  deps.log(
+    "query start \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID, " provider=").concat(opts?.provider ?? "default", " model=").concat(opts?.model ?? "default", " resume=").concat(opts?.resume ?? "none")
+  );
+  return {
+    req,
+    reqId,
+    cKey: deps.chatKey(chatID, threadID, userID),
+    emitReq: (event) => deps.emit({ ...event, request_id: reqId }),
+    startedAt: Date.now(),
+    sessionLifecycle: deps.createRequestLifecycle(),
+    toolDurations: deps.createToolDurationTracker(),
+    canceled: false,
+    terminalEmitted: false,
+    turnCount: 0,
+    timeout: void 0,
+    activeRequest: void 0,
+    events: void 0
+  };
+}
+function buildQuerySessionContext(request, deps) {
+  const ctx = createQuerySessionContext({
+    reqId: request.reqId,
+    chatKey: request.cKey,
+    options: request.req.options,
+    binding: request.sessionLifecycle,
+    log: deps.log,
+    isRequestCanceled: () => request.canceled,
+    ownsChat: () => deps.ownsChat(request.cKey, ctx.sessionOwner),
+    createPiSession: (options) => deps.createPiSession(options),
+    disposeSession: deps.disposeSession,
+    cleanupChat: (expectedOwner) => deps.cleanupChat(request.cKey, expectedOwner),
+    lookupChatSession: () => deps.lookupChatSession(request.cKey),
+    hasChatSession: () => deps.hasChatSession(request.cKey),
+    deleteChatOwner: () => {
+      deps.deleteChatOwner(request.cKey);
+    },
+    registerChatSession: (chatState) => deps.registerChatSession(request.cKey, ctx.sessionOwner, chatState),
+    rememberSessionInfo: deps.rememberSessionInfo,
+    translateTools: deps.translateTools,
+    waitForTools: deps.waitForTools,
+    installSecurityHook: deps.installSecurityHook,
+    emitReq: request.emitReq,
+    claimChatOwner: deps.claimChatOwner
+  });
+  return ctx;
+}
+function registerQueryCancellation(request, deps, sessionOwner) {
+  const lifecycle = deps.createCancellationLifecycle({
+    emitTerminal: (event) => {
+      request.terminalEmitted = true;
+      request.emitReq(event);
+    },
+    cleanup: () => Promise.all([deps.cleanupChat(request.cKey, sessionOwner), request.sessionLifecycle.cancel()]).then(() => void 0),
+    release: () => {
+      if (request.activeRequest && deps.getActiveRequest(request.reqId) === request.activeRequest) {
+        deps.deleteActiveRequest(request.reqId);
+      }
+    }
+  });
+  const cancelActive = async (reason) => {
+    if (request.canceled) return;
+    request.canceled = true;
+    deps.log("query cancel \u2014 rid=".concat(request.reqId, " reason=").concat(reason));
+    await lifecycle.cancel(reason);
+  };
+  request.activeRequest = { cancel: cancelActive, abort: lifecycle.abort };
+  deps.setActiveRequest(request.reqId, request.activeRequest);
+  request.timeout = setTimeout(async () => {
+    deps.log("query timeout \u2014 rid=".concat(request.reqId, " no result after 30 minutes"));
+    await cancelActive("query timeout: no result after 30 minutes");
+  }, QUERY_TIMEOUT_MS);
+  return lifecycle;
+}
+function buildQueryResultContext(request, deps, sessionOwner, lifecycle) {
+  return {
+    reqId: request.reqId,
+    chatKey: request.cKey,
+    prompt: request.req.prompt,
+    images: request.req.options?.images,
+    sessionOwner,
+    log: deps.log,
+    redact: deps.redact,
+    isTerminalEmitted: () => request.terminalEmitted,
+    isRequestCanceled: () => request.canceled,
+    emitTerminalOnce: (event) => lifecycle.emitTerminalOnce(event),
+    classifyCompletion: (evidence) => lifecycle.classifyCompletion(evidence),
+    snapshotUsage: (stats) => deps.snapshotUsage(stats),
+    computeExecutionMetrics: (before, after, turns) => deps.executionMetrics(before, after, turns),
+    lookupChatSession: () => deps.lookupChatSession(request.cKey),
+    startIdleTimer: (sessionState, key) => deps.startIdleTimer(sessionState, key)
+  };
+}
+function buildQueryEventContext(request, deps) {
+  return {
+    requestID: request.reqId,
+    emit: deps.emit,
+    resolveCurrentRequestID: () => deps.safeRequestID(deps.lookupChatSession(request.cKey)?.currentReqId || request.reqId),
+    isTerminalEmitted: () => request.terminalEmitted,
+    isCanceled: () => request.canceled,
+    onTurnEnd: () => {
+      request.turnCount = Math.min(request.turnCount + 1, deps.maxCounterValue);
+    },
+    toolDurations: request.toolDurations,
+    log: deps.log,
+    sanitizeBridgeText: deps.sanitizeBridgeText,
+    maxEventTextRunes: deps.maxEventTextRunes,
+    safeLabel: deps.safeLabel,
+    safeToolCallID: deps.safeToolCallID,
+    sanitizeToolInput: deps.sanitizeToolInput,
+    textFromContent: deps.textFromContent,
+    boundedCounter: deps.boundedCounter,
+    compactionReason: deps.compactionReason,
+    compactionEndPayload: deps.compactionEndPayload,
+    measuredElapsed: deps.measuredElapsed,
+    clampElapsedMs: deps.clampElapsedMs
+  };
+}
+async function executeQueryPipeline(request, sessionCtx, resultCtx, eventCtx) {
+  const prepared = await prepareQuerySession(sessionCtx);
+  request.events = attachQueryEventMonitor(eventCtx, prepared.session);
+  await publishQuerySession(sessionCtx, prepared, request.events.unsubscribe);
+  const usageBefore = captureQueryUsageBaseline(resultCtx, prepared.session);
+  await sendQueryPrompt(resultCtx, prepared.session);
+  detectQueryPiError(resultCtx, prepared.session, request.turnCount);
+  emitQueryResultTerminal(resultCtx, prepared.session, {
+    sessionId: prepared.sessionId,
+    startedAt: request.startedAt,
+    turnCount: request.turnCount,
+    usageBefore
+  });
+}
+async function runQuery(req, deps) {
+  const request = createQueryRequest(req, deps);
+  const sessionCtx = buildQuerySessionContext(request, deps);
+  const sessionOwner = sessionCtx.sessionOwner;
+  const lifecycle = registerQueryCancellation(request, deps, sessionOwner);
+  const resultCtx = buildQueryResultContext(request, deps, sessionOwner, lifecycle);
+  const eventCtx = buildQueryEventContext(request, deps);
+  try {
+    await executeQueryPipeline(request, sessionCtx, resultCtx, eventCtx);
+  } catch (err) {
+    await cleanupQuerySessionFailure(sessionCtx, sessionCtx.trackedSession);
+    if (!request.terminalEmitted) {
+      deps.emitQueryFailureTerminal(lifecycle, err, (raw) => deps.log("query error: rid=".concat(request.reqId, " ").concat(raw)));
+    }
+  } finally {
+    if (request.timeout) clearTimeout(request.timeout);
+    request.events?.dispose();
+    if (deps.getActiveRequest(request.reqId) === request.activeRequest) deps.deleteActiveRequest(request.reqId);
+    request.sessionLifecycle.markSessionCreationComplete();
+    releaseQueryChatOwnership(sessionCtx);
+  }
+}
+
+// index.ts
 var MAX_SESSION_CACHE = 256;
 var sessionByID = /* @__PURE__ */ new Map();
 var lastSessionID = "";
@@ -602,49 +1251,6 @@ function measuredElapsed(startedAt, now = Date.now()) {
   if (startedAt === void 0) return void 0;
   const elapsed = now - startedAt;
   return elapsed >= 0 ? elapsed : void 0;
-}
-var TOOL_SLOW_WARN_MS = 10 * 60 * 1e3;
-var HEALTH_TICK_MS = 15e3;
-var PROVIDER_WAIT_TICK_MS = 15e3;
-function healthDecisionFor(input) {
-  const out = {};
-  const { inflight, silentMs } = input;
-  if (inflight) {
-    out.toolRunning = inflight;
-    if (inflight.elapsedMs >= TOOL_SLOW_WARN_MS && !input.toolSlowWarned) {
-      out.toolSlow = true;
-    }
-    return out;
-  }
-  if (input.awaitingFirstChunk) {
-    if (silentMs >= PROVIDER_WAIT_TICK_MS) {
-      out.providerWaitMs = silentMs;
-    }
-    return out;
-  }
-  if (silentMs >= 6e4 && !input.stallWarningSent) {
-    out.stall = "warning";
-    out.steer = "warning";
-  }
-  if (silentMs >= 12e4 && !input.stallUrgentSent) {
-    out.stall = "urgent";
-    out.steer = "urgent";
-  }
-  return out;
-}
-function stallTelemetryFor(silentMs, warningSent, urgentSent) {
-  const decision = healthDecisionFor({
-    silentMs,
-    inflight: null,
-    awaitingFirstChunk: false,
-    stallWarningSent: warningSent,
-    stallUrgentSent: urgentSent,
-    toolSlowWarned: true
-  });
-  const out = {};
-  if (decision.stall) out.stall = decision.stall;
-  if (decision.steer) out.steer = decision.steer;
-  return out;
 }
 function redactSDKError(msg) {
   return msg.replace(/\bsk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bpk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-ant-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-proj-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk_live_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bsk_test_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bAKIA[A-Z0-9]{16}/g, "[AWS_KEY_REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[GCP_KEY_REDACTED]").replace(/\bghp_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgho_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghu_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghs_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghr_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgithub_pat_[0-9A-Za-z_-]+/g, "[GH_PAT_REDACTED]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[JWT_REDACTED]").replace(/-----BEGIN (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----[\s\S]*?-----END (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----/g, "[PRIVATE_KEY_BLOCK_REDACTED]").replace(/(Authorization:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[REDACTED]").replace(/\bxai-[A-Za-z0-9]{20,}/g, "[XAI_KEY_REDACTED]").replace(/\bglpat-[A-Za-z0-9_-]{20,}/g, "[GL_TOKEN_REDACTED]").replace(/\bhf_[A-Za-z0-9]{20,}/g, "[HF_TOKEN_REDACTED]").replace(/\bnpm_[A-Za-z0-9]{36}/g, "[NPM_TOKEN_REDACTED]").replace(/\bxox[bpasa]-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]").replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
@@ -1555,7 +2161,11 @@ async function createPiSessionSerialized(opts) {
   return created;
 }
 var serializePiSessionCreation = createPiSessionSerializer();
-var createPiSession = (opts, isCanceled) => serializePiSessionCreation(createPiSessionSerialized.bind(void 0, opts), isCanceled);
+var piSessionFactoryForTests;
+function setPiSessionFactoryForTests(factory) {
+  piSessionFactoryForTests = factory;
+}
+var createPiSession = (opts, isCanceled) => piSessionFactoryForTests ? piSessionFactoryForTests(opts) : serializePiSessionCreation(createPiSessionSerialized.bind(void 0, opts), isCanceled);
 async function createPiSessionInner(opts) {
   const cwd = opts?.cwd || process.cwd();
   const agentDir = piAgentDir() || getAgentDir();
@@ -1757,504 +2367,59 @@ function emitQueryFailureTerminal(lifecycle, err, log2) {
   if (!lifecycle.emitTerminalOnce(terminalErrorEvent(err))) return;
   if (log2) log2(rawErrMsg);
 }
+var queryRuntimeDeps = {
+  emit,
+  log: redactedLog,
+  redact: redactSDKError,
+  chatKey,
+  claimChatOwner: claimChatSessionOwner,
+  ownsChat: ownsChatSession,
+  cleanupChat: cleanupChatSession,
+  lookupChatSession: (key) => chatSessions.get(key),
+  hasChatSession: (key) => chatSessions.has(key),
+  deleteChatOwner: (key) => {
+    chatSessionOwners.delete(key);
+  },
+  registerChatSession: (key, owner, state) => registerSessionIfOwner(chatSessionOwners, chatSessions, key, owner, state),
+  rememberSessionInfo: (sessionId, sessionFile) => {
+    lastSessionID = sessionId;
+    rememberSession(sessionId, { id: sessionId, file: sessionFile });
+  },
+  createPiSession: (options) => createPiSession(options),
+  disposeSession: disposeBridgeSession,
+  createRequestLifecycle: createBridgeSessionRequestLifecycle,
+  createCancellationLifecycle: createQueryCancellationLifecycle,
+  setActiveRequest: (reqId, request) => {
+    activeRequests.set(reqId, request);
+  },
+  getActiveRequest: (reqId) => activeRequests.get(reqId),
+  deleteActiveRequest: (reqId) => {
+    activeRequests.delete(reqId);
+  },
+  translateTools: translateAllowedTools,
+  waitForTools: waitForRegisteredTools,
+  installSecurityHook: (session, security) => installSecurityHook(session.agent, security),
+  safeRequestID,
+  snapshotUsage: snapshotSessionUsage,
+  executionMetrics: executionMetricsForRequest,
+  startIdleTimer,
+  createToolDurationTracker: () => new ToolDurationTracker(),
+  emitQueryFailureTerminal,
+  sanitizeBridgeText,
+  maxEventTextRunes: MAX_EVENT_TEXT_RUNES,
+  maxCounterValue: MAX_COUNTER_VALUE,
+  safeLabel,
+  safeToolCallID,
+  sanitizeToolInput,
+  textFromContent,
+  boundedCounter,
+  compactionReason,
+  compactionEndPayload,
+  measuredElapsed,
+  clampElapsedMs: boundedElapsedMs
+};
 async function handleQuery(req) {
-  const reqId = req.request_id || "";
-  const opts = req.options;
-  const chatID = opts?.chat_id || opts?.security?.chat_id || 0;
-  const threadID = opts?.thread_id ?? opts?.security?.thread_id ?? 0;
-  const userID = opts?.user_id ?? opts?.security?.user_id ?? 0;
-  const cKey = chatKey(chatID, threadID, userID);
-  const sessionOwner = claimChatSessionOwner(cKey);
-  const emitReq = (obj) => emit({ ...obj, request_id: reqId });
-  const toolDurations = new ToolDurationTracker();
-  let compactionStartAt;
-  let compactionEndObserved = false;
-  redactedLog(
-    "query start \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID, " provider=").concat(opts?.provider ?? "default", " model=").concat(opts?.model ?? "default", " resume=").concat(opts?.resume ?? "none")
-  );
-  const timeoutMs = 30 * 60 * 1e3;
-  let timeout;
-  let canceled = false;
-  let terminalEmitted = false;
-  let turnCount = 0;
-  let usageBefore;
-  let session;
-  let healthTimer;
-  const startedAt = Date.now();
-  const sessionLifecycle = createBridgeSessionRequestLifecycle();
-  let activeRequest;
-  const queryLifecycle = createQueryCancellationLifecycle({
-    emitTerminal: (event) => {
-      terminalEmitted = true;
-      emitReq(event);
-    },
-    cleanup: () => Promise.all([cleanupChatSession(cKey, sessionOwner), sessionLifecycle.cancel()]).then(() => void 0),
-    release: () => {
-      if (activeRequest && activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId);
-    }
-  });
-  const emitTerminalError = (message) => {
-    queryLifecycle.emitTerminalOnce({ event: "error", message: redactSDKError(message) });
-  };
-  const cancelActive = async (reason) => {
-    if (canceled) return;
-    canceled = true;
-    redactedLog("query cancel \u2014 rid=".concat(reqId, " reason=").concat(reason));
-    await queryLifecycle.cancel(reason);
-  };
-  activeRequest = { cancel: cancelActive, abort: queryLifecycle.abort };
-  activeRequests.set(reqId, activeRequest);
-  timeout = setTimeout(async () => {
-    redactedLog("query timeout \u2014 rid=".concat(reqId, " no result after 30 minutes"));
-    await cancelActive("query timeout: no result after 30 minutes");
-  }, timeoutMs);
-  try {
-    await cleanupChatSession(cKey);
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      throw new Error("request canceled");
-    }
-    const effectiveToolNames = translateAllowedTools(
-      opts?.allowed_tools,
-      opts?.disallowed_tools
-    ) ?? [];
-    const piSession = await sessionLifecycle.createSession(() => createPiSession(opts));
-    const liveSession = piSession.session;
-    session = liveSession;
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    await sessionLifecycle.bindSession(liveSession);
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    const sessionID = liveSession.sessionId;
-    lastSessionID = sessionID;
-    rememberSession(sessionID, { id: sessionID, file: liveSession.sessionFile });
-    const expectedExtensionTools = [
-      "web_search",
-      "fetch_content",
-      "memory_query",
-      "memory_write_page"
-    ].filter((name) => effectiveToolNames.includes(name));
-    const piActive = await waitForRegisteredTools(
-      liveSession,
-      expectedExtensionTools
-    );
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    const missingExtensionTools = expectedExtensionTools.filter(
-      (name) => !piActive.includes(name)
-    );
-    if (missingExtensionTools.length > 0) {
-      redactedLog(
-        "extension tools missing after wait \u2014 rid=".concat(reqId, " missing=[").concat(missingExtensionTools.join(","), "] registered=[").concat(piActive.join(","), "]")
-      );
-    }
-    const hasMcpProxy = effectiveToolNames.includes("mcp");
-    const hasWebSearch = effectiveToolNames.includes("web_search");
-    const profile = opts?.security?.profile ?? "none";
-    redactedLog(
-      "session tools \u2014 rid=".concat(reqId, " profile=").concat(profile, " ") + "active=[".concat(effectiveToolNames.join(","), "] ") + "pi_active=[".concat(piActive.join(","), "] ") + "mcp_proxy=".concat(hasMcpProxy ? "on" : "off", " web_search=").concat(hasWebSearch ? "on" : "off")
-    );
-    emitReq({
-      event: "system",
-      session_id: sessionID,
-      session_file: liveSession.sessionFile,
-      tools: effectiveToolNames,
-      model: liveSession.model ? "".concat(liveSession.model.provider, "/").concat(liveSession.model.id) : ""
-    });
-    let lastEventTime = Date.now();
-    let turnStartedAt = Date.now();
-    let turnFirstChunkSeen = false;
-    const markFirstChunk = () => {
-      if (turnFirstChunkSeen) return;
-      turnFirstChunkSeen = true;
-      if (turnStartedAt !== void 0) {
-        const waited = measuredElapsed(turnStartedAt, Date.now());
-        if (waited !== void 0 && waited >= 1e3) {
-          redactedLog("provider first chunk after ".concat(Math.round(waited / 1e3), "s (rid=").concat(reqId, ")"));
-        }
-      }
-    };
-    const rawUnsubPersistent = liveSession.subscribe((event) => {
-      try {
-        if (terminalEmitted) return;
-        const sdkEvent = event;
-        const rid = safeRequestID(chatSessions.get(cKey)?.currentReqId || reqId);
-        const eReq = (obj) => emit({ ...obj, request_id: rid });
-        switch (sdkEvent?.type) {
-          // lastEventTime is only updated on content-producing events so lifecycle
-          // events (turn_start/end, compactions, retries) don't mask real stalls.
-          case "message_update": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const update = sdkEvent.assistantMessageEvent;
-            if (update?.type === "text_delta" && typeof update.delta === "string") {
-              eReq({ event: "assistant", text: sanitizeBridgeText(update.delta, MAX_EVENT_TEXT_RUNES) });
-            }
-            break;
-          }
-          case "tool_execution_start": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const safeName = safeLabel(sdkEvent.toolName, "tool");
-            const safeID = toolDurations.start(sdkEvent.toolCallId, Date.now(), safeName);
-            redactedLog("tool: ".concat(safeName, " id=").concat(safeID, " rid=").concat(rid));
-            eReq({
-              event: "tool_use",
-              // Keep the legacy id field while adding the explicit field used
-              // by Go to pair the safe start/result identifiers.
-              id: safeID,
-              tool_call_id: safeID,
-              name: safeName,
-              input: sanitizeToolInput(sdkEvent.args)
-            });
-            break;
-          }
-          case "tool_execution_end": {
-            lastEventTime = Date.now();
-            markFirstChunk();
-            const pair = toolDurations.endWithID(sdkEvent.toolCallId);
-            const safeID = pair?.toolCallID ?? safeToolCallID(sdkEvent.toolCallId);
-            eReq({
-              event: "tool_result",
-              content: textFromContent(sdkEvent.result?.content),
-              tool_call_id: safeID,
-              ...pair ? { duration_measured: true, duration_ms: pair.durationMs } : {}
-            });
-            break;
-          }
-          case "agent_start":
-            eReq({ event: "agent_start" });
-            break;
-          case "agent_end":
-            eReq({ event: "agent_end" });
-            break;
-          case "turn_start":
-            turnStartedAt = Date.now();
-            turnFirstChunkSeen = false;
-            eReq({ event: "turn_start" });
-            break;
-          case "turn_end":
-            turnCount = Math.min(turnCount + 1, MAX_COUNTER_VALUE);
-            eReq({ event: "turn_end" });
-            break;
-          case "auto_retry_start":
-            eReq({
-              event: "auto_retry_start",
-              attempt: boundedCounter(sdkEvent.attempt),
-              max_attempts: boundedCounter(sdkEvent.maxAttempts),
-              error: safeLabel(sdkEvent.errorMessage, "unknown")
-            });
-            break;
-          case "auto_retry_end":
-            eReq({
-              event: "auto_retry_end",
-              success: sdkEvent.success === true,
-              attempt: boundedCounter(sdkEvent.attempt),
-              error: safeLabel(sdkEvent.finalError, "unknown")
-            });
-            break;
-          case "compaction_start":
-            if (compactionStartAt === void 0) {
-              compactionStartAt = Date.now();
-              compactionEndObserved = false;
-              eReq({ event: "compaction_start", reason: compactionReason(sdkEvent.reason) });
-            }
-            break;
-          case "compaction_end": {
-            if (compactionEndObserved) break;
-            compactionEndObserved = true;
-            const result = sdkEvent.result;
-            const tokensBefore = boundedCounter(result?.tokensBefore) ?? 0;
-            const tokensAfter = boundedCounter(result?.estimatedTokensAfter);
-            const durationMs = measuredElapsed(compactionStartAt);
-            compactionStartAt = void 0;
-            eReq(compactionEndPayload({
-              reason: compactionReason(sdkEvent.reason),
-              tokensBefore,
-              success: !!result && sdkEvent.aborted !== true && typeof sdkEvent.errorMessage !== "string",
-              errored: !result || sdkEvent.aborted === true || typeof sdkEvent.errorMessage === "string",
-              tokensAfter,
-              durationMs
-            }));
-            break;
-          }
-          default:
-            break;
-        }
-      } catch (err) {
-        redactedLog("malformed SDK event ignored: ".concat(err instanceof Error ? err.message : String(err)));
-      }
-    });
-    const unsubPersistent = () => {
-      toolDurations.clear();
-      compactionStartAt = void 0;
-      compactionEndObserved = false;
-      rawUnsubPersistent();
-    };
-    let stallSteerSent = false;
-    let stallUrgentSent = false;
-    let toolSlowWarnedFor = null;
-    healthTimer = setInterval(() => {
-      if (terminalEmitted || canceled) {
-        clearInterval(healthTimer);
-        return;
-      }
-      const now = Date.now();
-      const silent = now - lastEventTime;
-      const inflight = toolDurations.inflight(now);
-      const inflightID = inflight?.toolCallID ?? null;
-      const awaitingFirstChunk = turnStartedAt !== void 0 && !turnFirstChunkSeen;
-      if (toolSlowWarnedFor !== null && toolSlowWarnedFor !== inflightID) {
-        toolSlowWarnedFor = null;
-      }
-      if (silent < 3e4 || inflight || awaitingFirstChunk) {
-        stallSteerSent = false;
-        stallUrgentSent = false;
-      }
-      if (silent >= 3e4 && !inflight) {
-        redactedLog(
-          awaitingFirstChunk ? "provider wait: no first chunk yet after ".concat(Math.round(silent / 1e3), "s (rid=").concat(reqId, ")") : "streaming stall: no PI SDK events for ".concat(Math.round(silent / 1e3), "s (rid=").concat(reqId, ")")
-        );
-      }
-      const decision = healthDecisionFor({
-        silentMs: silent,
-        inflight,
-        awaitingFirstChunk,
-        stallWarningSent: stallSteerSent,
-        stallUrgentSent,
-        toolSlowWarned: toolSlowWarnedFor !== null
-      });
-      if (decision.toolRunning) {
-        emitReq({
-          event: "tool_running",
-          tool_call_id: decision.toolRunning.toolCallID,
-          name: decision.toolRunning.name,
-          elapsed_ms: boundedElapsedMs(decision.toolRunning.elapsedMs),
-          source: "bridge_health"
-        });
-      }
-      if (decision.providerWaitMs !== void 0) {
-        emitReq({
-          event: "provider_wait",
-          elapsed_ms: boundedElapsedMs(decision.providerWaitMs),
-          source: "bridge_health"
-        });
-      }
-      if (decision.toolSlow && inflight) {
-        toolSlowWarnedFor = inflight.toolCallID;
-        redactedLog(
-          "tool slow: ".concat(inflight.name, " running for ").concat(Math.round(inflight.elapsedMs / 1e3), "s (rid=").concat(reqId, ")")
-        );
-        emitReq({
-          event: "tool_slow",
-          tool_call_id: inflight.toolCallID,
-          name: inflight.name,
-          elapsed_ms: boundedElapsedMs(inflight.elapsedMs),
-          source: "bridge_health"
-        });
-      }
-      if (decision.stall === "warning") {
-        stallSteerSent = true;
-        emitReq({
-          event: "stall",
-          severity: "warning",
-          silent_ms: silent,
-          source: "bridge_health"
-        });
-      }
-      if (decision.stall === "urgent") {
-        stallUrgentSent = true;
-        emitReq({
-          event: "stall",
-          severity: "urgent",
-          silent_ms: silent,
-          source: "bridge_health"
-        });
-      }
-      if (decision.steer === "warning") {
-        try {
-          liveSession.steer(
-            "Continue please. You have been silent for over a minute. If you have finished your current task, present your findings."
-          ).then(() => {
-            emitReq({
-              event: "steer",
-              severity: "warning",
-              silent_ms: silent,
-              source: "bridge_health"
-            });
-            redactedLog("stall steer sent at ".concat(Math.round(silent / 1e3), "s (rid=").concat(reqId, ")"));
-          }).catch((err) => {
-            redactedLog("stall steer failed: ".concat(err instanceof Error ? err.message : String(err)));
-          });
-        } catch (err) {
-          redactedLog("stall steer failed (sync): ".concat(err instanceof Error ? err.message : String(err)));
-        }
-      }
-      if (decision.steer === "urgent") {
-        try {
-          liveSession.steer(
-            "You have been silent for over 2 minutes. Stop your current activity and present a summary of what you have done so far."
-          ).then(() => {
-            emitReq({
-              event: "steer",
-              severity: "urgent",
-              silent_ms: silent,
-              source: "bridge_health"
-            });
-            redactedLog("stall urgent steer sent at ".concat(Math.round(silent / 1e3), "s (rid=").concat(reqId, ")"));
-          }).catch((err) => {
-            redactedLog("stall urgent steer failed: ".concat(err instanceof Error ? err.message : String(err)));
-          });
-        } catch (err) {
-          redactedLog("stall urgent steer failed (sync): ".concat(err instanceof Error ? err.message : String(err)));
-        }
-      }
-    }, HEALTH_TICK_MS);
-    let unsubHook;
-    if (opts?.security?.enabled) {
-      unsubHook = installSecurityHook(liveSession.agent, opts.security);
-    }
-    const cs = {
-      session: liveSession,
-      owner: sessionOwner,
-      sessionId: sessionID,
-      sessionFile: liveSession.sessionFile,
-      currentReqId: reqId,
-      cwd: opts?.cwd || process.cwd(),
-      unsubPersistent,
-      unsubHook,
-      createdAt: Date.now()
-    };
-    if (!registerSessionIfOwner(chatSessionOwners, chatSessions, cKey, sessionOwner, cs)) {
-      await disposeBridgeSession(liveSession);
-      throw new Error("request canceled");
-    }
-    if (canceled || !ownsChatSession(cKey, sessionOwner)) {
-      const current = chatSessions.get(cKey);
-      if (current?.session === liveSession && current.owner === sessionOwner) {
-        await cleanupChatSession(cKey, sessionOwner);
-      } else {
-        await disposeBridgeSession(liveSession);
-      }
-      throw new Error("request canceled");
-    }
-    try {
-      usageBefore = snapshotSessionUsage(liveSession.getSessionStats());
-    } catch {
-      usageBefore = void 0;
-    }
-    try {
-      const images = opts?.images;
-      const imageBlocks = buildImageContents(images, reqId, "query");
-      if (images && images.length > 0 && imageBlocks.length > 0) {
-        const contentBlocks = [{ type: "text", text: req.prompt }];
-        contentBlocks.push(...imageBlocks);
-        await liveSession.sendUserMessage(contentBlocks);
-      } else if (images && images.length > 0) {
-        await liveSession.sendUserMessage([{ type: "text", text: req.prompt }]);
-      } else {
-        await liveSession.prompt(req.prompt, { source: "rpc" });
-      }
-    } finally {
-    }
-    if (!terminalEmitted && !canceled) {
-      const stats = liveSession.getSessionStats();
-      const piError = liveSession.state.errorMessage;
-      const lastMessages = liveSession.state.messages ?? [];
-      let stopReason;
-      let lastErrorMsg;
-      if (lastMessages.length > 0) {
-        const lastMsg = lastMessages[lastMessages.length - 1];
-        if (lastMsg.role === "assistant") {
-          stopReason = lastMsg.stopReason;
-          lastErrorMsg = lastMsg.errorMessage;
-        }
-      }
-      const decision = queryLifecycle.classifyCompletion({
-        piError,
-        stopReason,
-        lastErrorMsg,
-        zeroTokens: stats.tokens.input === 0 && stats.tokens.output === 0 && stats.cost === 0,
-        turnCount,
-        assistantMessages: stats.assistantMessages
-      });
-      if (decision.errorMessage) {
-        redactedLog("query PI SDK error: rid=".concat(reqId, " stopReason=").concat(stopReason ?? "unknown", " ").concat(decision.errorMessage));
-        emitTerminalError(decision.errorMessage);
-      } else if (decision.intentionalAbort) {
-        emitTerminalError("request canceled");
-      }
-    }
-    if (!terminalEmitted && !canceled) {
-      const stats = liveSession.getSessionStats();
-      const content = liveSession.getLastAssistantText() ?? "";
-      const executionMetrics = executionMetricsForRequest(
-        usageBefore,
-        snapshotSessionUsage(stats),
-        turnCount
-      );
-      queryLifecycle.emitTerminalOnce({
-        event: "result",
-        content,
-        cost_usd: stats.cost,
-        session_id: sessionID,
-        session_file: liveSession.sessionFile,
-        duration_ms: Date.now() - startedAt,
-        num_turns: turnCount || stats.assistantMessages,
-        input_tokens: stats.tokens.input,
-        output_tokens: stats.tokens.output,
-        ...executionMetrics ? { execution_metrics: executionMetrics } : {}
-      });
-      const currentCs = chatSessions.get(cKey);
-      if (currentCs?.owner === sessionOwner) {
-        startIdleTimer(currentCs, cKey);
-      }
-    }
-  } catch (err) {
-    if (session) {
-      const current = chatSessions.get(cKey);
-      if (current?.session === session && current.owner === sessionOwner && ownsChatSession(cKey, sessionOwner)) {
-        await cleanupChatSession(cKey, sessionOwner);
-      } else {
-        await disposeBridgeSession(session);
-      }
-    }
-    if (!terminalEmitted) emitQueryFailureTerminal(queryLifecycle, err, (raw) => redactedLog("query error: rid=".concat(reqId, " ").concat(raw)));
-  } finally {
-    if (timeout) clearTimeout(timeout);
-    if (healthTimer) clearInterval(healthTimer);
-    if (activeRequests.get(reqId) === activeRequest) activeRequests.delete(reqId);
-    toolDurations.clear();
-    compactionStartAt = void 0;
-    sessionLifecycle.markSessionCreationComplete();
-    if (!chatSessions.has(cKey) && ownsChatSession(cKey, sessionOwner)) {
-      chatSessionOwners.delete(cKey);
-    }
-  }
-}
-function buildImageContents(images, reqId, context) {
-  const blocks = [];
-  if (!images) {
-    return blocks;
-  }
-  for (const img of images) {
-    if (!img.data || !img.media_type) {
-      redactedLog("".concat(context, " image skipped: missing inline data or media type rid=").concat(reqId));
-      continue;
-    }
-    blocks.push({
-      type: "image",
-      data: img.data,
-      mimeType: img.media_type
-    });
-  }
-  return blocks;
+  await runQuery(req, queryRuntimeDeps);
 }
 async function handleSteer(req) {
   const reqId = req.request_id || "";
@@ -2271,7 +2436,7 @@ async function handleSteer(req) {
   clearTimeout(cs.idleTimer);
   redactedLog("steer \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID));
   try {
-    const imageBlocks = buildImageContents(req.options?.images, reqId, "steer");
+    const imageBlocks = buildImageContents(req.options?.images, reqId, "steer", redactedLog);
     if (imageBlocks.length > 0) {
       await cs.session.steer(req.prompt, imageBlocks);
     } else {
@@ -2349,7 +2514,7 @@ async function handleFollowUp(req) {
   clearTimeout(cs.idleTimer);
   redactedLog("followUp \u2014 rid=".concat(reqId, " chat=").concat(chatID, " thread=").concat(threadID, " user=").concat(userID));
   try {
-    const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp");
+    const imageBlocks = buildImageContents(req.options?.images, reqId, "followUp", redactedLog);
     const delivery = await deliverFollowUp(chatSessions, cKey, {
       prompt: req.prompt,
       images: imageBlocks,
@@ -3024,6 +3189,7 @@ export {
   formatLogLine,
   gitHasSensitiveArgs,
   handleAbort,
+  handleRequest,
   healthDecisionFor,
   installSecurityHook,
   isDestructiveCommand,
@@ -3046,6 +3212,7 @@ export {
   resolveSessionManagerWith,
   sanitizeBridgeText,
   serializeOutEvent,
+  setPiSessionFactoryForTests,
   signalGetSessionStatsCancel,
   snapshotSessionUsage,
   stallTelemetryFor,

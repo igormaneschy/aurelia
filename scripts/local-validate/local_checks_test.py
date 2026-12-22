@@ -441,12 +441,13 @@ class PerJobPinTests(unittest.TestCase):
         self.steps = []
         self.pins = []
         self.versions = []
+        self.cmp_sync = mock.Mock(return_value=True)
         for patcher in (
             mock.patch.object(local_checks, "run_step", self._record_step),
             mock.patch.object(local_checks, "pinned_tool", self._record_pin),
             mock.patch.object(local_checks, "require_version", self._record_version),
             mock.patch.object(local_checks, "_isolated_bridge_build", mock.Mock(return_value=True)),
-            mock.patch.object(local_checks, "_cmp_sync", mock.Mock(return_value=True)),
+            mock.patch.object(local_checks, "_cmp_sync", self.cmp_sync),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -524,6 +525,16 @@ class PerJobPinTests(unittest.TestCase):
             ["git", "diff", "--stat", "--exit-code", "bridge/bundle.js", "internal/bridge/bundle.js"],
             cmds,
         )
+        # Sync contract after bridge-responsibility-split: the embedded
+        # fallback (internal/bridge/bundle.ts) is a copy of the GENERATED
+        # bundle, so it is compared against bridge/bundle.js — never against
+        # bridge/index.ts.
+        cmp_pairs = [
+            (str(call.args[0]), str(call.args[1])) for call in self.cmp_sync.call_args_list
+        ]
+        self.assertIn(("bridge/bundle.js", "internal/bridge/bundle.ts"), cmp_pairs)
+        self.assertIn(("bridge/bundle.js", "internal/bridge/bundle.js"), cmp_pairs)
+        self.assertNotIn(("bridge/index.ts", "internal/bridge/bundle.ts"), cmp_pairs)
 
     def test_rune_job_checks_exact_rust_pin_and_delegates_ipc(self):
         with mock.patch.object(

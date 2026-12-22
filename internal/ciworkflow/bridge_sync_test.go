@@ -64,26 +64,30 @@ func initBridgeSyncRepo(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-func bridgeSyncFiles(ts, generatedJS, embeddedJS string) map[string]string {
+// bridgeSyncFiles models the sync contract after bridge-responsibility-split:
+// bridge/index.ts is the editable entry source; internal/bridge/bundle.ts is
+// the embedded fallback and a byte copy of the GENERATED bridge/bundle.js (not
+// of index.ts); internal/bridge/bundle.js is the second generated copy.
+func bridgeSyncFiles(entryTS, generatedJS, embeddedJS, embeddedTS string) map[string]string {
 	return map[string]string{
-		"bridge/index.ts":           ts,
-		"internal/bridge/bundle.ts": ts,
+		"bridge/index.ts":           entryTS,
 		"bridge/bundle.js":          generatedJS,
 		"internal/bridge/bundle.js": embeddedJS,
+		"internal/bridge/bundle.ts": embeddedTS,
 	}
 }
 
 func assertBridgeSyncStepsPresent(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
 	t.Helper()
 	if len(cmpSteps) == 0 {
-		t.Fatal("bridge-typecheck must run direct cmp checks for bridge JS and TS")
+		t.Fatal("bridge-typecheck must run direct cmp checks for the generated bundle copies")
 	}
 	cmpJoined := ""
 	for _, step := range cmpSteps {
 		cmpJoined += step.run + "\n"
 	}
 	for _, want := range []string{
-		"cmp -s bridge/index.ts internal/bridge/bundle.ts",
+		"cmp -s bridge/bundle.js internal/bridge/bundle.ts",
 		"cmp -s bridge/bundle.js internal/bridge/bundle.js",
 	} {
 		if !strings.Contains(cmpJoined, want) {
@@ -100,7 +104,7 @@ func assertBridgeSyncStepsPresent(t *testing.T, allSteps, cmpSteps, gitSteps []b
 
 func assertEqualBridgeCopiesPass(t *testing.T, allSteps []bridgeSyncStep) {
 	t.Helper()
-	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// bundle v1\n", "// bundle v1\n"))
+	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// bundle v1\n", "// bundle v1\n", "// bundle v1\n"))
 	if code, out := runBridgeSyncSteps(t, dir, allSteps); code != 0 {
 		t.Fatalf("equal copies must pass, got exit=%d:\n%s", code, out)
 	}
@@ -108,7 +112,9 @@ func assertEqualBridgeCopiesPass(t *testing.T, allSteps []bridgeSyncStep) {
 
 func assertBridgeJSDriftCaught(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
 	t.Helper()
-	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// generated\n", "// embedded stale\n"))
+	// bundle.ts stays in sync with the generated output so the embedded-JS
+	// copy is the only drifted artifact.
+	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// generated\n", "// embedded stale\n", "// generated\n"))
 	if code, out := runBridgeSyncSteps(t, dir, gitSteps); code != 0 {
 		t.Fatalf("git diff should pass for committed JS drift, got exit=%d:\n%s", code, out)
 	}
@@ -120,29 +126,33 @@ func assertBridgeJSDriftCaught(t *testing.T, allSteps, cmpSteps, gitSteps []brid
 	}
 }
 
-func assertBridgeTSDriftCaught(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
+// assertBridgeEmbeddedBundleDriftCaught proves the embedded fallback copy is
+// guarded: a stale internal/bridge/bundle.ts (committed, so git diff cannot
+// see it) must still fail the direct cmp against the generated bundle.
+func assertBridgeEmbeddedBundleDriftCaught(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
 	t.Helper()
-	files := bridgeSyncFiles("export const x = 1;\n", "// bundle v1\n", "// bundle v1\n")
-	files["internal/bridge/bundle.ts"] = "export const x = 2;\n"
+	files := bridgeSyncFiles("export const x = 1;\n", "// bundle v1\n", "// bundle v1\n", "// bundle v1\n")
+	files["internal/bridge/bundle.ts"] = "// stale embedded fallback\n"
 	dir := initBridgeSyncRepo(t, files)
 	if code, out := runBridgeSyncSteps(t, dir, gitSteps); code != 0 {
-		t.Fatalf("git diff should pass for committed TS drift, got exit=%d:\n%s", code, out)
+		t.Fatalf("git diff should pass for committed embedded drift, got exit=%d:\n%s", code, out)
 	}
 	if code, _ := runBridgeSyncSteps(t, dir, cmpSteps); code == 0 {
-		t.Fatal("direct cmp must fail when bridge/index.ts differs from internal/bridge/bundle.ts")
+		t.Fatal("direct cmp must fail when internal/bridge/bundle.ts differs from generated bridge/bundle.js")
 	}
 	if code, _ := runBridgeSyncSteps(t, dir, allSteps); code == 0 {
-		t.Fatal("full bridge verification must fail on TS drift")
+		t.Fatal("full bridge verification must fail on embedded bundle.ts drift")
 	}
 }
 
 func assertBridgeBuildDriftCaught(t *testing.T, allSteps, cmpSteps, gitSteps []bridgeSyncStep) {
 	t.Helper()
-	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// old tracked\n", "// old tracked\n"))
+	dir := initBridgeSyncRepo(t, bridgeSyncFiles("export const x = 1;\n", "// old tracked\n", "// old tracked\n", "// old tracked\n"))
 	writeRepoFile(t, dir, "bridge/bundle.js", "// newly generated\n")
 	writeRepoFile(t, dir, "internal/bridge/bundle.js", "// newly generated\n")
+	writeRepoFile(t, dir, "internal/bridge/bundle.ts", "// newly generated\n")
 	if code, out := runBridgeSyncSteps(t, dir, cmpSteps); code != 0 {
-		t.Fatalf("direct cmp should pass when both JS copies were regenerated, got exit=%d:\n%s", code, out)
+		t.Fatalf("direct cmp should pass when all generated copies were regenerated, got exit=%d:\n%s", code, out)
 	}
 	if code, _ := runBridgeSyncSteps(t, dir, gitSteps); code == 0 {
 		t.Fatal("git diff must fail when rebuilt JS differs from tracked files")
@@ -159,8 +169,8 @@ func TestOptimizedWorkflowBridgeSyncBehavior(t *testing.T) {
 	t.Run("embedded JS drift independent of git diff", func(t *testing.T) {
 		assertBridgeJSDriftCaught(t, allSteps, cmpSteps, gitSteps)
 	})
-	t.Run("TS drift independent of git diff", func(t *testing.T) {
-		assertBridgeTSDriftCaught(t, allSteps, cmpSteps, gitSteps)
+	t.Run("embedded bundle.ts drift independent of git diff", func(t *testing.T) {
+		assertBridgeEmbeddedBundleDriftCaught(t, allSteps, cmpSteps, gitSteps)
 	})
 	t.Run("build drift against tracked fails", func(t *testing.T) {
 		assertBridgeBuildDriftCaught(t, allSteps, cmpSteps, gitSteps)

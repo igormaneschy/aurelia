@@ -495,7 +495,12 @@ def job_bridge() -> bool:
             "'make bridge' and commit.",
         )
     if ok:
-        ok &= _cmp_sync("bridge/index.ts", "internal/bridge/bundle.ts")
+        ok &= _cmp_sync(
+            "bridge/bundle.js",
+            "internal/bridge/bundle.ts",
+            hint="the embedded fallback is the generated bundle; run "
+            "'make bridge' and commit.",
+        )
     if ok:
         ok &= _cmp_sync("bridge/bundle.js", "internal/bridge/bundle.js")
     if ok:

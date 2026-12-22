@@ -61,9 +61,14 @@ const bridgePackageJSONTemplate = `{
 var bridgePackageJSON = strings.ReplaceAll(bridgePackageJSONTemplate, piSDKVersionPlaceholder, piSDKVersion)
 
 // EnsureBridge checks if the bridge is set up at targetDir. If not,
-// creates it with package.json, runs npm install, and builds bundle.js
-// from TypeScript source. Returns the directory path.
-// If bundleJS is non-nil, it is written as bundle.js (legacy embedded path).
+// creates it with package.json, runs npm install, and writes bundle.js:
+// from the bundleJS argument when provided (legacy embedded path),
+// otherwise from the embedded generated bundle (EmbeddedBridgeTS — a copy
+// of bridge/bundle.js produced by `make bridge`). The fallback never
+// re-runs esbuild: the artifact already carries the createRequire banner
+// and external PI SDK imports, so re-bundling would duplicate the banner.
+// npm install still runs so the externalized PI SDK resolves from
+// node_modules at runtime. Returns the directory path.
 func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 	bundlePath := filepath.Join(targetDir, "bundle.js")
 	nodeModules := filepath.Join(targetDir, "node_modules")
@@ -106,15 +111,7 @@ func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 	}
 
 	// Check if bundle.js exists and matches embedded (if provided).
-	bundleExists := false
-	if info, err := os.Stat(bundlePath); err == nil && info.Size() > 0 {
-		if len(bundleJS) > 0 && info.Size() == int64(len(bundleJS)) {
-			existing, readErr := os.ReadFile(bundlePath)
-			bundleExists = readErr == nil && string(existing) == string(bundleJS)
-		} else {
-			bundleExists = true // already on disk, no embedded to compare
-		}
-	}
+	bundleExists := currentBundleOnDisk(bundlePath, bundleJS)
 
 	// Ensure isolated PI agent directory exists and symlink auth.json
 	// from PI CLI so credentials are always in sync. The isolated directory
@@ -370,12 +367,13 @@ func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 		}
 	}
 
-	// Detect stale bundle: if bundle exists but TypeScript source changed,
-	// force rebuild. This handles the case where EmbeddedBundleJS is empty
-	// (no pre-built JS to compare) but the embedded TS source was updated.
+	// Detect stale bundle: if bundle exists but the embedded generated bundle
+	// (or the package template) changed, force a rewrite. This handles the case
+	// where EmbeddedBundleJS is empty (no pre-built JS to compare) but the
+	// embedded artifact was updated by a new daemon build.
 	if bundleExists && len(bundleJS) == 0 && len(EmbeddedBridgeTS) > 0 {
 		if !isSourceHashCurrent(targetDir) {
-			slog.Info("Bridge bundle is stale (TypeScript source changed), rebuilding...")
+			slog.Info("Bridge bundle is stale (embedded generated bundle changed), rewriting...")
 			bundleExists = false
 		}
 	}
@@ -400,13 +398,17 @@ func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 
 	buildingFromSource := !bundleExists && len(bundleJS) == 0
 	if buildingFromSource {
-		if err := writeBridgeSource(targetDir); err != nil {
-			return "", err
+		// Fail before the network when the fallback artifact is missing, instead
+		// of discovering it after a successful npm install.
+		if len(EmbeddedBridgeTS) == 0 {
+			return "", fmt.Errorf("bridge source is not embedded")
 		}
 		needsNpmInstall = true
 	}
 
-	// Write package.json and npm install first (needed for both embedded and TS build paths).
+	// Write package.json and npm install first (needed for both the embedded
+	// bundle path and the generated-bundle fallback: the bundle externalizes
+	// the PI SDK, so node_modules must exist at runtime).
 	if needsNpmInstall {
 		pkgPath := filepath.Join(targetDir, "package.json")
 		if err := os.WriteFile(pkgPath, []byte(bridgePackageJSON), 0600); err != nil {
@@ -454,26 +456,15 @@ func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 			if err := writeSourceHash(targetDir); err != nil {
 				slog.Warn("failed to write bridge source hash", "error", err)
 			}
-		} else {
-			// No embedded bundle — build from TypeScript source.
-			slog.Info("Building Bridge from TypeScript source (esbuild)...")
-			buildCtx, buildCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer buildCancel()
-			cmd := exec.CommandContext(buildCtx, "npm", "run", "build")
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			cmd.Dir = targetDir
-			cmd.Stdout = os.Stderr
-			cmd.Stderr = os.Stderr
-			// Kill the entire process group on context cancellation.
-			// cmd.Process may be nil if the context is canceled before the process starts.
-			cmd.Cancel = func() error {
-				if cmd.Process != nil {
-					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				}
-				return nil
-			}
-			if err := cmd.Run(); err != nil {
-				return "", fmt.Errorf("npm run build failed: %w", err)
+		} else if buildingFromSource {
+			// Generated-bundle fallback: EmbeddedBridgeTS is `make bridge`'s copy
+			// of bridge/bundle.js — a complete esbuild artifact with every bridge
+			// module, the PI SDK external and the createRequire banner baked in.
+			// Write it straight to bundle.js; re-running esbuild on it would
+			// duplicate the banner. External deps were installed above.
+			slog.Info("Writing embedded generated bundle fallback...")
+			if err := writeBridgeSource(targetDir); err != nil {
+				return "", err
 			}
 			if err := writeSourceHash(targetDir); err != nil {
 				slog.Warn("failed to write bridge source hash", "error", err)
@@ -485,13 +476,42 @@ func EnsureBridge(targetDir string, bundleJS []byte) (string, error) {
 	return targetDir, nil
 }
 
+// currentBundleOnDisk reports whether bundlePath already holds a usable
+// bundle.js: it must exist and be non-empty, and when an embedded bundleJS
+// was provided it must also match byte-for-byte. A non-empty bundle without
+// an embedded comparison is accepted as-is; staleness of the embedded
+// generated fallback is handled separately by the source-hash check.
+func currentBundleOnDisk(bundlePath string, bundleJS []byte) bool {
+	info, err := os.Stat(bundlePath)
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	if len(bundleJS) == 0 || info.Size() != int64(len(bundleJS)) {
+		return true
+	}
+	existing, readErr := os.ReadFile(bundlePath)
+	return readErr == nil && string(existing) == string(bundleJS)
+}
+
+// writeBridgeSource materializes the embedded bridge fallback: the generated
+// bundle (EmbeddedBridgeTS is `make bridge`'s copy of bridge/bundle.js, not
+// TypeScript source). It is written atomically as bundle.js — temp file plus
+// rename — so a reader never observes a half-written bundle. The artifact
+// already contains every bridge module with the PI SDK external and the
+// createRequire banner baked in, so no esbuild run follows.
 func writeBridgeSource(targetDir string) error {
 	if len(EmbeddedBridgeTS) == 0 {
 		return fmt.Errorf("bridge source is not embedded")
 	}
-	indexPath := filepath.Join(targetDir, "index.ts")
-	if err := os.WriteFile(indexPath, EmbeddedBridgeTS, 0600); err != nil {
-		return fmt.Errorf("write index.ts: %w", err)
+	bundlePath := filepath.Join(targetDir, "bundle.js")
+	tmpPath := bundlePath + ".tmp"
+	if err := os.WriteFile(tmpPath, EmbeddedBridgeTS, 0600); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("write bundle.js.tmp: %w", err)
+	}
+	if err := os.Rename(tmpPath, bundlePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename bundle.js.tmp → bundle.js: %w", err)
 	}
 	return nil
 }
@@ -501,10 +521,11 @@ func sourceHashPath(targetDir string) string {
 	return filepath.Join(targetDir, ".source-hash")
 }
 
-// computeSourceHash returns the SHA-256 hash of the embedded TypeScript
-// source. The bridge package.json is included so a build-script change
-// (e.g. --external flags) also forces a bundle rebuild — otherwise an
-// existing target keeps its stale bundle because the TS source is unchanged.
+// computeSourceHash returns the SHA-256 hash of the embedded generated
+// bundle. The bridge package.json is included so a build-script change
+// (e.g. --external flags or a PI SDK pin bump) also forces a bundle
+// rewrite — otherwise an existing target keeps its stale bundle because the
+// embedded artifact is unchanged.
 func computeSourceHash() string {
 	h := sha256.New()
 	_, _ = h.Write(EmbeddedBridgeTS)
@@ -521,10 +542,22 @@ func isSourceHashCurrent(targetDir string) bool {
 	return string(data) == computeSourceHash()
 }
 
-// writeSourceHash writes the current source hash to the target directory.
+// writeSourceHash atomically writes the current source hash to the target
+// directory (temp file plus rename), so a crash mid-write can never leave a
+// truncated hash that reads as current.
 func writeSourceHash(targetDir string) error {
 	if err := os.MkdirAll(targetDir, 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(sourceHashPath(targetDir), []byte(computeSourceHash()), 0600)
+	finalPath := sourceHashPath(targetDir)
+	tmpPath := finalPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(computeSourceHash()), 0600); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
