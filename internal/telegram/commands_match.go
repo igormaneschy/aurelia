@@ -297,9 +297,16 @@ func (bc *BotController) handleCommand(c telebot.Context, cmd *MatchedCommand) e
 	}
 	if err != nil {
 		log.Printf("command error: type=%d err=%v", cmd.Type, pipelinepkg.RedactSecrets(err.Error()))
-		return SendErrorWithThread(bc.bot, c.Chat(), fmt.Sprintf("Erro ao executar comando: %v", err), threadID)
+		return SendErrorWithThread(bc.bot, c.Chat(), redactedCommandErrorText(err), threadID)
 	}
 	return SendTextReplyWithThread(bc.bot, c.Chat(), reply, threadID)
+}
+
+// redactedCommandErrorText formats a command dispatch error for the user with
+// the same credential redaction applied to the log, preserving the wrapped
+// cause in the visible message.
+func redactedCommandErrorText(err error) string {
+	return pipelinepkg.RedactSecrets(fmt.Sprintf("Erro ao executar comando: %v", err))
 }
 
 // dispatchCommand routes a matched command to the domain dispatcher that
