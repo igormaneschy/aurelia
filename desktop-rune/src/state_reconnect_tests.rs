@@ -194,6 +194,74 @@ fn stale_resumed_and_failed_events_cannot_hijack_new_active_item() {
 }
 
 #[test]
+fn stale_offline_does_not_overwrite_newer_online() {
+    let (mut s, _jobs) = live_dm_state();
+    s.apply_conn(2, true, false, Some(1), None);
+    let notice_before = s.notice.clone();
+
+    s.apply_bridge(UiEvent::Conn {
+        epoch: 1,
+        online: false,
+        socket: "s".into(),
+        nas: false,
+        latency_ms: None,
+        error: Some("conexão antiga".into()),
+    });
+
+    assert!(matches!(s.conn, Conn::Online { .. }));
+    assert_eq!(s.notice, notice_before);
+    assert_eq!(s.connection_epoch, 2);
+
+    s.apply_conn(1, false, false, None, Some("conexão antiga".into()));
+    assert!(matches!(s.conn, Conn::Online { .. }));
+    assert_eq!(s.notice, notice_before);
+    assert_eq!(s.connection_epoch, 2);
+}
+
+#[test]
+fn stale_offline_during_pending_reconnect_keeps_connecting() {
+    let (mut s, mut jobs) = live_dm_state();
+    s.apply_conn(1, true, false, Some(1), None);
+    s.reconnect();
+    while jobs.try_recv().is_ok() {}
+
+    s.apply_bridge(UiEvent::Conn {
+        epoch: 1,
+        online: false,
+        socket: "s".into(),
+        nas: false,
+        latency_ms: None,
+        error: Some("conexão antiga".into()),
+    });
+
+    assert!(matches!(s.conn, Conn::Connecting));
+    assert!(s.notice.is_none());
+    assert!(s.reconnect_pending);
+    assert_eq!(s.connection_epoch, 1);
+}
+
+#[test]
+fn same_epoch_offline_without_pending_marks_offline() {
+    let (mut s, _jobs) = live_dm_state();
+    s.apply_conn(1, true, false, Some(1), None);
+
+    s.apply_bridge(UiEvent::Conn {
+        epoch: 1,
+        online: false,
+        socket: "s".into(),
+        nas: false,
+        latency_ms: None,
+        error: Some("queda de rede".into()),
+    });
+
+    match &s.conn {
+        Conn::Offline { error } => assert_eq!(error, "queda de rede"),
+        _ => panic!("expected offline connection"),
+    }
+    assert_eq!(s.notice.as_deref(), Some("NAS · offline — queda de rede"));
+}
+
+#[test]
 fn send_during_reconnect_survives_new_epoch_connection() {
     let (mut s, mut jobs) = live_dm_state();
     s.apply_conn(1, true, false, Some(1), None);
