@@ -13,7 +13,8 @@ Rune/IPC onde ela importa.
 
 - `desktop-rune` em `.github/workflows/ci.yml` passa a executar somente
   quando selecionado pelo seletor de impacto E o evento é de distribuição
-  (`release` published, `workflow_dispatch`, push em `refs/tags/v*`);
+  (`workflow_dispatch`, push em `refs/tags/v*`; o gatilho `release`
+  published foi aposentado na revisão de 2026-12-22 — ver design.md);
   pull requests e pushes de branch nunca alocam macOS (job pulado).
 - Teste de regressão em `internal/ciworkflow` passa a exigir a condição
   completa normalizada do job (igualdade exata), rejeitando qualquer cláusula

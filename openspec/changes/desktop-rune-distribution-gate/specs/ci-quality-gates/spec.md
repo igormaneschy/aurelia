@@ -15,4 +15,4 @@
 
 #### Scenario: Rune and IPC gate
 - **WHEN** mudanças no Rune, IPC ou dependências correspondentes selecionam o gate
-- **THEN** os testes Rust do Rune e do crate IPC executam no job visível `desktop-rune` somente quando o job é selecionado e o evento é de distribuição (release, workflow_dispatch ou push em `refs/tags/v*`); em pull requests e pushes de branch o job é pulado sem alocar runner macOS; falha desse check visível reprova o próprio job, sem bloquear o `ci-required` (não obrigatório)
+- **THEN** os testes Rust do Rune e do crate IPC executam no job visível `desktop-rune` somente quando o job é selecionado e o evento é de distribuição (workflow_dispatch ou push em `refs/tags/v*`); em pull requests e pushes de branch o job é pulado sem alocar runner macOS; falha desse check visível reprova o próprio job, sem bloquear o `ci-required` (não obrigatório)

@@ -323,14 +323,21 @@ func assertTriggersNoPathFilters(t *testing.T, wf map[string]any, label string) 
 	}
 }
 
+// assertSupportedTriggers pins the exact workflow trigger surface:
+// pull_request, push (main branches + v* tags) and workflow_dispatch. The
+// release trigger stays retired: a published release re-ran the workflow
+// next to the tag push that created it, duplicating the macOS desktop-rune
+// allocation and the TUI artifact uploads. Distribution runs on tag pushes
+// and manual dispatch only, so an exact-set check (not a per-event
+// presence list) rejects any re-added trigger, release included.
 func assertSupportedTriggers(t *testing.T, wf map[string]any, label string) {
 	t.Helper()
 	assertTriggersNoPathFilters(t, wf, label)
 	triggers := workflowTriggers(t, wf)
-	for _, event := range []string{"pull_request", "push", "release", "workflow_dispatch"} {
-		if _, ok := triggers[event]; !ok {
-			t.Errorf("%s: missing trigger %s", label, event)
-		}
+	got := sortedKeys(triggers)
+	want := []string{"pull_request", "push", "workflow_dispatch"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("%s: triggers = %v, want exactly %v (release trigger retired; distribution = tag pushes + workflow_dispatch)", label, got, want)
 	}
 	push := asMap(t, triggers["push"], label+".on.push")
 	branches := stringItems(t, push["branches"], label+".on.push.branches")
@@ -340,11 +347,6 @@ func assertSupportedTriggers(t *testing.T, wf map[string]any, label string) {
 	tags := stringItems(t, push["tags"], label+".on.push.tags")
 	if !containsString(tags, "v*") {
 		t.Errorf("%s: push tags = %v, want v*", label, tags)
-	}
-	release := asMap(t, triggers["release"], label+".on.release")
-	types := stringItems(t, release["types"], label+".on.release.types")
-	if !containsString(types, "published") {
-		t.Errorf("%s: release types = %v, want published", label, types)
 	}
 }
 
@@ -978,7 +980,7 @@ func TestOptimizedWorkflowPlatforms(t *testing.T) {
 			t.Errorf("%s must invoke .github/scripts/build_tui.sh exactly once, got %d", id, buildInvocations)
 		}
 		if !reachedUpload {
-			t.Errorf("%s has no restricted release/tag/manual artifact upload", id)
+			t.Errorf("%s has no restricted tag/manual artifact upload", id)
 		}
 	}
 }
