@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.71.1] - 2026-12-22
+
+### Changed
+- **Bridge:** upgraded the PI SDK (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`) from 1.9.1 to 1.11.0 with no bridge logic changes; updated SDK API validation notes.
+- **Bridge:** included the query modules in `tsconfig.json` so `tsc --noEmit` typechecks them.
+
 ## [0.71.0] - 2026-12-22
 
 ### Fixed

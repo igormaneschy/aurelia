@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-12-11
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.9.1
+**Date:** 2026-12-22
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.11.0
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -66,13 +66,14 @@ const modelRuntime = await ModelRuntime.create({
 });
 ```
 
-The installed v1.9.1 declarations confirm:
+The installed v1.11.0 declarations confirm:
 
 - `ModelRuntime.create()` is asynchronous;
 - `getModel(providerId, modelId)` is the qualified lookup;
 - `getModels()` is used only for exact-ID fallback;
 - `getAvailable()` and `refresh()` are asynchronous;
-- `createAgentSession()` accepts `modelRuntime`, not `authStorage` or `modelRegistry`.
+- `createAgentSession()` accepts `modelRuntime`, not `authStorage` or `modelRegistry`;
+- `ModelRuntime.dispose()` is additive and is not called by the bridge.
 
 Catalog refresh is network-enabled only for an explicit `list-models` request with `refresh=true`. `models-store.json` is a local file in Aurelia's isolated PI-agent directory; `auth.json` and `models.json` remain daemon-managed symlinks to the PI CLI files.
 
@@ -82,7 +83,7 @@ Catalog refresh is network-enabled only for an explicit `list-models` request wi
 `session_id`, `session_file`, message timestamps, selected model and thinking
 level across sessions written by earlier SDK versions (the 0.79.2 fixture still
 opens). NDJSON event names and fields remain a Go ↔ bridge protocol contract;
-session files are forward-compatible, and the 1.5.0 → 1.9.1 changelogs list no
+session files are forward-compatible, and the 1.5.0 → 1.11.0 changelogs list no
 session format break.
 
 Provider failures remain terminal `error` events, never a successful empty
@@ -92,6 +93,93 @@ Provider failures remain terminal `error` events, never a successful empty
 ## Tool security boundary
 
 `beforeToolCall` is still not a `createAgentSession` option. After session creation, the bridge wraps `session.agent.beforeToolCall`, evaluates Aurelia policy first, forwards allowed or rewritten calls to PI's original extension hook, and restores that original hook on cleanup. `session.on("tool_call")` is not a PI SDK API and must not be used.
+
+## Upgrade notes: 1.9.1 → 1.11.0
+
+1.10.0 and 1.11.0 carried no breaking changes that cross the bridge boundary.
+
+1.10.0 (2026-12-11):
+
+- the only Breaking Change is the `codemode` extension API: `reachesTools`
+  returns no tools and extensions declare pending namespaces with
+  `pi.registerPendingNamespace()` / `pi.getPendingNamespaces()`. The bridge
+  registers no custom tools or extensions; it uses only the SDK entry points
+  listed above and the HTTP dispatcher;
+- GPT-6.3 Astra on `openai`/`openai-codex`, llama.cpp thinking levels from the
+  chat template, faster long-transcript rendering, the system-prompt
+  `before_agent_start` model-section fix, duplicate `AGENTS.md` / symlinked
+  extension discovery, Qwen thinking-toggle fixes and cache-miss notices are
+  PI CLI/TUI/pi-ai internal changes. The bridge installs no
+  `before_agent_start` handler and consumes models through `ModelRuntime`.
+
+1.11.0 (2026-12-21):
+
+- `ModelRuntime.dispose()` is added for `AgentSessionRuntime` session
+  replacement; the bridge does not use `AgentSessionRuntime` and creates its
+  own `ModelRuntime` per session, so no call is required. The
+  `ModelRuntime.create/getModel/getModels/getAvailable/refresh` surface the
+  bridge uses is unchanged;
+- `createAgentSession` options (including the `tools` allowlist and
+  `modelRuntime`), `DefaultResourceLoader`, `getAgentDir`, `SessionManager`,
+  `SettingsManager`, `beforeToolCall` types and
+  `dist/core/http-dispatcher.js` are unchanged; `SettingsManager` only gains
+  `getShowLinkUrls`/`setShowLinkUrls`, and extension types only gain
+  `PendingNamespace`, `registerPendingNamespace`, `getPendingNamespaces`,
+  `ToolDefinition.directCallError` and provider `getDefaultModelId`; the
+  agent loop adds the optional `missingToolError` hook next to the unchanged
+  `beforeToolCall`/`afterToolCall` signatures;
+- decision/image models and overrides in `models.json` extend the schema
+  additively (`type: "chat" | "image" | "classifier"`, `compat.thinkingConfig`,
+  `compat.requiresToolCallId`); existing chat model entries remain valid and
+  the bridge does not parse `models.json` itself;
+- new models (Claude Opus 5.6/Sonnet 5.6, Gemini Helium default on Google AI
+  Ultra), Radius defaults/billing, `@` path completion, Unicode path handling,
+  file links, Markdown/transcript/editor rendering, Windows shell fixes,
+  Gemini/Claude/provider request fixes and auth/catalog refresh fixes are
+  PI CLI/TUI/pi-ai behavior changes. Session JSONL format is unchanged (the
+  `schemas/` diff touches only `models.schema.json` and `settings.schema.json`;
+  `session-manager.d.ts` only adds a private cache);
+- `pi-ai` ships no CHANGELOG. Its only bridge import is the `ImageContent`
+  type; its `dist/index.d.ts` only adds the `AnthropicMessagesSettings` type.
+  Both packages keep `engines.node >=22.19.0`.
+
+The bridge entry-point, model-runtime, session-resume and tool-hook surfaces
+are unchanged, and `sdk-surface.test.ts` passed against the 1.11.0
+declarations.
+
+## Static validation: 1.11.0 (2026-12-22)
+
+`scripts/sync-pi-sdk.sh --version 1.11.0` moved both pins from 1.9.1 to
+1.11.0 (the npm registry's `latest` for both packages; the local PI CLI also
+reported 1.11.0, and the daemon tree is absent on this Mac) and ran the full
+gate:
+
+| Check | Evidence |
+|---|---|
+| Dependency install | `bridge/node_modules` 1.9.1 → 1.11.0 (`pi-ai`, `pi-coding-agent`, `pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry`, `pi-tui`); lockfile also moves `minimatch` 11.0.9 → 11.0.13 and `@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.10 |
+| Typecheck | `tsc --noEmit` clean against the 1.11.0 declarations (exit 0) |
+| Bridge suite | 256/256 passed, 43 suites, 0 failed (`sdk-surface`, policy, session incl. 0.79.2 fixture, telemetry, query, cancellation) |
+| Bundle | `make bridge` rebuilt 121 225 bytes (118.4kb); `bridge/bundle.js`, `internal/bridge/bundle.ts` and `internal/bridge/bundle.js` byte-identical (`83dd787b…`); unchanged from HEAD because the SDK stays external |
+| Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short -count=1` clean; `go test ./internal/bridge/... -short` 112.2s |
+| Daemon install probe | `AURELIA_BRIDGE_INSTALL_PROBE=1` → PASS (fresh install, drift repair, stale-hash rebuild) |
+
+The package template did not change: `bridge/package.json` only moves the two
+PI SDK pins, and the engines, overrides and build script are untouched.
+`internal/version` and `CHANGELOG.md` were intentionally left untouched for
+the reviewed release step.
+
+## Live validation: 1.11.0 (2026-12-22)
+
+`feature/pi-sdk-1.11.0` (`5898511`, built before the release bump as
+`Aurelia v0.71.0`) was deployed to the NAS with `make deploy` before release
+approval. The daemon reported `active` with `NRestarts=0` for 2m31s, the
+deployed binary SHA-256 (`b3e1ecd4…`) matched the local build, and
+`bridge/node_modules` resolved both `@earendil-works/pi-ai` and
+`@earendil-works/pi-coding-agent` at `1.11.0`. `auth.json` and `models.json`
+remained symlinks, the journal showed no new bridge errors, and read-only IPC
+through the existing socket (`models` and `/status`) returned the model catalog
+(40 models across 5 providers) and `Bridge: online` without starting a model
+turn or session. The user approved the release after live validation.
 
 ## Upgrade notes: 1.8.0 → 1.9.1
 
