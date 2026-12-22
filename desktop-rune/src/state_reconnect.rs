@@ -69,10 +69,9 @@ impl State {
 
     pub(super) fn accepts_epoch(&self, event: &UiEvent) -> bool {
         match event {
-            UiEvent::Conn { epoch, online, .. } => {
+            UiEvent::Conn { epoch, .. } => {
                 *epoch > self.connection_epoch
                     || (!self.reconnect_pending && *epoch == self.connection_epoch)
-                    || (!*online && *epoch < self.connection_epoch)
             }
             UiEvent::HistoryLoaded { epoch, .. }
             | UiEvent::StreamStarted { epoch, .. }
@@ -102,11 +101,6 @@ impl State {
         error: Option<String>,
     ) {
         if epoch < self.connection_epoch {
-            if !online {
-                let message = error.unwrap_or_else(|| "erro de conexão".into());
-                self.conn = Conn::Offline { error: message.clone() };
-                self.notice = Some(format!("NAS · offline — {message}"));
-            }
             return;
         }
         if epoch > self.connection_epoch {
