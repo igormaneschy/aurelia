@@ -168,6 +168,19 @@ PI SDK pins, and the engines, overrides and build script are untouched.
 `internal/version` and `CHANGELOG.md` were intentionally left untouched for
 the reviewed release step.
 
+## Live validation: 1.11.0 (2026-12-22)
+
+`feature/pi-sdk-1.11.0` (`5898511`, built before the release bump as
+`Aurelia v0.71.0`) was deployed to the NAS with `make deploy` before release
+approval. The daemon reported `active` with `NRestarts=0` for 2m31s, the
+deployed binary SHA-256 (`b3e1ecd4…`) matched the local build, and
+`bridge/node_modules` resolved both `@earendil-works/pi-ai` and
+`@earendil-works/pi-coding-agent` at `1.11.0`. `auth.json` and `models.json`
+remained symlinks, the journal showed no new bridge errors, and read-only IPC
+through the existing socket (`models` and `/status`) returned the model catalog
+(40 models across 5 providers) and `Bridge: online` without starting a model
+turn or session. The user approved the release after live validation.
+
 ## Upgrade notes: 1.8.0 → 1.9.1
 
 1.9.0 and 1.9.1 carried no breaking changes that cross the bridge boundary:
