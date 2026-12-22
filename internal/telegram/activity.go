@@ -12,6 +12,15 @@ type actionSender interface {
 	Notify(to telebot.Recipient, action telebot.ChatAction, until ...int) error
 }
 
+func actionLoopStopped(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
 func startChatActionLoop(sender actionSender, recipient telebot.Recipient, action telebot.ChatAction, interval time.Duration, threadID int) func() {
 	if sender == nil || recipient == nil {
 		return func() {}
@@ -38,6 +47,9 @@ func startChatActionLoop(sender actionSender, recipient telebot.Recipient, actio
 			}
 		}()
 
+		if actionLoopStopped(done) {
+			return
+		}
 		notify()
 
 		ticker := time.NewTicker(interval)
@@ -46,6 +58,9 @@ func startChatActionLoop(sender actionSender, recipient telebot.Recipient, actio
 		for {
 			select {
 			case <-ticker.C:
+				if actionLoopStopped(done) {
+					return
+				}
 				notify()
 			case <-done:
 				return
