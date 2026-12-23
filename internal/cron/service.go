@@ -25,8 +25,43 @@ func (s *Service) CreateJob(ctx context.Context, job CronJob) (string, error) {
 	if s.store == nil {
 		return "", fmt.Errorf("cron store is required")
 	}
+	job, err := s.prepareForCreate(job)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.CreateJob(ctx, job); err != nil {
+		return "", err
+	}
+	return job.ID, nil
+}
+
+// CreateJobWithActivationCard stores the job and queues its activation card
+// in one transaction. Only the CLI creation path calls it: Telegram-created
+// and startup-registered jobs must never enqueue, so the choice is part of
+// the API, not a job field any writer could forge.
+func (s *Service) CreateJobWithActivationCard(ctx context.Context, job CronJob) (string, error) {
+	if s.store == nil {
+		return "", fmt.Errorf("cron store is required")
+	}
+	job, err := s.prepareForCreate(job)
+	if err != nil {
+		return "", err
+	}
+	queue, ok := s.store.(activationCardQueue)
+	if !ok {
+		return "", fmt.Errorf("cron store cannot queue activation cards")
+	}
+	if err := queue.CreateJobWithActivationCard(ctx, job); err != nil {
+		return "", err
+	}
+	return job.ID, nil
+}
+
+// prepareForCreate validates and normalizes a new job: prompt, cwd, MCP
+// grant, identity and next run. Shared by every creation path.
+func (s *Service) prepareForCreate(job CronJob) (CronJob, error) {
 	if strings.TrimSpace(job.Prompt) == "" {
-		return "", fmt.Errorf("prompt is required")
+		return CronJob{}, fmt.Errorf("prompt is required")
 	}
 	job.Cwd = strings.TrimSpace(job.Cwd)
 	if job.Cwd == "" {
@@ -34,7 +69,7 @@ func (s *Service) CreateJob(ctx context.Context, job CronJob) (string, error) {
 	}
 	mcpServers, err := normalizeMCPServers(job.MCPServers)
 	if err != nil {
-		return "", fmt.Errorf("invalid MCP server grant: %w", err)
+		return CronJob{}, fmt.Errorf("invalid MCP server grant: %w", err)
 	}
 	job.MCPServers = mcpServers
 	if job.ID == "" {
@@ -53,26 +88,22 @@ func (s *Service) CreateJob(ctx context.Context, job CronJob) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(job.ScheduleType)) {
 	case "cron":
 		if strings.TrimSpace(job.CronExpr) == "" {
-			return "", fmt.Errorf("cron_expr is required for cron jobs")
+			return CronJob{}, fmt.Errorf("cron_expr is required for cron jobs")
 		}
 		nextRunAt, err := computeNextRunInLocation(job.CronExpr, now, job.Timezone)
 		if err != nil {
-			return "", err
+			return CronJob{}, err
 		}
 		job.NextRunAt = &nextRunAt
 	case "once":
 		if job.RunAt == nil {
-			return "", fmt.Errorf("run_at is required for once jobs")
+			return CronJob{}, fmt.Errorf("run_at is required for once jobs")
 		}
 		job.NextRunAt = job.RunAt
 	default:
-		return "", fmt.Errorf("unsupported schedule_type %q", job.ScheduleType)
+		return CronJob{}, fmt.Errorf("unsupported schedule_type %q", job.ScheduleType)
 	}
-
-	if err := s.store.CreateJob(ctx, job); err != nil {
-		return "", err
-	}
-	return job.ID, nil
+	return job, nil
 }
 
 func (s *Service) ListJobs(ctx context.Context, chatID int64) ([]CronJob, error) {
@@ -122,9 +153,8 @@ func (s *Service) ResumeJobByOwner(ctx context.Context, ownerUserID, jobID strin
 	return s.store.ResumeJobByOwnerAndID(ctx, ownerUserID, fullID)
 }
 
-// AddRecurringJob creates a cron-scheduled job for the given chat/thread.
-func (s *Service) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant CapabilityGrant) (string, error) {
-	return s.CreateJob(ctx, CronJob{
+func newRecurringJob(userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant CapabilityGrant) CronJob {
+	return CronJob{
 		ID:               idgen.New(),
 		OwnerUserID:      userID,
 		TargetChatID:     chatID,
@@ -136,25 +166,60 @@ func (s *Service) AddRecurringJob(ctx context.Context, userID string, chatID int
 		Timezone:         tzName,
 		MCPServers:       grant.MCPServers,
 		AllowMemoryAdmin: grant.AllowMemoryAdmin,
-	})
+	}
 }
 
-// AddOnceJob creates a one-shot job scheduled at the given timestamp for the given chat/thread.
-func (s *Service) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant CapabilityGrant) (string, error) {
-	t, err := time.Parse(time.RFC3339, timestamp)
-	if err != nil {
-		return "", fmt.Errorf("invalid timestamp %q: %w", timestamp, err)
-	}
-	return s.CreateJob(ctx, CronJob{
+// AddRecurringJob creates a cron-scheduled job for the given chat/thread.
+func (s *Service) AddRecurringJob(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant CapabilityGrant) (string, error) {
+	return s.CreateJob(ctx, newRecurringJob(userID, chatID, threadID, expr, prompt, cwd, tzName, grant))
+}
+
+// AddRecurringJobWithActivationCard is the CLI creation path: the job and
+// its activation card share one transaction. Telegram and startup callers
+// must use AddRecurringJob, which never enqueues.
+func (s *Service) AddRecurringJobWithActivationCard(ctx context.Context, userID string, chatID int64, threadID int, expr, prompt, cwd, tzName string, grant CapabilityGrant) (string, error) {
+	return s.CreateJobWithActivationCard(ctx, newRecurringJob(userID, chatID, threadID, expr, prompt, cwd, tzName, grant))
+}
+
+func newOnceJob(userID string, chatID int64, threadID int, runAt *time.Time, prompt, cwd string, grant CapabilityGrant) CronJob {
+	return CronJob{
 		ID:               idgen.New(),
 		OwnerUserID:      userID,
 		TargetChatID:     chatID,
 		TargetThreadID:   threadID,
 		Cwd:              cwd,
 		ScheduleType:     "once",
-		RunAt:            &t,
+		RunAt:            runAt,
 		Prompt:           prompt,
 		MCPServers:       grant.MCPServers,
 		AllowMemoryAdmin: grant.AllowMemoryAdmin,
-	})
+	}
+}
+
+func parseRunAtTimestamp(timestamp string) (*time.Time, error) {
+	t, err := time.Parse(time.RFC3339, timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timestamp %q: %w", timestamp, err)
+	}
+	return &t, nil
+}
+
+// AddOnceJob creates a one-shot job scheduled at the given timestamp for the given chat/thread.
+func (s *Service) AddOnceJob(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant CapabilityGrant) (string, error) {
+	runAt, err := parseRunAtTimestamp(timestamp)
+	if err != nil {
+		return "", err
+	}
+	return s.CreateJob(ctx, newOnceJob(userID, chatID, threadID, runAt, prompt, cwd, grant))
+}
+
+// AddOnceJobWithActivationCard is the CLI creation path: the job and its
+// activation card share one transaction. Telegram callers must use
+// AddOnceJob, which never enqueues.
+func (s *Service) AddOnceJobWithActivationCard(ctx context.Context, userID string, chatID int64, threadID int, timestamp, prompt, cwd string, grant CapabilityGrant) (string, error) {
+	runAt, err := parseRunAtTimestamp(timestamp)
+	if err != nil {
+		return "", err
+	}
+	return s.CreateJobWithActivationCard(ctx, newOnceJob(userID, chatID, threadID, runAt, prompt, cwd, grant))
 }

@@ -6,11 +6,21 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 )
 
+// ErrOneShotRunAtReached marks an approval rejected inside the approval
+// transaction because a one-shot job's run time is not after the approval
+// instant. Distinguishable so review surfaces can explain that an overdue
+// job can no longer be approved.
+var ErrOneShotRunAtReached = errors.New("cron one-shot run time already reached")
+
 // saveApprovalAtRevision persists a reviewed definition. Its caller must
-// authenticate the human and independently compute the effective policy hash.
-func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, owner, definitionHash, policyHash string, revision int64) error {
+// authenticate the human and independently compute the effective policy hash
+// and supply now — the approval instant from the caller's clock, because the
+// store has none. For every approval path, including private review, a
+// one-shot job whose run time is not after now is rejected.
+func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, owner, definitionHash, policyHash string, revision int64, now time.Time) error {
 	if owner == "" || !validApprovalHash(definitionHash) || !validApprovalHash(policyHash) {
 		return fmt.Errorf("invalid approval for job %q: owner and two SHA-256 hashes required", jobID)
 	}
@@ -22,6 +32,11 @@ func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, own
 	job, err := approvalJob(ctx, tx, jobID, owner)
 	if err != nil {
 		return err
+	}
+	// An expired one-shot is never approved: the check runs inside the
+	// transaction so a race with dispatch cannot slip an approval through.
+	if oneShotRunAtReached(*job, now) {
+		return fmt.Errorf("reject approval for job %q: %w", jobID, ErrOneShotRunAtReached)
 	}
 	current, err := approvalFingerprint(*job)
 	if err != nil {
@@ -45,7 +60,18 @@ func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, own
 	if err != nil {
 		return fmt.Errorf("store approval for job %q: %w", jobID, err)
 	}
+	// Approving retires the activation card: it is no longer pending.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cron_activation_cards WHERE job_id = ?`, jobID); err != nil {
+		return fmt.Errorf("retire activation card for job %q: %w", jobID, err)
+	}
 	return tx.Commit()
+}
+
+// oneShotRunAtReached reports whether a one-shot job's run time is not after
+// the approval instant. The store has no clock: ApprovalReviews supplies the
+// injected clock's now.
+func oneShotRunAtReached(job CronJob, now time.Time) bool {
+	return job.ScheduleType == "once" && job.RunAt != nil && !job.RunAt.After(now)
 }
 
 func approvalJob(ctx context.Context, tx *sql.Tx, jobID, owner string) (*CronJob, error) {

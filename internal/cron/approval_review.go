@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"sync"
@@ -17,6 +18,7 @@ const maxApprovalReviews = 128
 
 type ApprovalReview struct {
 	Token            string
+	Digest           string // stable 16-hex activation digest; see reviewDigest
 	Job              CronJob
 	Prompt           string // dispatched prompt with secrets redacted
 	AllowedTools     []string
@@ -51,8 +53,19 @@ func NewApprovalReviews(store *SQLiteCronStore, runtime *BridgeCronRuntime, cloc
 	return &ApprovalReviews{store: store, runtime: runtime, clock: clock, pending: make(map[string]pendingApprovalReview)}
 }
 
-// Begin prepares a review, but never constitutes human approval.
-func (r *ApprovalReviews) Begin(ctx context.Context, jobID, owner string) (*ApprovalReview, error) {
+// preparedApprovalReview is the shared preparation of Begin and ReviewDigest:
+// the stored hashes the token binds, plus the presentation data.
+type preparedApprovalReview struct {
+	job            CronJob
+	request        bridge.Request
+	definitionHash string
+	requestHash    string
+	revision       int64
+}
+
+// prepare re-reads the job and its effective request and verifies that
+// nothing changed underneath. It has no side effects.
+func (r *ApprovalReviews) prepare(ctx context.Context, jobID, owner string) (*preparedApprovalReview, error) {
 	if r.store == nil || r.runtime == nil || owner == "" {
 		return nil, fmt.Errorf("cron review unavailable for job %q", jobID)
 	}
@@ -80,30 +93,70 @@ func (r *ApprovalReviews) Begin(ctx context.Context, jobID, owner string) (*Appr
 	if err != nil || currentRevision != revision {
 		return nil, fmt.Errorf("cron review changed during preparation")
 	}
+	return &preparedApprovalReview{job: *job, request: request,
+		definitionHash: definitionHash, requestHash: requestHash, revision: revision}, nil
+}
+
+func approvalReviewPresentation(p *preparedApprovalReview, token, digest string, expires time.Time) *ApprovalReview {
+	job, request := p.job, p.request
+	return &ApprovalReview{Token: token, Digest: digest, Job: job, Prompt: request.Prompt,
+		AllowedTools: request.Options.AllowedTools, DeniedTools: request.Options.DisallowedTools,
+		MCPServers: request.Options.Security.AllowedMCPServers, MCPConfigHash: request.Options.Security.MCPConfigHash,
+		AllowMemoryAdmin: job.AllowMemoryAdmin && request.Options.Security.Profile == string(security.ProfilePrivileged),
+		Model:            request.Options.Model, Provider: request.Options.Provider,
+		Security: *request.Options.Security, ExpiresAt: expires}
+}
+
+// reviewDigest derives the stable 16-hex activation digest from the same
+// definition and request hashes Begin stores for its token. Unchanged job
+// and policy produce the same digest; any change produces a different one,
+// which is what makes a stale card require a second tap.
+func reviewDigest(definitionHash, requestHash string) string {
+	sum := sha256.Sum256([]byte(definitionHash + "|" + requestHash))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// Begin prepares a review, but never constitutes human approval. The Digest
+// it returns is bound to the stored definition and request hashes: an
+// activation card carries it, and the tap compares it with a fresh Begin's
+// digest before confirming.
+func (r *ApprovalReviews) Begin(ctx context.Context, jobID, owner string) (*ApprovalReview, error) {
+	prepared, err := r.prepare(ctx, jobID, owner)
+	if err != nil {
+		return nil, err
+	}
 	var bytes [16]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
 		return nil, fmt.Errorf("create cron review token: %w", err)
 	}
 	token := hex.EncodeToString(bytes[:])
-	expires := r.clock.Now().Add(approvalReviewLifetime)
+	now := r.clock.Now()
+	expires := now.Add(approvalReviewLifetime)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, pending := range r.pending {
-		if !r.clock.Now().Before(pending.expiresAt) {
+		if !now.Before(pending.expiresAt) {
 			delete(r.pending, key)
 		}
 	}
 	if len(r.pending) >= maxApprovalReviews {
 		return nil, fmt.Errorf("too many pending cron reviews")
 	}
-	r.pending[token] = pendingApprovalReview{jobID: jobID, owner: owner, definitionHash: definitionHash,
-		requestHash: requestHash, revision: revision, expiresAt: expires}
-	return &ApprovalReview{Token: token, Job: *job, Prompt: request.Prompt,
-		AllowedTools: request.Options.AllowedTools, DeniedTools: request.Options.DisallowedTools,
-		MCPServers: request.Options.Security.AllowedMCPServers, MCPConfigHash: request.Options.Security.MCPConfigHash,
-		AllowMemoryAdmin: job.AllowMemoryAdmin && request.Options.Security.Profile == string(security.ProfilePrivileged),
-		Model:            request.Options.Model, Provider: request.Options.Provider,
-		Security: *request.Options.Security, ExpiresAt: expires}, nil
+	r.pending[token] = pendingApprovalReview{jobID: jobID, owner: owner, definitionHash: prepared.definitionHash,
+		requestHash: prepared.requestHash, revision: prepared.revision, expiresAt: expires}
+	return approvalReviewPresentation(prepared, token, reviewDigest(prepared.definitionHash, prepared.requestHash), expires), nil
+}
+
+// ReviewDigest prepares the same presentation data Begin would, for card
+// rendering only. It is side-effect-free: no token is allocated, no pending
+// state is touched, and ExpiresAt stays zero. The Ativar tap must compare
+// with the digest a fresh Begin returns, never with this value.
+func (r *ApprovalReviews) ReviewDigest(ctx context.Context, jobID, owner string) (*ApprovalReview, error) {
+	prepared, err := r.prepare(ctx, jobID, owner)
+	if err != nil {
+		return nil, err
+	}
+	return approvalReviewPresentation(prepared, "", reviewDigest(prepared.definitionHash, prepared.requestHash), time.Time{}), nil
 }
 
 // Revoke must only be called from a surface that authenticated the human.
@@ -141,5 +194,7 @@ func (r *ApprovalReviews) Confirm(ctx context.Context, token, owner string) erro
 	if requestHash != pending.requestHash {
 		return fmt.Errorf("cron review is stale; review the job again")
 	}
-	return r.store.saveApprovalAtRevision(ctx, job.ID, owner, pending.definitionHash, requestHash, pending.revision)
+	// The injected clock supplies the approval instant: the store rejects an
+	// expired one-shot inside the approval transaction.
+	return r.store.saveApprovalAtRevision(ctx, job.ID, owner, pending.definitionHash, requestHash, pending.revision, r.clock.Now())
 }

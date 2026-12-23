@@ -155,6 +155,10 @@ func (s *SQLiteCronStore) initialize() error {
 		return err
 	}
 
+	if err := s.applyActivationCardMigration(); err != nil {
+		return err
+	}
+
 	// Index for ListDueJobs query
 	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_cron_jobs_due ON cron_jobs(active, next_run_at)`)
 	if err != nil {
@@ -237,6 +241,47 @@ func (s *SQLiteCronStore) applyCapabilityGrantMigration() error {
 	}
 	if _, err := tx.Exec(`DELETE FROM cron_job_dispatch_claims`); err != nil {
 		return fmt.Errorf("clear cron dispatch claims for capability grant: %w", err)
+	}
+	return tx.Commit()
+}
+
+// applyActivationCardMigration creates the activation-card outbox. Versioned
+// like the capability grant migration: existing databases get an empty table,
+// so jobs that already exist never get a card, and existing approvals and
+// revision triggers are untouched. Rows confer no authority; they only
+// schedule presentation of the activation card.
+func (s *SQLiteCronStore) applyActivationCardMigration() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin cron activation card migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Claim the migration first so two processes opening an old database
+	// cannot both act on it. The whole block is transactional: if the table
+	// or index fails, the marker is rolled back and the next open retries.
+	result, err := tx.Exec(`INSERT OR IGNORE INTO cron_schema_migrations (version) VALUES (2)`)
+	if err != nil {
+		return fmt.Errorf("claim cron activation card migration: %w", err)
+	}
+	claimed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify cron activation card migration: %w", err)
+	}
+	if claimed == 0 {
+		return tx.Commit()
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS cron_activation_cards (
+		job_id TEXT PRIMARY KEY REFERENCES cron_jobs(id) ON DELETE CASCADE,
+		created_at DATETIME NOT NULL,
+		sent_at DATETIME,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at DATETIME
+	)`); err != nil {
+		return fmt.Errorf("create cron activation cards table: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_cron_activation_cards_due ON cron_activation_cards(sent_at, next_attempt_at)`); err != nil {
+		return fmt.Errorf("create cron activation cards index: %w", err)
 	}
 	return tx.Commit()
 }

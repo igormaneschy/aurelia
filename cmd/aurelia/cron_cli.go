@@ -35,13 +35,17 @@ func runCronCLI(args []string) error {
 
 	switch args[0] {
 	case "add":
-		// aurelia cron add "<cron-expr>" "<prompt>" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>]
+		// aurelia cron add "<cron-expr>" "<prompt>" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>]
 		if len(args) < 3 {
 			return printCronUsage()
 		}
 		expr := args[1]
 		prompt := args[2]
 		chatID := parseChatIDFlag(args[3:])
+		threadID, err := parseThreadIDFlag(args[3:])
+		if err != nil {
+			return err
+		}
 		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[3:]))
 		if err != nil {
 			return err
@@ -51,21 +55,25 @@ func runCronCLI(args []string) error {
 		if err != nil {
 			return err
 		}
-		jobID, err := svc.AddRecurringJob(ctx, ownerUserID, chatID, 0, expr, prompt, cwd, "", grant)
+		jobID, err := svc.AddRecurringJobWithActivationCard(ctx, ownerUserID, chatID, threadID, expr, prompt, cwd, "", grant)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Cron job created: %s. Review in a private Telegram chat with /cron review %s before execution.\n", jobID, jobID)
+		fmt.Printf("Cron job created: %s. It awaits activation on a Telegram card; private review with /cron review %s still works.\n", jobID, jobID)
 		return nil
 
 	case "once":
-		// aurelia cron once "<timestamp>" "<prompt>" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>]
+		// aurelia cron once "<timestamp>" "<prompt>" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>]
 		if len(args) < 3 {
 			return printCronUsage()
 		}
 		timestamp := args[1]
 		prompt := args[2]
 		chatID := parseChatIDFlag(args[3:])
+		threadID, err := parseThreadIDFlag(args[3:])
+		if err != nil {
+			return err
+		}
 		ownerUserID, err := resolveCronOwnerUserID(resolver, parseOwnerUserIDFlag(args[3:]))
 		if err != nil {
 			return err
@@ -75,11 +83,11 @@ func runCronCLI(args []string) error {
 		if err != nil {
 			return err
 		}
-		jobID, err := svc.AddOnceJob(ctx, ownerUserID, chatID, 0, timestamp, prompt, cwd, grant)
+		jobID, err := svc.AddOnceJobWithActivationCard(ctx, ownerUserID, chatID, threadID, timestamp, prompt, cwd, grant)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("One-time job created: %s. Review in a private Telegram chat with /cron review %s before execution.\n", jobID, jobID)
+		fmt.Printf("One-time job created: %s. It awaits activation on a Telegram card; private review with /cron review %s still works.\n", jobID, jobID)
 		return nil
 
 	case "list":
@@ -188,6 +196,25 @@ func parseChatIDFlag(args []string) int64 {
 	return 0
 }
 
+// parseThreadIDFlag reads --thread-id: a positive integer placement inside
+// the target chat, never an authority grant. Absent means 0 (chat root).
+func parseThreadIDFlag(args []string) (int, error) {
+	for i, a := range args {
+		if a != "--thread-id" {
+			continue
+		}
+		if i+1 >= len(args) {
+			return 0, fmt.Errorf("--thread-id requires a positive integer")
+		}
+		v, err := strconv.Atoi(args[i+1])
+		if err != nil || v <= 0 {
+			return 0, fmt.Errorf("--thread-id requires a positive integer, got %q", args[i+1])
+		}
+		return v, nil
+	}
+	return 0, nil
+}
+
 func parseOwnerUserIDFlag(args []string) string {
 	for i, a := range args {
 		if a == "--owner-user-id" && i+1 < len(args) {
@@ -242,15 +269,16 @@ func shortID(id string) string {
 func printCronUsage() error {
 	usage := []string{
 		"Usage:",
-		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
-		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
+		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
+		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
 		"  aurelia cron list [--chat-id <id>] [--owner-user-id <id>]",
 		"  aurelia cron del <job-id> [--owner-user-id <id>]",
 		"  aurelia cron pause <job-id> [--owner-user-id <id>]",
 		"  aurelia cron resume <job-id> [--owner-user-id <id>]",
 		"",
 		"del, pause and resume are scoped to the explicit --owner-user-id or the configured default owner.",
-		"Approval is granted only in a private Telegram chat: /cron review <full job id>.",
+		"Created jobs await activation on a Telegram card; private review with /cron review <full job id> still works.",
+		"--thread-id sets the delivery thread inside the target chat; it never grants approval.",
 		"CLI flags cannot approve a job; jobs without recorded review do not execute.",
 	}
 	fmt.Println(strings.Join(usage, "\n"))
