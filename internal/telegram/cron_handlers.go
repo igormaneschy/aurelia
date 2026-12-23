@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -70,6 +71,9 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 		}
 		jobID, err := h.service.AddOnceJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), grant)
 		if err != nil {
+			if errors.Is(err, cron.ErrOneShotRunAtInPast) {
+				return cronPastScheduleMessage, nil
+			}
 			return "", err
 		}
 		return fmt.Sprintf("Job pontual criado: `%s`. Revise em conversa privada com /cron review %s antes da execução.", jobID, jobID), nil

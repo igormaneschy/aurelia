@@ -151,10 +151,10 @@ func TestRunCronCLI_CannotApproveJobs(t *testing.T) {
 func TestRunCronCLI_ThreadIDIsPlacementOnly(t *testing.T) {
 	t.Setenv("AURELIA_HOME", t.TempDir())
 
-	// A past run time would make the job due if it were approved: proves the
-	// CLI job stays unapproved and out of the due queue despite placement.
-	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	if err := runCronCLI([]string{"once", past, "report", "--chat-id", "7", "--thread-id", "12", "--owner-user-id", "42"}); err != nil {
+	// The service rejects past one-shots (ErrOneShotRunAtInPast), so the job
+	// is created in the future; placement itself confers no approval.
+	future := time.Now().UTC().Add(time.Hour)
+	if err := runCronCLI([]string{"once", future.Format(time.RFC3339), "report", "--chat-id", "7", "--thread-id", "12", "--owner-user-id", "42"}); err != nil {
 		t.Fatalf("cron once: %v", err)
 	}
 	resolver, err := runtime.New()
@@ -180,6 +180,14 @@ func TestRunCronCLI_ThreadIDIsPlacementOnly(t *testing.T) {
 	}
 	if job.ApprovalRecorded {
 		t.Fatal("CLI job started approved")
+	}
+	// Backdate next_run_at through the store so the job is due by time:
+	// staying out of ListDueJobs then proves the approval gate, not the
+	// schedule.
+	past := time.Now().UTC().Add(-time.Hour)
+	job.NextRunAt = &past
+	if err := store.UpdateJob(context.Background(), job); err != nil {
+		t.Fatalf("backdate next_run_at: %v", err)
 	}
 	due, err := store.ListDueJobs(context.Background(), time.Now().UTC(), 10)
 	if err != nil {

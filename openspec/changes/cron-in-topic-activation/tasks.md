@@ -9,10 +9,10 @@
 
 ## 2. Parser fidelity and schedule validation
 
-- [ ] Match on a normalized copy but slice the task from the original text via a rune-offset map built during normalization (handling deletions and expansions) in `internal/telegram/cron_fast_parse.go`.
-- [ ] Require the stored task to be a literal substring of the message on the LLM path.
-- [ ] Add the Portuguese schedule formatter (common patterns, safe generic fallback, never raw cron in the main message).
-- [ ] Tests: accented task preserved byte-for-byte, non-substring LLM task rejected, formatter covers common patterns and falls back safely, invalid schedule rejected, ambiguous schedule creates no job, past one-shot schedule creates no job.
+- [x] Match on a normalized copy but slice the task from the original text via a rune-offset map built during normalization (handling deletions and expansions) in `internal/telegram/cron_fast_parse.go`.
+- [x] Require the stored task to be a literal substring of the message on the LLM path.
+- [x] Add the Portuguese schedule formatter (common patterns, safe generic fallback, never raw cron in the main message).
+- [x] Tests: accented task preserved byte-for-byte, non-substring LLM task rejected, formatter covers common patterns and falls back safely, invalid schedule rejected, ambiguous schedule creates no job, past one-shot schedule creates no job.
 
 ## 3. Presenter, direct creation, and Ativar
 

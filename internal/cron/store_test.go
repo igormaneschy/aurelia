@@ -401,3 +401,36 @@ func TestWithTx(t *testing.T) {
 		t.Fatal("expected error from WithTx")
 	}
 }
+
+func TestNewSQLiteCronStore_AppliesBusyTimeout(t *testing.T) {
+	store, err := NewSQLiteCronStore(filepath.Join(t.TempDir(), "pragma.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteCronStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	var busyTimeout int
+	if err := store.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d, want 5000 (the _pragma DSN form must apply it)", busyTimeout)
+	}
+
+	// WAL, synchronous and foreign_keys stay at driver defaults: applying
+	// them is a separate follow-up, so pin the unchanged state.
+	var journal string
+	if err := store.db.QueryRow(`PRAGMA journal_mode`).Scan(&journal); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if journal != "delete" {
+		t.Fatalf("journal_mode = %q, want driver default delete (unchanged)", journal)
+	}
+	var foreignKeys int
+	if err := store.db.QueryRow(`PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if foreignKeys != 0 {
+		t.Fatalf("foreign_keys = %d, want driver default 0 (unchanged)", foreignKeys)
+	}
+}

@@ -169,7 +169,7 @@ The system SHALL create a cron job from a scheduling request only when the sched
 - **THEN** the system SHALL create no job and SHALL ask the user to rephrase
 
 ### Requirement: Stored prompts preserve user fidelity
-The system SHALL store the user's scheduling prompt preserving its case, accents, paths, and URLs. Schedule parsing SHALL NOT rewrite the stored prompt by lowercasing or stripping accents. For the LLM parsing path, the stored task SHALL be a literal portion of the user's message.
+The system SHALL store the user's scheduling prompt preserving its case, accents, paths, and URLs. Schedule parsing SHALL NOT rewrite the stored prompt by lowercasing or stripping accents. For the LLM parsing path, the stored task SHALL be a literal portion of the user's message. A task that is not a whole-word portion, or made only of scheduling words, SHALL create no job; content beyond the scheduling vocabulary SHALL keep the job pending with Ativar.
 
 #### Scenario: Prompt with case, accents, path, and URL
 - **WHEN** the user schedules a task whose prompt contains uppercase letters, accented characters, a file path, and a URL
@@ -178,6 +178,11 @@ The system SHALL store the user's scheduling prompt preserving its case, accents
 #### Scenario: LLM-parsed task is not a literal portion
 - **WHEN** the LLM parsing path produces a stored task that is not a literal portion of the user's message
 - **THEN** the system SHALL create no job and SHALL ask the user to rephrase
+
+#### Scenario: Message holds content beyond the task
+- **WHEN** the LLM parsing path extracts a task but the message holds other meaningful words beyond the scheduling vocabulary, such as a negation or a second clause
+- **THEN** the created job SHALL stay pending with Ativar
+- **AND** the system SHALL NOT auto-approve the possibly truncated task as if it were complete
 
 #### Scenario: Confirmation shows the stored prompt
 - **WHEN** the system confirms a created job

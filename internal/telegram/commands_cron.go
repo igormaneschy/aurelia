@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -109,7 +110,19 @@ type cronCreateParsed struct {
 	CronExpr string `json:"cron_expr,omitempty"`
 	RunAt    string `json:"run_at,omitempty"`
 	Prompt   string `json:"prompt"`
+
+	// NeedsActivation marks a parse whose message held content beyond the
+	// scheduling vocabulary (a dropped negation, a second clause): the task
+	// may be incomplete, so the job must stay pending with Ativar and never
+	// be auto-approved. Set only by validateCronLLMParse; never accepted
+	// from LLM JSON.
+	NeedsActivation bool `json:"-"`
 }
+
+// cronTypeReject is the LLM's explicit signal that a schedule is ambiguous,
+// unparseable or in the past: the system creates no job and asks the user
+// to rephrase.
+const cronTypeReject = "reject"
 
 // fenceRe strips markdown code fences (with optional "json" language tag)
 // from LLM responses before JSON parsing.
@@ -126,6 +139,13 @@ func parseCronCreateResponse(raw string) (*cronCreateParsed, error) {
 	var parsed cronCreateParsed
 	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
 		return nil, fmt.Errorf("JSON parse error: %w", err)
+	}
+
+	// An explicit refusal (ambiguous, unparseable or past schedule) is a
+	// valid response shape, not a parse error; validateCronLLMParse turns
+	// it into the rephrase request.
+	if parsed.Type == cronTypeReject {
+		return &parsed, nil
 	}
 
 	if parsed.Prompt == "" {
@@ -159,7 +179,14 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 
 	// Fast path: try local regex parser before paying the LLM round-trip.
 	// Pass location-aware now so "tomorrow" and "today" use user-local days.
-	parsed := cronFastParse(text, now)
+	outcome := cronFastParse(text, now)
+	if outcome.rejected != "" {
+		// A recognized pattern with an unusable schedule (invalid or past):
+		// never fall back to the LLM and guess — the spec requires asking
+		// the user to rephrase instead.
+		return outcome.rejected, nil
+	}
+	parsed := outcome.parsed
 	if parsed == nil {
 		if bc.bridge == nil {
 			return "Processador não disponível para interpretar o agendamento.", nil
@@ -168,8 +195,8 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 		if err != nil {
 			return "Não consegui interpretar o agendamento. Tente algo como: \"agenda todo dia às 9h revisar emails\"", nil
 		}
-		if llmParsed == nil {
-			return "Não entendi o agendamento. Tente algo como: \"agenda todo dia às 9h revisar emails\"", nil
+		if msg := validateCronLLMParse(text, llmParsed, now, tzName); msg != "" {
+			return msg, nil
 		}
 		parsed = llmParsed
 	} else {
@@ -207,6 +234,12 @@ func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreatePars
 	}
 
 	if err != nil {
+		if errors.Is(err, cron.ErrOneShotRunAtInPast) {
+			// Defense in depth: the parsers reject past one-shots, but an
+			// LLM-produced run_at that slipped through must not create a
+			// dead job either.
+			return cronPastScheduleMessage, nil
+		}
 		return "", fmt.Errorf("falha ao criar agendamento: %w", err)
 	}
 
@@ -244,8 +277,9 @@ Rules:
 - cron_expr uses standard 5-field cron in the user's local timezone: minute hour day month weekday
 - run_at must be ISO 8601 with timezone offset %s unless the user explicitly specifies another timezone
 - prompt is the ACTION to perform, not the scheduling part
+- prompt MUST be copied verbatim from the user's message: the exact task words after the scheduling phrase, preserving case, accents, paths and URLs
 - If the user says "amanhã" or relative dates, calculate from current user-local time
-- If no time specified, default to 09:00 user-local time
+- If the schedule is ambiguous, unparseable, or in the past, respond with {"type":"reject"} — never guess a default time
 
 Examples:
 "agenda todo dia às 9h revisar emails" → {"type":"cron","cron_expr":"0 9 * * *","prompt":"revisar emails"}

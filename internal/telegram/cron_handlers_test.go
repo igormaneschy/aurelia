@@ -358,3 +358,17 @@ func TestCronCommandHandler_HandleText_AddRecurringWithCapabilityGrant(t *testin
 		t.Fatal("memory admin grant was not parsed")
 	}
 }
+
+func TestCronCommandHandler_HandleText_OncePastRunAt(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeCronCommandService{addErr: cron.ErrOneShotRunAtInPast}
+	handler := NewCronCommandHandler(svc)
+	reply, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron once "2020-01-01T09:00:00Z" "report"`, "")
+	if err != nil {
+		t.Fatalf("HandleText() error = %v", err)
+	}
+	if reply != cronPastScheduleMessage {
+		t.Fatalf("reply = %q, want %q", reply, cronPastScheduleMessage)
+	}
+}

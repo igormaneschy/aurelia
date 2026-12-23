@@ -58,12 +58,13 @@ func TestResumeCompletedOnceJobFails(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	past := time.Now().Add(-time.Hour).UTC()
-	svc := NewService(store, nil)
-	jobID, err := svc.CreateJob(ctx, CronJob{
-		OwnerUserID: "1", TargetChatID: 42, ScheduleType: "once",
-		RunAt: &past, Prompt: "one shot",
-	})
-	if err != nil {
+	// The service rejects past run_at at creation; the completed one-shot
+	// row this test needs is simulated via the store.
+	jobID := "completed-oneshot"
+	if err := store.CreateJob(ctx, CronJob{
+		ID: jobID, OwnerUserID: "1", TargetChatID: 42, ScheduleType: "once",
+		RunAt: &past, NextRunAt: &past, Active: true, Prompt: "one shot",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.Exec(`UPDATE cron_jobs SET active = 0, next_run_at = NULL WHERE id = ?`, jobID); err != nil {

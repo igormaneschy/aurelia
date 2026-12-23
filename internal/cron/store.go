@@ -13,7 +13,13 @@ type SQLiteCronStore struct {
 }
 
 func NewSQLiteCronStore(dbPath string) (*SQLiteCronStore, error) {
-	dsn := dbPath + "?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_foreign_keys=ON"
+	// modernc.org/sqlite v1.46.1 ignores the legacy pragma shorthand keys
+	// (?_busy_timeout=... etc.) in the DSN but honours the _pragma form.
+	// Only busy_timeout is applied: without it, two processes opening the
+	// same database at once fail with an immediate SQLITE_BUSY during
+	// initialize. WAL, synchronous and foreign_keys stay at driver
+	// defaults — enabling them is a separate operational follow-up.
+	dsn := dbPath + "?_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open cron sqlite store: %w", err)
@@ -21,19 +27,6 @@ func NewSQLiteCronStore(dbPath string) (*SQLiteCronStore, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
-
-	// modernc.org/sqlite v1.46.1 ignores the pragma shorthand keys in the DSN
-	// (verified: busy_timeout, journal_mode and foreign_keys all stay at their
-	// defaults), so apply the busy timeout explicitly. Without it, two
-	// processes opening the same database at once fail with an immediate
-	// SQLITE_BUSY during initialize. With MaxOpenConns(1) the pool keeps a
-	// single connection, so the session pragma persists for the store's
-	// lifetime. Enabling WAL or foreign keys is a separate operational
-	// decision and deliberately not part of this fix.
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("set cron database busy timeout: %w", err)
-	}
 
 	store := &SQLiteCronStore{db: db}
 	if err := store.initialize(); err != nil {

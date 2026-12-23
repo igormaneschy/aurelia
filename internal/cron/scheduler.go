@@ -258,6 +258,15 @@ func computeNextRun(expr string, after time.Time) (time.Time, error) {
 	return sched.Next(after), nil
 }
 
+// ValidateCronExpr reports whether expr is a schedulable cron expression
+// when interpreted in tzName from after onward. It reuses the scheduler's
+// own parser so callers can refuse an invented expression with a friendly
+// message instead of a raw command error.
+func ValidateCronExpr(expr string, after time.Time, tzName string) error {
+	_, err := computeNextRunInLocation(expr, after, tzName)
+	return err
+}
+
 // computeNextRunInLocation calculates the next run time for a cron expression
 // interpreted in the given timezone. Empty tzName means UTC.
 func computeNextRunInLocation(expr string, after time.Time, tzName string) (time.Time, error) {

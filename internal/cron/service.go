@@ -2,12 +2,19 @@ package cron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/igormaneschy/aurelia/pkg/idgen"
 )
+
+// ErrOneShotRunAtInPast indicates a one-shot job was scheduled at or before
+// the current time. Such a job could never run — approval refuses at and
+// after RunAt — so creation rejects it instead of storing a dead job. This
+// covers every creation path: Telegram, CLI and agent-driven.
+var ErrOneShotRunAtInPast = errors.New("one-shot run_at is in the past")
 
 type Service struct {
 	store Store
@@ -98,6 +105,9 @@ func (s *Service) prepareForCreate(job CronJob) (CronJob, error) {
 	case "once":
 		if job.RunAt == nil {
 			return CronJob{}, fmt.Errorf("run_at is required for once jobs")
+		}
+		if !job.RunAt.After(now) {
+			return CronJob{}, fmt.Errorf("%w: %s", ErrOneShotRunAtInPast, job.RunAt.Format(time.RFC3339))
 		}
 		job.NextRunAt = job.RunAt
 	default:

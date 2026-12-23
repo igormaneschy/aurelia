@@ -24,12 +24,15 @@ func TestUnapprovedOneShotDoesNotDispatchOrDisappear(t *testing.T) {
 
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	when := now.Add(-time.Minute)
-	service := NewService(store, staticClock{now: now})
-	jobID, err := service.CreateJob(ctx, CronJob{
-		OwnerUserID: "123", TargetChatID: 123, ScheduleType: "once",
-		RunAt: &when, Prompt: "Set cwd to " + t.TempDir() + ". Run: report",
-	})
-	if err != nil {
+	// A past-due one-shot row can only exist as pre-validation data now (the
+	// service rejects past run_at at creation); the scheduler must still not
+	// dispatch or lose it. Create via the store to simulate that legacy row.
+	jobID := "past-due-oneshot"
+	if err := store.CreateJob(ctx, CronJob{
+		ID: jobID, OwnerUserID: "123", TargetChatID: 123, ScheduleType: "once",
+		RunAt: &when, NextRunAt: &when, Active: true,
+		Prompt: "Set cwd to " + t.TempDir() + ". Run: report",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
