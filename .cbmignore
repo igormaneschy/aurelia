@@ -1,0 +1,7 @@
+# Generated bridge artifacts (codegraph index-only ignore).
+# bridge/bundle.js is the esbuild output; internal/bridge/bundle.ts and
+# internal/bridge/bundle.js are byte-identical copies made by `make bridge`
+# for Go embed/materialization. Canonical TypeScript sources live in bridge/*.ts.
+/bridge/bundle.js
+/internal/bridge/bundle.ts
+/internal/bridge/bundle.js
