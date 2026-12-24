@@ -68,6 +68,15 @@ function softDecision(rule, reason, enforced) {
 function softEnforced(mode, flag) {
   return flag && (mode || "block") === "block";
 }
+var SOFT_RULES = /* @__PURE__ */ new Set(["outside_cwd", "composition", "bash_allowlist", "unlisted_tool"]);
+function isSoftRule(rule) {
+  return rule !== void 0 && SOFT_RULES.has(rule);
+}
+function enforcementOf(decision) {
+  if (decision === "block") return "enforced";
+  if (decision === "would_block") return "recorded";
+  return void 0;
+}
 
 // tool-policy-map.ts
 var ENTRIES = {
@@ -429,6 +438,50 @@ function basename(path) {
 }
 function looksPathLike(text) {
   return text.includes("/") || text.startsWith("~");
+}
+var AUDIT_PROGRAMS = /* @__PURE__ */ new Set([
+  "go",
+  "npm",
+  "npx",
+  "git",
+  "make",
+  "ls",
+  "cat",
+  "grep",
+  "rg",
+  "find",
+  "sed",
+  "head",
+  "tail",
+  "wc",
+  "python3",
+  "node",
+  "jq",
+  "sqlite3",
+  "curl",
+  "wget",
+  "nc",
+  "ssh",
+  "scp",
+  "rsync",
+  "sftp",
+  "cp",
+  "mv",
+  "mkdir",
+  "touch",
+  "echo",
+  "printf",
+  "cd",
+  "awk",
+  "sh",
+  "bash",
+  "aurelia"
+]);
+function auditProgram(command) {
+  const programs = parseBash(command).segments.map((seg) => basename(commandWords(seg)[0]?.text ?? ""));
+  const known = programs.filter((name) => name !== "");
+  if (known.length === 0 || known.some((name) => !AUDIT_PROGRAMS.has(name))) return "other";
+  return known[0];
 }
 
 // tool-path.ts
@@ -2338,7 +2391,7 @@ function evaluatePathTool(toolName, rawPath, cfg, enforce, cronCLIPath) {
   }
   const outside = isWrite ? candidates : candidates.filter((p) => piReadableRelative(p, cwd) === void 0);
   if (cfg.cwd && hasPathOutsideCwd(outside, cfg)) {
-    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory", enforce);
+    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory; use a path inside the working directory", enforce);
   }
   return { decision: "allow" };
 }
@@ -2423,12 +2476,12 @@ function softBashDecision(command, cfg, enforce, cronCLIPath) {
   if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) return { decision: "allow", reason: "cron CLI scheduling allowed" };
   if (cronCLIPath && isAllowedReactCommand(command, cronCLIPath)) return { decision: "allow", reason: "telegram react allowed" };
   if (hasShellComposition(command) || bashQuotesUnbalanced(command)) {
-    return softDecision("composition", "shell composition" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+    return softDecision("composition", "shell composition; run one command per call, without &&, ||, ;, |, redirects or $( )", enforce);
   }
   if (matchesSafeGit(command)) return { decision: "allow", reason: "safe git command allowed" };
   if (matchesBuildOrTest(command)) return { decision: "allow", reason: "build/test command allowed" };
   if (cfg.profile === "execute_safe") {
-    return softDecision("bash_allowlist", "command not on allowlist" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+    return softDecision("bash_allowlist", "command not on allowlist; run one allowlisted command per call", enforce);
   }
   return { decision: "allow" };
 }
@@ -2456,7 +2509,7 @@ function evaluateToolPolicy(toolName, input, security, cronCLIPath, softRules = 
     case "url":
       return evaluateWebFetch(input);
     case "unlisted":
-      return softDecision("unlisted_tool", "unlisted tool", enforce);
+      return softDecision("unlisted_tool", "unlisted tool; use a listed tool", enforce);
     default:
       return { decision: "allow" };
   }
@@ -2514,6 +2567,9 @@ function auditLogPath() {
   const root = process.env.AURELIA_HOME?.trim() || join(homedir3(), ".aurelia");
   return join(root, "audit.log");
 }
+function enforcementLogPath() {
+  return join(dirname(auditLogPath()), "audit-enforcement.log");
+}
 function rotateAuditLogIfNeeded(path, incomingBytes) {
   try {
     if (!existsSync(path)) return;
@@ -2532,13 +2588,46 @@ function rotateAuditLogIfNeeded(path, incomingBytes) {
   } catch {
   }
 }
-function writeAuditFile(line) {
+function writeAuditFile(line, path) {
   try {
     if (serializedByteLength(line) > MAX_AUDIT_LINE_BYTES) return;
-    const path = auditLogPath();
     mkdirSync(dirname(path), { recursive: true, mode: 448 });
     rotateAuditLogIfNeeded(path, Buffer.byteLength(line));
     appendFileSync(path, line, { encoding: "utf8", mode: 384 });
+  } catch {
+  }
+}
+function homeRoots() {
+  const home = homedir3();
+  const roots = [home];
+  try {
+    const canonical2 = realpathSync2(home);
+    if (canonical2 !== home) roots.push(canonical2);
+  } catch {
+  }
+  return roots.filter((root) => root.length > 1).sort((a, b) => b.length - a.length);
+}
+function tildeHome(value) {
+  let out = value;
+  for (const root of homeRoots()) {
+    let at = out.indexOf(root);
+    while (at !== -1) {
+      const after = out.charAt(at + root.length);
+      if (after === "" || after === "/" || /[\s"']/.test(after)) out = out.slice(0, at) + "~" + out.slice(at + root.length);
+      at = out.indexOf(root, at + 1);
+    }
+  }
+  return out;
+}
+function writeAuditStderr(line) {
+  try {
+    process.stderr.write(line);
+  } catch {
+  }
+}
+function bestEffortLog(message) {
+  try {
+    redactedLog(message);
   } catch {
   }
 }
@@ -2546,7 +2635,7 @@ function logAudit(entry) {
   entry.timestamp = (/* @__PURE__ */ new Date()).toISOString();
   entry.redacted = true;
   const sanitizeAuditText = (value, maxRunes) => {
-    const redacted = redactAuditPath(redactSDKError(typeof value === "string" ? value : String(value ?? "")));
+    const redacted = tildeHome(redactAuditPath(redactSDKError(typeof value === "string" ? value : String(value ?? ""))));
     return truncateBridgeRunes(removeBridgeControls(redacted), maxRunes);
   };
   entry.decision = sanitizeAuditText(entry.decision, 64);
@@ -2556,6 +2645,10 @@ function logAudit(entry) {
   entry.cwd = sanitizeAuditText(entry.cwd, MAX_EVENT_VALUE_RUNES);
   entry.profile = sanitizeAuditText(entry.profile, 64);
   if (entry.agent_name) entry.agent_name = sanitizeAuditText(entry.agent_name, 128);
+  if (isSoftRule(entry.rule)) {
+    entry.cwd = "";
+    delete entry.agent_name;
+  }
   let serialized = JSON.stringify(entry);
   if (serializedByteLength(serialized) > MAX_AUDIT_LINE_BYTES) {
     serialized = JSON.stringify({
@@ -2563,13 +2656,21 @@ function logAudit(entry) {
       decision: entry.decision,
       tool_name: entry.tool_name,
       profile: entry.profile,
+      rule: entry.rule,
+      enforcement: entry.enforcement,
+      program: entry.program,
       redacted: true,
       audit_truncated: true
     });
   }
   const line = "[security] " + serialized + "\n";
-  process.stderr.write(line);
-  writeAuditFile(line);
+  writeAuditFile(line, auditLogPath());
+  if (entry.enforcement) writeAuditFile(line, enforcementLogPath());
+  writeAuditStderr(line);
+}
+function commandOf(args) {
+  const command = args?.command;
+  return typeof command === "string" ? command : "";
 }
 function installSecurityHook(agent, security, audit = logAudit, cronCLIPath, softRules = false) {
   const origBeforeToolCall = agent.beforeToolCall;
@@ -2579,25 +2680,31 @@ function installSecurityHook(agent, security, audit = logAudit, cronCLIPath, sof
   const { chat_id, agent_name, profile, cwd } = security;
   agent.beforeToolCall = async (ctx, signal) => {
     const decision = decideToolCall(ctx.toolCall.name, ctx.args, security, cronCLIPath, softRules);
-    audit({
-      decision: decision.decision,
-      tool_name: ctx.toolCall.name,
-      reason: decision.reason || "",
-      rule: decision.rule || "",
-      chat_id,
-      agent_name,
-      profile,
-      cwd,
-      redacted: true
-    });
+    try {
+      audit({
+        decision: decision.decision,
+        tool_name: ctx.toolCall.name,
+        reason: decision.reason || "",
+        rule: decision.rule || "",
+        enforcement: enforcementOf(decision.decision),
+        program: ctx.toolCall.name === "bash" ? auditProgram(commandOf(ctx.args)) : void 0,
+        chat_id,
+        agent_name,
+        profile,
+        cwd,
+        redacted: true
+      });
+    } catch (auditError) {
+      bestEffortLog("security: audit write failed: ".concat(auditError instanceof Error ? auditError.message : String(auditError)));
+    }
     if (decision.decision === "block") {
-      redactedLog("security block: tool=".concat(ctx.toolCall.name, " rule=").concat(decision.rule ?? "policy"));
+      bestEffortLog("security block: tool=".concat(ctx.toolCall.name, " rule=").concat(decision.rule ?? "policy"));
       return { block: true, reason: decision.reason };
     }
     try {
       return await origBeforeToolCall(ctx, signal);
     } catch (hookError) {
-      redactedLog(
+      bestEffortLog(
         "security: tool=".concat(ctx.toolCall.name, " extension hook threw, allowing: ").concat(hookError instanceof Error ? hookError.message : String(hookError))
       );
       return void 0;

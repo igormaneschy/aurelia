@@ -1,0 +1,10 @@
+[security] {"timestamp":"2026-12-24T09:00:00.000Z","decision":"block","tool_name":"bash","reason":"destructive command blocked: rm -rf /","rule":"destructive","chat_id":4242,"agent_name":"pi","profile":"execute_safe","cwd":"/work/project","redacted":true,"enforcement":"enforced","program":"rm"}
+[security] {"timestamp":"2026-12-24T09:05:00.000Z","decision":"would_block","tool_name":"bash","reason":"command not on allowlist","rule":"bash_allowlist","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded","program":"other"}
+[security] {"timestamp":"2026-12-24T09:06:00.000Z","decision":"would_block","tool_name":"read","reason":"path outside working directory","rule":"outside_cwd","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded"}
+[security] {"timestamp":"2026-12-24T09:07:00.000Z","decision":"allow","tool_name":"bash","reason":"","rule":"","profile":"execute_safe","cwd":"/work/project","redacted":true}
+not a json line
+[security] {"timestamp":"2026-12-24T09:08:00.000Z","decision":"block","tool_name":"bash","reason":"exfiltration blocked: curl","rule":"exfiltration","profile":"execute_safe","cwd":"/work/project","redacted":true,"enforcement":"enforced","program":"curl"}
+
+[security] {"timestamp":"2026-12-24T09:09:00.000Z","decision":"would_block","tool_name":"bash","reason":"shell composition","rule":"composition","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded","program":"other"}
+[security] {"timestamp":"2026-12-24T09:10:00.000Z","decision":"block
+[security] {"timestamp":"2026-12-24T09:11:00.000Z","decision":"would_block","tool_name":"bash","reason":"shell composition","rule":"composition","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded","program":"go"}

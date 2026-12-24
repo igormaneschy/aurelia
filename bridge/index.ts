@@ -1,7 +1,7 @@
 import { inPiAgentFolder, piReadableRelative } from "./pi-agent-paths";
-import { hardDecision, softDecision, softEnforced, type PolicyDecision } from "./tool-policy-stage";
+import { enforcementOf, hardDecision, isSoftRule, softDecision, softEnforced, type PolicyDecision } from "./tool-policy-stage";
 import { classOf, canonicalToolName } from "./tool-policy-map";
-import { bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
+import { auditProgram, bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
 import type { BashToken } from "./bash-policy";
 import { resolvePathInput, resolveToolPaths, type PathLookup } from "./tool-path";
 import { createInterface } from "node:readline";
@@ -1296,6 +1296,8 @@ export interface AuditEntry {
   profile: string;
   cwd: string;
   redacted: boolean;
+  enforcement?: "enforced" | "recorded";
+  program?: string;
 }
 
 export const DEFAULT_SENSITIVE_PATTERNS = [
@@ -1943,7 +1945,7 @@ function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContex
   // PI agent skills, context and prompts are read in place, not outside work.
   const outside = isWrite ? candidates : candidates.filter((p) => piReadableRelative(p, cwd) === undefined);
   if (cfg.cwd && hasPathOutsideCwd(outside, cfg)) {
-    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory", enforce);
+    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory; use a path inside the working directory", enforce);
   }
   return { decision: "allow" };
 }
@@ -2070,12 +2072,12 @@ function softBashDecision(command: string, cfg: SecurityContext, enforce: boolea
   if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) return { decision: "allow", reason: "cron CLI scheduling allowed" };
   if (cronCLIPath && isAllowedReactCommand(command, cronCLIPath)) return { decision: "allow", reason: "telegram react allowed" };
   if (hasShellComposition(command) || bashQuotesUnbalanced(command)) {
-    return softDecision("composition", "shell composition" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+    return softDecision("composition", "shell composition; run one command per call, without &&, ||, ;, |, redirects or $( )", enforce);
   }
   if (matchesSafeGit(command)) return { decision: "allow", reason: "safe git command allowed" };
   if (matchesBuildOrTest(command)) return { decision: "allow", reason: "build/test command allowed" };
   if (cfg.profile === "execute_safe") {
-    return softDecision("bash_allowlist", "command not on allowlist" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+    return softDecision("bash_allowlist", "command not on allowlist; run one allowlisted command per call", enforce);
   }
   return { decision: "allow" };
 }
@@ -2118,7 +2120,7 @@ export function evaluateToolPolicy(
     case "url":
       return evaluateWebFetch(input);
     case "unlisted":
-      return softDecision("unlisted_tool", "unlisted tool", enforce);
+      return softDecision("unlisted_tool", "unlisted tool; use a listed tool", enforce);
     default:
       return { decision: "allow" };
   }
@@ -2193,6 +2195,10 @@ function auditLogPath(): string {
   return join(root, "audit.log");
 }
 
+function enforcementLogPath(): string {
+  return join(dirname(auditLogPath()), "audit-enforcement.log");
+}
+
 function rotateAuditLogIfNeeded(path: string, incomingBytes: number): void {
   try {
     if (!existsSync(path)) return;
@@ -2213,15 +2219,61 @@ function rotateAuditLogIfNeeded(path: string, incomingBytes: number): void {
   }
 }
 
-function writeAuditFile(line: string): void {
+function writeAuditFile(line: string, path: string): void {
   try {
     if (serializedByteLength(line) > MAX_AUDIT_LINE_BYTES) return;
-    const path = auditLogPath();
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     rotateAuditLogIfNeeded(path, Buffer.byteLength(line));
     appendFileSync(path, line, { encoding: "utf8", mode: 0o600 });
   } catch {
     // Audit logging must never block tool execution.
+  }
+}
+
+// homeRoots lists the home folder as written and as its canonical target, longest first.
+function homeRoots(): string[] {
+  const home = homedir();
+  const roots = [home];
+  try {
+    const canonical = realpathSync(home);
+    if (canonical !== home) roots.push(canonical);
+  } catch {
+    // No canonical target: the written home folder is the only spelling to replace.
+  }
+  return roots.filter((root) => root.length > 1).sort((a, b) => b.length - a.length);
+}
+
+// tildeHome replaces each home folder prefix with ~. A match must end at a path boundary, so the
+// home /home/user never changes /home/user2.
+function tildeHome(value: string): string {
+  let out = value;
+  for (const root of homeRoots()) {
+    let at = out.indexOf(root);
+    while (at !== -1) {
+      const after = out.charAt(at + root.length);
+      if (after === "" || after === "/" || /[\s"']/.test(after)) out = out.slice(0, at) + "~" + out.slice(at + root.length);
+      at = out.indexOf(root, at + 1);
+    }
+  }
+  return out;
+}
+
+// writeAuditStderr mirrors one entry to stderr. The audit files are written first, so a broken
+// stderr (EPIPE) loses only the mirror and never rejects the hook.
+function writeAuditStderr(line: string): void {
+  try {
+    process.stderr.write(line);
+  } catch {
+    // The entry is already in the audit files; stderr is a mirror only.
+  }
+}
+
+// bestEffortLog reports a hook event on stderr without letting a broken stderr change the decision.
+function bestEffortLog(message: string): void {
+  try {
+    redactedLog(message);
+  } catch {
+    // stderr is a diagnostic mirror; the block or allow decision must not depend on it.
   }
 }
 
@@ -2233,7 +2285,7 @@ function logAudit(entry: AuditEntry): void {
   // Token redaction first, then path redaction, so both are caught.
   const sanitizeAuditText = (value: unknown, maxRunes: number): string => {
     // Path and credential redaction happen before control removal/truncation.
-    const redacted = redactAuditPath(redactSDKError(typeof value === "string" ? value : String(value ?? "")));
+    const redacted = tildeHome(redactAuditPath(redactSDKError(typeof value === "string" ? value : String(value ?? ""))));
     return truncateBridgeRunes(removeBridgeControls(redacted), maxRunes);
   };
   entry.decision = sanitizeAuditText(entry.decision, 64);
@@ -2243,6 +2295,11 @@ function logAudit(entry: AuditEntry): void {
   entry.cwd = sanitizeAuditText(entry.cwd, MAX_EVENT_VALUE_RUNES);
   entry.profile = sanitizeAuditText(entry.profile, 64);
   if (entry.agent_name) entry.agent_name = sanitizeAuditText(entry.agent_name, 128);
+  if (isSoftRule(entry.rule)) {
+    // A soft entry names no working directory or agent: both can identify a path or a user.
+    entry.cwd = "";
+    delete entry.agent_name;
+  }
   let serialized = JSON.stringify(entry);
   if (serializedByteLength(serialized) > MAX_AUDIT_LINE_BYTES) {
     // Never slice serialized JSON: that can create invalid durable output and
@@ -2253,13 +2310,17 @@ function logAudit(entry: AuditEntry): void {
       decision: entry.decision,
       tool_name: entry.tool_name,
       profile: entry.profile,
+      rule: entry.rule,
+      enforcement: entry.enforcement,
+      program: entry.program,
       redacted: true,
       audit_truncated: true,
     });
   }
   const line = "[security] " + serialized + "\n";
-  process.stderr.write(line);
-  writeAuditFile(line);
+  writeAuditFile(line, auditLogPath());
+  if (entry.enforcement) writeAuditFile(line, enforcementLogPath());
+  writeAuditStderr(line);
 }
 
 type BeforeToolCall = NonNullable<
@@ -2269,6 +2330,12 @@ type BeforeToolCall = NonNullable<
 // Install the policy wrapper after AgentSession has installed extension hooks.
 // The returned teardown restores that original hook exactly, so extensions keep
 // their own interception lifecycle when Aurelia releases a chat session.
+// commandOf reads the Bash command from the tool arguments, or "" when there is none.
+function commandOf(args: unknown): string {
+  const command = (args as { command?: unknown } | null | undefined)?.command;
+  return typeof command === "string" ? command : "";
+}
+
 export function installSecurityHook(
   agent: { beforeToolCall?: BeforeToolCall },
   security: SecurityContext,
@@ -2285,20 +2352,27 @@ export function installSecurityHook(
   agent.beforeToolCall = async (ctx, signal) => {
     const decision = decideToolCall(ctx.toolCall.name, ctx.args, security, cronCLIPath, softRules);
 
-    audit({
-      decision: decision.decision,
-      tool_name: ctx.toolCall.name,
-      reason: decision.reason || "",
-      rule: decision.rule || "",
-      chat_id,
-      agent_name,
-      profile,
-      cwd,
-      redacted: true,
-    });
+    try {
+      audit({
+        decision: decision.decision,
+        tool_name: ctx.toolCall.name,
+        reason: decision.reason || "",
+        rule: decision.rule || "",
+        enforcement: enforcementOf(decision.decision),
+        program: ctx.toolCall.name === "bash" ? auditProgram(commandOf(ctx.args)) : undefined,
+        chat_id,
+        agent_name,
+        profile,
+        cwd,
+        redacted: true,
+      });
+    } catch (auditError) {
+      // A failing audit sink must not change the decision: a block stays a block.
+      bestEffortLog(`security: audit write failed: ${auditError instanceof Error ? auditError.message : String(auditError)}`);
+    }
 
     if (decision.decision === "block") {
-      redactedLog(`security block: tool=${ctx.toolCall.name} rule=${decision.rule ?? "policy"}`);
+      bestEffortLog(`security block: tool=${ctx.toolCall.name} rule=${decision.rule ?? "policy"}`);
       return { block: true, reason: decision.reason };
     }
 
@@ -2307,7 +2381,7 @@ export function installSecurityHook(
     try {
       return await origBeforeToolCall(ctx, signal);
     } catch (hookError) {
-      redactedLog(
+      bestEffortLog(
         `security: tool=${ctx.toolCall.name} extension hook threw, allowing: ${
           hookError instanceof Error ? hookError.message : String(hookError)
         }`,

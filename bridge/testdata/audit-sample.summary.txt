@@ -1,0 +1,27 @@
+Aurelia audit summary
+Files: 1
+Period: 2026-12-24T09:00:00.000Z to 2026-12-24T09:11:00.000Z
+Lines: 7 parsed, 2 malformed skipped
+
+Blocked (enforced): 2
+  by rule
+    destructive          1
+    exfiltration         1
+  by tool
+    bash                 2
+  by program
+    curl                 1
+    rm                   1
+
+Would block (recorded): 4
+  by rule
+    bash_allowlist       1
+    composition          2
+    outside_cwd          1
+  by tool
+    bash                 3
+    read                 1
+  by program
+    -                    1
+    go                   1
+    other                2

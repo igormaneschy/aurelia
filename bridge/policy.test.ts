@@ -394,7 +394,7 @@ describe("reason redaction in policy decisions", () => {
     assert.strictEqual(r.decision, "block");
     // The Bearer token is redacted before being included in the reason.
     assert.doesNotMatch(r.reason ?? "", /ghp_abc123def456/);
-    assert.match(r.reason ?? "", /\[REDACTED\]/);
+    // A soft reason carries no command text, so the token is not in it at all.
   });
 
   it("does not leak JWT in fail-closed reason", () => {
@@ -403,7 +403,6 @@ describe("reason redaction in policy decisions", () => {
     assert.strictEqual(r.decision, "block");
     assert.match(r.reason ?? "", /not on allowlist/);
     assert.doesNotMatch(r.reason ?? "", /eyJhbGci/);
-    assert.match(r.reason ?? "", /\[JWT_REDACTED\]/);
   });
 
   it("does not leak API key in exfiltration reason", () => {
@@ -436,13 +435,13 @@ describe("reason redaction in policy decisions", () => {
     assert.strictEqual(r.decision, "block");
   });
 
-  it("redacts before truncation when API key is within first 120 chars", () => {
-    // Secret within the 120-char window must be redacted.
+  it("keeps an API key out of a soft reason", () => {
+    // A composed command is a soft violation; its reason is generic, so the key cannot appear in it.
     const cmd = `python -c "import os; key = 'sk-proj-abc123def4567890abcdef'; print(key)"`;
     const r = evalBash(cmd);
     assert.strictEqual(r.decision, "block");
     assert.doesNotMatch(r.reason ?? "", /sk-proj-abc123/);
-    assert.match(r.reason ?? "", /\[API_KEY_REDACTED\]|not on allowlist/);
+    assert.match(r.reason ?? "", /^shell composition; /);
   });
 
   it("redacts before truncation when secret would be sliced by early boundary", () => {

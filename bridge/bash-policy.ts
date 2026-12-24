@@ -384,3 +384,20 @@ function basename(path: string): string {
 function looksPathLike(text: string): boolean {
   return text.includes("/") || text.startsWith("~");
 }
+// AUDIT_PROGRAMS is the fixed list of programs an audit record may name. Any other program
+// is recorded as "other", so a private command name or a path never reaches the log.
+const AUDIT_PROGRAMS = new Set([
+  "go", "npm", "npx", "git", "make", "ls", "cat", "grep", "rg", "find", "sed", "head", "tail", "wc",
+  "python3", "node", "jq", "sqlite3", "curl", "wget", "nc", "ssh", "scp", "rsync", "sftp", "cp", "mv",
+  "mkdir", "touch", "echo", "printf", "cd", "awk", "sh", "bash", "aurelia",
+]);
+
+// auditProgram returns the program a Bash command runs, for the audit record: the command
+// word of each segment, after wrappers. A composed command records "other" when any segment
+// runs a program outside AUDIT_PROGRAMS.
+export function auditProgram(command: string): string {
+  const programs = parseBash(command).segments.map((seg) => basename(commandWords(seg)[0]?.text ?? ""));
+  const known = programs.filter((name) => name !== "");
+  if (known.length === 0 || known.some((name) => !AUDIT_PROGRAMS.has(name))) return "other";
+  return known[0];
+}
