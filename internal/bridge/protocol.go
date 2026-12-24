@@ -47,6 +47,9 @@ type RequestOptions struct {
 	UserID            int64             `json:"user_id,omitempty"`
 	StreamingBehavior string            `json:"streaming_behavior,omitempty"`
 	CronCLIPath       string            `json:"cron_cli_path,omitempty"`
+	// SoftRulesEnforced selects the policy stage for soft rules. It is a request
+	// option, not a SecurityContext field, so approval fingerprints do not change.
+	SoftRulesEnforced bool `json:"soft_rules_enforced,omitempty"`
 }
 
 // SessionStats holds PI session statistics returned by get-session-stats.

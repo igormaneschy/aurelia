@@ -29,6 +29,7 @@ type SecurityConfig struct {
 	AllowPrivilegedAgents  bool              `json:"allow_privileged"`    // allow privileged profile
 	SensitivePathPatterns  []string          `json:"sensitive_paths"`     // glob patterns for sensitive paths
 	AllowedOutsideCWDPaths []string          `json:"allowed_outside_cwd"` // exceptions to cwd boundary
+	SoftRulesEnforced      bool              `json:"soft_rules_enforced"` // false: soft rules are recorded, not enforced (stage 1)
 	BashRules              BashPolicy        `json:"bash_rules"`
 }
 

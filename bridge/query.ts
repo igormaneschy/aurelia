@@ -94,6 +94,7 @@ export interface QueryRuntimeDeps {
     session: PiAgentSession,
     security: SecurityContext,
     cronCLIPath?: string,
+    softRules?: boolean,
   ) => () => void;
   // Result telemetry and failure terminal.
   safeRequestID: (value: unknown) => string;

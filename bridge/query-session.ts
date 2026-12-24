@@ -35,6 +35,7 @@ export interface QueryChatOptions {
   allowed_tools?: string[];
   disallowed_tools?: string[];
   cron_cli_path?: string;
+  soft_rules_enforced?: boolean;
   images?: QueryPromptImage[];
   security?: SecurityContext;
 }
@@ -88,6 +89,7 @@ export interface QuerySessionContext {
     session: PiAgentSession,
     security: SecurityContext,
     cronCLIPath?: string,
+    softRules?: boolean,
   ) => () => void;
   readonly emitReq: (event: QuerySystemEvent) => void;
   /** Mirrors handleQuery's `session` local: set right after creation so
@@ -245,7 +247,7 @@ export async function publishQuerySession(
   // the extension runner. We wrap the existing hook to chain security before extensions.
   let unsubHook: (() => void) | undefined;
   if (ctx.options?.security?.enabled) {
-    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path);
+    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path, ctx.options.soft_rules_enforced);
   }
 
   // Store the chat session

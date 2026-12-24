@@ -125,6 +125,7 @@ func bootstrapApp() (*app, error) {
 	}
 
 	br := setupBridge()
+	applyBridgeSecurity(br, cfg.SecurityConfig)
 	// Restrict bridge env to essential vars + known provider API keys.
 	// AURELIA_HOME lets the agent's cron CLI resolve the same instance root as the daemon.
 	br.SetEnvAllowlist(bridge.AllowlistEnv(append(knownProviderEnvVars(cfg), "AURELIA_HOME")...))
@@ -352,6 +353,13 @@ func bootstrapApp() (*app, error) {
 }
 
 // setupBridge creates the Bridge, ensuring ~/.aurelia/bridge/ is bootstrapped.
+// applyBridgeSecurity sets the policy stage on the bridge that chat, cron and the TUI
+// share. It runs where the bridge is created, so no early return in cron wiring can
+// leave the stage unset.
+func applyBridgeSecurity(br *bridge.Bridge, sec security.SecurityConfig) {
+	br.SetSoftRulesEnforced(sec.SoftRulesEnforced)
+}
+
 func setupBridge() *bridge.Bridge {
 	home, _ := os.UserHomeDir()
 	aureliBridgeDir := filepath.Join(home, ".aurelia", "bridge")

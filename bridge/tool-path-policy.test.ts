@@ -6,6 +6,17 @@ import assert from "node:assert";
 import { evaluateToolPolicy, DEFAULT_SENSITIVE_PATTERNS } from "./index.ts";
 import type { SecurityContext } from "./index.ts";
 
+// The cases below describe the enforce stage (soft rules block). Record-stage
+// behaviour is covered by tool-policy-enforcement.test.ts and bash-policy.test.ts.
+function evaluateToolPolicyEnforced(
+  toolName: string,
+  input: Record<string, unknown>,
+  security: Parameters<typeof evaluateToolPolicy>[2],
+  cronCLIPath?: string,
+): ReturnType<typeof evaluateToolPolicy> {
+  return evaluateToolPolicy(toolName, input, security, cronCLIPath, true);
+}
+
 const CWD = "/home/user/project";
 const CLI = "/home/user/project/bin/aurelia";
 const PATH_TOOLS = ["Read", "Write", "Edit", "Grep", "Glob", "LS"];
@@ -23,7 +34,7 @@ function ctx(overrides: Partial<SecurityContext> = {}): SecurityContext {
 }
 
 function decide(tool: string, path: string, c: SecurityContext = ctx(), cli?: string): string {
-  return evaluateToolPolicy(tool, { path }, c, cli).decision;
+  return evaluateToolPolicyEnforced(tool, { path }, c, cli).decision;
 }
 
 describe("file:// targets are judged by the path the SDK opens", () => {
@@ -42,7 +53,7 @@ describe("file:// targets are judged by the path the SDK opens", () => {
     assert.equal(decide("Read", "file:///home/user/project/.aurelia%2Fconfig/app.json"), "block");
   });
   it("Read blocks a malformed file URL with a clear reason", () => {
-    const d = evaluateToolPolicy("Read", { path: "file://%zz/notes.md" }, ctx());
+    const d = evaluateToolPolicyEnforced("Read", { path: "file://%zz/notes.md" }, ctx());
     assert.equal(d.decision, "block");
     assert.match(d.reason ?? "", /cannot resolve path/);
   });
@@ -124,10 +135,10 @@ describe("ordinary paths keep their decisions", () => {
       assert.equal(decide(tool, path), expected);
     });
   }
-  it("warn mode turns an outside Read into a warning allow", () => {
-    const d = evaluateToolPolicy("Read", { path: "/etc/passwd" }, ctx({ mode: "warn" }));
-    assert.equal(d.decision, "allow");
-    assert.match(d.reason ?? "", /^\[WARN\] /);
+  it("warn mode records an outside Read instead of blocking it", () => {
+    const d = evaluateToolPolicyEnforced("Read", { path: "/etc/passwd" }, ctx({ mode: "warn" }));
+    assert.equal(d.decision, "would_block");
+    assert.equal(d.rule, "outside_cwd");
   });
   it("warn mode still blocks a sensitive Write", () => {
     assert.equal(decide("Write", ".env", ctx({ mode: "warn" })), "block");
@@ -196,7 +207,7 @@ describe("a filesystem error while checking the granted CLI is a refusal with a 
   const longName = "a".repeat(300);
   for (const mode of ["block", "warn"] as const) {
     it(`${mode} mode refuses the write with a reason instead of throwing`, () => {
-      const d = evaluateToolPolicy(
+      const d = evaluateToolPolicyEnforced(
         "Write",
         { path: join(root, longName) },
         ctx({ cwd: root, mode }),

@@ -1,3 +1,8 @@
+import { inPiAgentFolder, piReadableRelative } from "./pi-agent-paths";
+import { hardDecision, softDecision, softEnforced, type PolicyDecision } from "./tool-policy-stage";
+import { classOf, canonicalToolName } from "./tool-policy-map";
+import { bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
+import type { BashToken } from "./bash-policy";
 import { resolvePathInput, resolveToolPaths, type PathLookup } from "./tool-path";
 import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync, truncateSync } from "node:fs";
@@ -63,6 +68,7 @@ interface RequestOptions {
   // Absolute daemon CLI path for the cron scheduling grant. It sits outside
   // SecurityContext, so it never enters the cron approval fingerprint.
   cron_cli_path?: string;
+  soft_rules_enforced?: boolean;
   security?: SecurityContext;
   chat_id?: number;
   thread_id?: number;
@@ -1276,17 +1282,14 @@ export function translateAllowedTools(
 
 // ── Security Policy Evaluation ──────────────────────────────────────────────
 
-export interface PolicyDecision {
-  decision: "allow" | "block" | "rewrite";
-  reason?: string;
-  input?: Record<string, unknown>;
-}
+export type { PolicyDecision } from "./tool-policy-stage";
 
 export interface AuditEntry {
   timestamp?: string;
   decision: string;
   tool_name: string;
   reason: string;
+  rule?: string;
   chat_id?: number;
   thread_id?: number;
   agent_name?: string;
@@ -1303,20 +1306,24 @@ export const DEFAULT_SENSITIVE_PATTERNS = [
   ".ssh/*", ".pi/*", ".aurelia/config/*", ".notebooklm/*", ".git/config",
 ];
 
-function matchesGlob(pattern: string, name: string): boolean {
-  // Convert simple glob pattern to regex.
-  const regexStr = "^" + pattern
-    .replace(/\./g, "\\.")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".")
-    + "$";
+// Compiled glob patterns are cached: every token of a command is matched against
+// every pattern, so compiling per call dominates long commands.
+const globRegexes = new Map<string, RegExp | null>();
+
+function compileGlob(pattern: string): RegExp | null {
+  const regexStr = "^" + pattern.replace(/\./g, "\\.").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
   try {
-    return new RegExp(regexStr).test(name);
+    return new RegExp(regexStr, "i");
   } catch {
-    return false;
+    return null;
   }
 }
 
+function matchesGlob(pattern: string, name: string): boolean {
+  if (!globRegexes.has(pattern)) globRegexes.set(pattern, compileGlob(pattern));
+  const re = globRegexes.get(pattern);
+  return re !== null && re !== undefined && re.test(name);
+}
 export function isSensitivePath(path: string, patterns: string[]): boolean {
   const clean = path.replace(/\\/g, "/");
   const parts = clean.split("/");
@@ -1328,9 +1335,17 @@ export function isSensitivePath(path: string, patterns: string[]): boolean {
   }
 
   // Check for known sensitive directories anywhere in the path.
-  if (inSensitiveDir(clean, SENSITIVE_DIRS)) return true;
+  // The directory itself counts (`.ssh` with no trailing slash), in any case.
+  if (inSensitiveDir(clean.toLowerCase() + "/", SENSITIVE_DIRS)) return true;
 
   return false;
+}
+
+// recursiveAfter reports whether a -r flag follows the first occurrence of command. One
+// indexOf scan: a regex such as /chmod.*-r/ rescans the rest of a long command for each match.
+function recursiveAfter(lower: string, command: string): boolean {
+  const at = lower.indexOf(command);
+  return at !== -1 && lower.indexOf("-r", at + command.length) !== -1;
 }
 
 export function isDestructiveCommand(command: string): boolean {
@@ -1348,14 +1363,14 @@ export function isDestructiveCommand(command: string): boolean {
   if (/^sudo\s/.test(lower)) return true;
 
   // chmod -R on system paths.
-  if (/chmod.*-r/i.test(lower)) {
+  if (recursiveAfter(lower, "chmod")) {
     for (const bad of ["/ ", "/etc", "/usr", "/bin", "/lib"]) {
       if (lower.includes(bad)) return true;
     }
   }
 
   // chown -R.
-  if (/chown.*-r/i.test(lower)) return true;
+  if (recursiveAfter(lower, "chown")) return true;
 
   // dd with of= (disk destroyer).
   if (/^dd\s/.test(lower) && /of=/.test(lower)) return true;
@@ -1387,12 +1402,19 @@ export function isExfiltrationCommand(command: string): boolean {
   return suspicious.some((s) => lower.includes(s));
 }
 
+// echoesSecretVariable is true when echo names a variable whose name looks like a
+// credential. Other variables, such as $HOME or $PATH, are not env access.
+function echoesSecretVariable(command: string): boolean {
+  const names = [...command.matchAll(/echo\s+["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return names.some((name) => /TOKEN|KEY|SECRET|PASS|CREDENTIAL|AUTH/i.test(name));
+}
+
 export function matchesEnvAccess(command: string): boolean {
   const lower = command.trim().toLowerCase();
-  if (/^env$/.test(lower) || /^printenv/.test(lower) || /^export($|\s)/.test(lower)) return true;
+  if (/^env$/.test(lower) || /^printenv/.test(lower) || /^export(\s+-p)?\s*$/.test(lower)) return true;
   if (lower.includes(".aurelia/config")) return true;
   if (lower.includes(".notebooklm")) return true;
-  if (/echo\s+\$/.test(lower) || /echo \${/.test(lower)) return true;
+  if (echoesSecretVariable(command)) return true;
   if (lower.includes("cat ~/.aurelia")) return true;
   return false;
 }
@@ -1661,6 +1683,10 @@ function isBlockedWebFetchURL(
     if (octets[0] === 169 && octets[1] === 254) {
       return { blocked: true, reason: "URL targets link-local address" };
     }
+    // 100.64.0.0/10 — shared address space (carrier NAT, Tailscale).
+    if (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) {
+      return { blocked: true, reason: "URL targets shared address space" };
+    }
     // 10.0.0.0/8 — private.
     if (octets[0] === 10) {
       return { blocked: true, reason: "URL targets private IP address" };
@@ -1697,6 +1723,11 @@ function isBlockedWebFetchURL(
     // ::1 — loopback.
     if (ipv6 === "::1" || ipv6 === "0:0:0:0:0:0:0:1") {
       return { blocked: true, reason: "URL targets loopback address" };
+    }
+
+    // fe80::/10 — link-local.
+    if (/^fe[89ab]/.test(ipv6)) {
+      return { blocked: true, reason: "URL targets link-local address" };
     }
 
     // fc00::/7 — unique local address (ULA).
@@ -1815,6 +1846,28 @@ function isSensitiveResolved(absolute: string, cwd: string, patterns: string[]):
 function hasSensitivePath(rawPath: string, candidates: string[], cwd: string, patterns: string[]): boolean {
   return isSensitivePath(rawPath, patterns) || candidates.some((p) => isSensitiveResolved(p, cwd, patterns));
 }
+// sensitiveInPiArea judges a PI agent skill, context, prompt or AGENTS.md file by
+// name only: the folder is the agent's own, not the sensitive .pi tree.
+function sensitiveInPiArea(rel: string, patterns: string[]): boolean {
+  return isSensitivePath(rel, patterns) || PI_CREDENTIAL_FILES.includes(basename(rel));
+}
+
+// readSensitive judges one resolved path a read-only tool opens. Paths in the PI
+// agent folders use the name rule; every other path uses the full rule.
+function readSensitive(path: string, cwd: string, patterns: string[]): boolean {
+  const rel = piReadableRelative(path, cwd);
+  if (rel !== undefined) return sensitiveInPiArea(rel, patterns);
+  return isSensitiveResolved(path, cwd, patterns);
+}
+
+// bashTokenSensitive judges one Bash word. Inside the PI agent folders the name rule
+// applies to the word and to the canonical target of its symlink.
+function bashTokenSensitive(token: string, cwd: string, patterns: string[]): boolean {
+  const resolved = resolvePathInput(token, cwd);
+  if (piReadableRelative(resolved, cwd) === undefined) return isSensitivePath(token, patterns);
+  return readSensitive(resolved, cwd, patterns) || readSensitive(canonicalOrSelf(resolved), cwd, patterns);
+}
+
 type CLICheck = { targeted: boolean } | { error: string };
 
 // checkGrantedCLI reports whether a write candidate is the granted daemon binary.
@@ -1833,54 +1886,218 @@ function checkGrantedCLI(candidates: string[], cronCLIPath: string, cwd: string)
 function grantedCLIRefusal(rawPath: string, candidates: string[], cronCLIPath: string, cwd: string): PolicyDecision | undefined {
   const check = checkGrantedCLI(candidates, cronCLIPath, cwd);
   if ("error" in check) {
-    return { decision: "block", reason: `cannot verify that ${rawPath} is not the cron CLI: ${check.error}` };
+    return hardDecision("daemon_binary", `cannot verify that ${rawPath} is not the cron CLI: ${check.error}`);
   }
-  if (check.targeted) return { decision: "block", reason: `write to the cron CLI path blocked: ${rawPath}` };
+  if (check.targeted) return hardDecision("daemon_binary", `write to the cron CLI path blocked: ${rawPath}`);
   return undefined;
 }
 
+interface PathJob {
+  isWrite: boolean;
+  rawPath: string;
+  lexical: string[];
+  canonical: string[];
+  cwd: string;
+  patterns: string[];
+}
+
+// pathSensitive decides whether the path a tool opens is sensitive. A write is judged
+// in full. A read judges the raw argument (unless it resolves into a PI agent folder),
+// each resolved path, and each canonical target.
+function pathSensitive(job: PathJob): boolean {
+  if (job.isWrite) {
+    return (
+      hasSensitivePath(job.rawPath, job.canonical, canonicalOrSelf(job.cwd), job.patterns) ||
+      job.lexical.some(inPiAgentFolder) ||
+      job.canonical.some(inPiAgentFolder)
+    );
+  }
+  const inAgentFolder = job.lexical.some((p) => piReadableRelative(p, job.cwd) !== undefined);
+  const cwdCanon = canonicalOrSelf(job.cwd);
+  return (
+    (!inAgentFolder && isSensitivePath(job.rawPath, job.patterns)) ||
+    job.lexical.some((p) => readSensitive(p, job.cwd, job.patterns)) ||
+    job.canonical.some((c) => readSensitive(c, cwdCanon, job.patterns))
+  );
+}
 // evaluatePathTool judges every path the SDK tool may open: the raw argument and
 // each resolved candidate. Any blocked candidate blocks the call.
-function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContext, cronCLIPath?: string): PolicyDecision {
+function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContext, enforce: boolean, cronCLIPath?: string): PolicyDecision {
   const isWrite = toolName === "Write" || toolName === "Edit";
-  const mode = cfg.mode || "block";
   const cwd = cfg.cwd || process.cwd();
   const resolution = resolveToolPaths(rawPath, cwd, PATH_LOOKUP[toolName] ?? "variants");
-  if ("error" in resolution) return { decision: "block", reason: resolution.error };
-  const candidates = resolution.paths;
-  const refuse = (reason: string): PolicyDecision =>
-    mode === "warn" ? { decision: "allow", reason: "[WARN] " + reason } : { decision: "block", reason };
-
-  // The granted binary is never writable, in warn mode too.
+  if ("error" in resolution) return hardDecision("path_unresolved", resolution.error);
+  // Judged on canonical locations only, so a symlink in cwd cannot hide its target.
+  const candidates = [...new Set(resolution.paths.map(canonicalOrSelf))];
+  // The granted binary is never writable, in every mode and stage.
   if (isWrite && cronCLIPath) {
     const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
     if (refusal) return refusal;
   }
-
+  // Hard: a sensitive path blocks in every mode, even when it is also outside cwd.
   const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-  if (hasSensitivePath(rawPath, candidates, cwd, patterns)) {
-    if (isWrite) return { decision: "block", reason: `write to sensitive path blocked: ${rawPath}` };
-    return refuse(`access to sensitive path blocked: ${rawPath}`);
+  if (pathSensitive({ isWrite, rawPath, lexical: resolution.paths, canonical: candidates, cwd, patterns })) {
+    return hardDecision("sensitive_path", (isWrite ? "write to" : "access to") + " sensitive path blocked: " + rawPath);
   }
-  if (cfg.cwd && hasPathOutsideCwd([rawPath, ...candidates], cfg)) {
-    return refuse(`${isWrite ? "write to path" : "path"} outside working directory: ${rawPath}`);
+  // Soft: outside cwd is recorded in the record stage.
+  // PI agent skills, context and prompts are read in place, not outside work.
+  const outside = isWrite ? candidates : candidates.filter((p) => piReadableRelative(p, cwd) === undefined);
+  if (cfg.cwd && hasPathOutsideCwd(outside, cfg)) {
+    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory", enforce);
   }
   return { decision: "allow" };
 }
 
-function hasPathOutsideCwd(paths: string[], cfg: SecurityContext): boolean {
-  const allowed = cfg.allowed_outside_cwd || [];
-  return paths.some((p) => !isPathInsideCwd(p, cfg.cwd, allowed));
+// canonicalOrSelf resolves symlinks (macOS /tmp and /etc are links). A candidate
+// that cannot be canonicalized keeps its resolved spelling.
+function canonicalOrSelf(path: string): string {
+  try {
+    return canonicalPath(path);
+  } catch {
+    return path;
+  }
 }
 
+// hasPathOutsideCwd compares canonical candidates with canonical cwd and allowlist
+// entries, so a symlinked cwd or allowlist entry is judged on the real location.
+function hasPathOutsideCwd(paths: string[], cfg: SecurityContext): boolean {
+  const cwd = canonicalOrSelf(cfg.cwd);
+  const allowed = (cfg.allowed_outside_cwd || []).map((entry) => canonicalOrSelf(resolvePathInput(entry, cfg.cwd)));
+  return paths.some((p) => !isPathInsideCwd(canonicalOrSelf(p), cwd, allowed));
+}
+
+// SYSTEM_TARGET matches the home directory and the system roots, in any spelling
+// the judged text uses (lowercased).
+const SYSTEM_TARGET = /^(\/\*?|\/(etc|usr|bin|lib|home|root|var)\/?|~\/?|\$home\/?|\$\{home\}\/?)$/;
+
+// isRecursiveSystemRemoval: rm with a recursive flag (-r, -R, -rf, -r -f, --recursive)
+// aimed at the home directory or a system root.
+function isRecursiveSystemRemoval(text: string): boolean {
+  const words = text.trim().toLowerCase().split(/\s+/);
+  if (words[0] !== "rm") return false;
+  const recursive = words.some((w) => /^-[a-z]*r[a-z]*$/.test(w) || w === "--recursive");
+  return recursive && words.slice(1).some((w) => !w.startsWith("-") && SYSTEM_TARGET.test(w));
+}
+// withBasenameHead replaces a path on the command word with its basename, so /bin/rm and rm
+// are judged alike by the command-anchored rules.
+function withBasenameHead(raw: string): string {
+  return raw.trimStart().replace(/^\S*\//, "");
+}
+
+// hardBashRule applies the existing command rules to one command or segment.
+function hardBashRule(raw: string): { code: string; reason: string } | undefined {
+  const text = withBasenameHead(raw);
+  const excerpt = (prefix: string) => prefix + ": " + redactedCommandExcerpt(text, 80);
+  if (isDestructiveCommand(text) || isRecursiveSystemRemoval(text)) {
+    return { code: "destructive", reason: excerpt("destructive command blocked") };
+  }
+  if (isExfiltrationCommand(text)) return { code: "exfiltration", reason: excerpt("exfiltration blocked") };
+  if (matchesEnvAccess(text)) return { code: "env_access", reason: "environment access blocked: command reads env vars or secrets" };
+  if (isDangerousGit(text)) return { code: "dangerous_git", reason: "dangerous git operation blocked" };
+  if (/^make(\s|$)/.test(text) && !isSafeMakeCommand(text)) return { code: "unsafe_make", reason: excerpt("unsafe make blocked") };
+  return undefined;
+}
+
+// hardBashViolation applies the hard rules to lexed text, never to the raw command
+// (except when quoting is unbalanced). Each segment is judged whole and after its
+// wrappers, and the pipeline is judged as one text, so exfiltration split across
+// segments is still seen. Nested shells are checked to a depth cap.
+function hardBashViolation(command: string, cfg: SecurityContext, cronCLIPath?: string, depth = 0): PolicyDecision | undefined {
+  const { segments, unbalanced } = parseBash(command);
+  const texts = judgedTexts(command, segments, unbalanced);
+  const hard = texts.map(hardBashRule).find((h) => h !== undefined);
+  if (hard) return hardDecision(hard.code, hard.reason);
+  if (texts.some((text) => /^git\s/.test(text.trim()) && gitHasSensitiveArgs(text))) {
+    return hardDecision("git_sensitive_args", "git sensitive args blocked");
+  }
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  const cwd = cfg.cwd || process.cwd();
+  const token = bashHardViolation(command, cronCLIPath, (t) => bashTokenSensitive(t, cwd, patterns));
+  if (token) return hardDecision(token.rule, token.reason);
+  return nestedShellViolation(command, cfg, cronCLIPath, depth);
+}
+
+// judgedTexts lists the texts the command rules judge: the pipeline, each segment and
+// each segment after its wrappers. The raw command is added only when quoting is unbalanced.
+function judgedTexts(command: string, segments: BashToken[][], unbalanced: boolean): string[] {
+  const texts = [segments.map((seg) => joinJudged(seg)).join(" | ")];
+  for (const seg of segments) texts.push(joinJudged(seg), joinJudged(commandWords(seg)));
+  if (unbalanced) texts.push(command);
+  return [...new Set(texts)];
+}
+
+// joinJudged renders a segment for the command rules. Arguments of network tools keep
+// their quoted values, so a credential inside quotes is still judged.
+function joinJudged(words: BashToken[]): string {
+  const network = NETWORK_TOOLS.has(basename(commandWords(words)[0]?.text ?? ""));
+  return words.map((t) => (network ? t.text : t.judged)).join(" ");
+}
+
+const NETWORK_TOOLS = new Set(["curl", "wget", "nc", "ncat", "scp", "rsync", "ssh", "sftp"]);
+
+// MAX_NESTED_SHELL_DEPTH bounds how many shells deep a command is checked. A payload
+// deeper than this is blocked, not trusted.
+const MAX_NESTED_SHELL_DEPTH = 3;
+
+// nestedShellViolation checks bash -c, sh -c, eval and $( ) bodies as commands of
+// their own, one level deeper each time.
+function nestedShellViolation(
+  command: string,
+  cfg: SecurityContext,
+  cronCLIPath: string | undefined,
+  depth: number,
+): PolicyDecision | undefined {
+  for (const payload of nestedCommands(parseBash(command).segments)) {
+    if (depth >= MAX_NESTED_SHELL_DEPTH) {
+      return hardDecision("nested_shell", `nested shell command deeper than ${MAX_NESTED_SHELL_DEPTH} levels blocked`);
+    }
+    const hit = hardBashViolation(payload, cfg, cronCLIPath, depth + 1);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+function evaluateBash(input: Record<string, unknown>, cfg: SecurityContext, enforce: boolean, cronCLIPath?: string): PolicyDecision {
+  const command = (input.command as string) || "";
+  if (!command) return { decision: "allow" };
+  const hard = hardBashViolation(command, cfg, cronCLIPath);
+  if (hard) return hard;
+  return softBashDecision(command, cfg, enforce, cronCLIPath);
+}
+
+// softBashDecision runs after the hard rules. Grants come first, then the
+// soft rules that are recorded in stage 1.
+function softBashDecision(command: string, cfg: SecurityContext, enforce: boolean, cronCLIPath?: string): PolicyDecision {
+  if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) return { decision: "allow", reason: "cron CLI scheduling allowed" };
+  if (cronCLIPath && isAllowedReactCommand(command, cronCLIPath)) return { decision: "allow", reason: "telegram react allowed" };
+  if (hasShellComposition(command) || bashQuotesUnbalanced(command)) {
+    return softDecision("composition", "shell composition" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+  }
+  if (matchesSafeGit(command)) return { decision: "allow", reason: "safe git command allowed" };
+  if (matchesBuildOrTest(command)) return { decision: "allow", reason: "build/test command allowed" };
+  if (cfg.profile === "execute_safe") {
+    return softDecision("bash_allowlist", "command not on allowlist" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+  }
+  return { decision: "allow" };
+}
+
+function evaluateWebFetch(input: Record<string, unknown>): PolicyDecision {
+  const url = (input.url as string) || "";
+  if (!url) return hardDecision("url_missing", "WebFetch blocked: no URL provided");
+  const check = isBlockedWebFetchURL(url);
+  if (check.blocked) return hardDecision("private_url", "WebFetch blocked: " + check.reason);
+  return { decision: "allow" };
+}
+
+// evaluateToolPolicy judges one tool call. It switches on the policy class from
+// tool-policy-map, so SDK lowercase names and configured names are judged alike.
 export function evaluateToolPolicy(
   toolName: string,
   input: Record<string, unknown>,
   security: SecurityContext,
   cronCLIPath?: string,
+  softRules = false,
 ): PolicyDecision {
   const cfg = security;
-  const mode = cfg.mode || "block";
   // Cron MCP gating runs before the privileged bypass: an approved MCP server
   // allowlist is a per-job grant, not a profile privilege.
   if (
@@ -1892,129 +2109,16 @@ export function evaluateToolPolicy(
   if (cfg.profile === "privileged") {
     return { decision: "allow", reason: "privileged profile bypass" };
   }
-
-  switch (toolName) {
-    case "Read":
-    case "Grep":
-    case "Glob":
-    case "LS":
-    case "Write":
-    case "Edit": {
-      const path = (input.path as string) || "";
-      if (!path) return { decision: "allow" };
-      return evaluatePathTool(toolName, path, cfg, cronCLIPath);
-    }
-    case "Bash": {
-      const command = (input.command as string) || "";
-      if (!command) return { decision: "allow" };
-
-      // Security-critical checks run FIRST, before any broad allowlist,
-      // so destructive/exfil patterns cannot hide behind build/test matches.
-      //
-      // 1. Destructive commands (rm -rf /, sudo, mkfs, etc.)
-      if (isDestructiveCommand(command)) {
-        const reason = `destructive command blocked: ${redactedCommandExcerpt(command, 80)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 2. Exfiltration (network tools reading sensitive files)
-      if (isExfiltrationCommand(command)) {
-        const reason = `exfiltration blocked: ${redactedCommandExcerpt(command, 80)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 3. Environment access (env, printenv, secret patterns)
-      if (matchesEnvAccess(command)) {
-        const reason = "environment access blocked: command reads env vars or secrets";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 4. Dangerous git operations
-      if (isDangerousGit(command)) {
-        const reason = "dangerous git operation blocked";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 5. Unsafe make commands — blocked explicitly so they don't fall
-      // through to the default allow below. Safe make commands (check-only
-      // build/test targets, no metacharacters) pass through to build/test.
-      if (/^make(\s|$)/.test(command) && !isSafeMakeCommand(command)) {
-        const reason = `unsafe make blocked: ${redactedCommandExcerpt(command, 80)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 5a. The one scheduling command the daemon grants: add or once through the
-      //     daemon's own CLI at the exact path the daemon supplied. It runs after
-      //     the destructive checks above and before composition, so every other
-      //     rule still applies, and an unset path allows nothing.
-      if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) {
-        return { decision: "allow", reason: "cron CLI scheduling allowed" };
-      }
-
-      // 6. Shell composition check — deny multi-command composition (&&, ||,
-      //    ;, |, backticks, $(, >, <, \n) BEFORE safe git/build/test matching.
-      //    This prevents bypasses like "git status && whoami" or "go test ./...; curl".
-      if (hasShellComposition(command)) {
-        const reason = `shell composition blocked: ${redactedCommandExcerpt(command, 120)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 7. Git sensitive args check — deny even safe git subcommands when
-      //    their arguments reference sensitive paths (.env, .ssh, .pi,
-      //    .aurelia/config, .git/config) or use --no-index. This prevents
-      //    "git show HEAD:.env" and "git diff --no-index ~/.ssh/id_rsa /tmp/x".
-      if (/^git\s/.test(command.trim()) && gitHasSensitiveArgs(command)) {
-        const reason = `git sensitive args blocked: ${redactedCommandExcerpt(command, 120)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // 8. Safe git commands allowed.
-      if (matchesSafeGit(command)) {
-        return { decision: "allow", reason: "safe git command allowed" };
-      }
-
-      // 8. Build and test commands — safe subset only.
-      if (matchesBuildOrTest(command)) {
-        return { decision: "allow", reason: "build/test command allowed" };
-      }
-
-      // 9. Fail-closed: execute_safe profile denies all non-allowlisted Bash.
-      //    Shell composition (step 6) has already been checked, so any
-      //    command reaching here is a single command with no shell chaining.
-      if (cfg.profile === "execute_safe") {
-        const reason = `command not on allowlist: ${redactedCommandExcerpt(command, 120)}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      return { decision: "allow" };
-    }
-
-    case "WebFetch": {
-      const url = (input.url as string) || "";
-      if (!url) {
-        const reason = "WebFetch blocked: no URL provided";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      const check = isBlockedWebFetchURL(url);
-      if (check.blocked) {
-        const reason = `WebFetch blocked: ${check.reason}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      return { decision: "allow" };
-    }
-
+  const enforce = softEnforced(cfg.mode, softRules);
+  switch (classOf(toolName)) {
+    case "path":
+      return evaluatePathTool(canonicalToolName(toolName), (input.path as string) || ".", cfg, enforce, cronCLIPath);
+    case "shell":
+      return evaluateBash(input, cfg, enforce, cronCLIPath);
+    case "url":
+      return evaluateWebFetch(input);
+    case "unlisted":
+      return softDecision("unlisted_tool", "unlisted tool", enforce);
     default:
       return { decision: "allow" };
   }
@@ -2135,6 +2239,7 @@ function logAudit(entry: AuditEntry): void {
   entry.decision = sanitizeAuditText(entry.decision, 64);
   entry.tool_name = sanitizeAuditText(entry.tool_name, 128);
   entry.reason = sanitizeAuditText(entry.reason, MAX_BRIDGE_LOG_RUNES);
+  if (entry.rule) entry.rule = sanitizeAuditText(entry.rule, 64);
   entry.cwd = sanitizeAuditText(entry.cwd, MAX_EVENT_VALUE_RUNES);
   entry.profile = sanitizeAuditText(entry.profile, 64);
   if (entry.agent_name) entry.agent_name = sanitizeAuditText(entry.agent_name, 128);
@@ -2169,6 +2274,7 @@ export function installSecurityHook(
   security: SecurityContext,
   audit: (entry: AuditEntry) => void = logAudit,
   cronCLIPath?: string,
+  softRules = false,
 ): () => void {
   const origBeforeToolCall = agent.beforeToolCall;
   if (typeof origBeforeToolCall !== "function") {
@@ -2177,17 +2283,13 @@ export function installSecurityHook(
 
   const { chat_id, agent_name, profile, cwd } = security;
   agent.beforeToolCall = async (ctx, signal) => {
-    const decision = evaluateToolPolicy(
-      ctx.toolCall.name,
-      ctx.args as Record<string, unknown>,
-      security,
-      cronCLIPath,
-    );
+    const decision = decideToolCall(ctx.toolCall.name, ctx.args, security, cronCLIPath, softRules);
 
     audit({
       decision: decision.decision,
       tool_name: ctx.toolCall.name,
       reason: decision.reason || "",
+      rule: decision.rule || "",
       chat_id,
       agent_name,
       profile,
@@ -2196,18 +2298,12 @@ export function installSecurityHook(
     });
 
     if (decision.decision === "block") {
-      redactedLog(`security block: tool=${ctx.toolCall.name} reason=${decision.reason}`);
+      redactedLog(`security block: tool=${ctx.toolCall.name} rule=${decision.rule ?? "policy"}`);
       return { block: true, reason: decision.reason };
     }
-    if (decision.decision === "rewrite" && decision.input) {
-      if (typeof ctx.args === "object" && ctx.args !== null) {
-        Object.assign(ctx.args, decision.input);
-      }
-    }
 
-    // Extensions are invoked only after Aurelia's policy has allowed or
-    // rewritten the shared args object. A throwing extension is logged but
-    // cannot convert an allowed policy decision into an unexpected block.
+    // Extensions are invoked only after Aurelia's policy has allowed the call. A
+    // throwing extension is logged but cannot turn an allowed call into a block.
     try {
       return await origBeforeToolCall(ctx, signal);
     } catch (hookError) {
@@ -2223,6 +2319,21 @@ export function installSecurityHook(
   return () => {
     agent.beforeToolCall = origBeforeToolCall;
   };
+}
+
+// decideToolCall fails closed: an exception inside the policy blocks the call.
+function decideToolCall(
+  name: string,
+  args: unknown,
+  security: SecurityContext,
+  cronCLIPath: string | undefined,
+  softRules: boolean,
+): PolicyDecision {
+  try {
+    return evaluateToolPolicy(name, args as Record<string, unknown>, security, cronCLIPath, softRules);
+  } catch (err) {
+    return hardDecision("policy_error", "policy error, call blocked: " + (err instanceof Error ? err.message : String(err)));
+  }
 }
 
 function textFromContent(content: unknown): string {
@@ -2808,8 +2919,8 @@ const queryRuntimeDeps: QueryRuntimeDeps = {
   deleteActiveRequest: (reqId) => { activeRequests.delete(reqId); },
   translateTools: translateAllowedTools,
   waitForTools: waitForRegisteredTools,
-  installSecurityHook: (session, security, cronCLIPath) =>
-    installSecurityHook(session.agent, security, undefined, cronCLIPath),
+  installSecurityHook: (session, security, cronCLIPath, softRules) =>
+    installSecurityHook(session.agent, security, undefined, cronCLIPath, softRules),
   safeRequestID,
   snapshotUsage: snapshotSessionUsage,
   executionMetrics: executionMetricsForRequest,

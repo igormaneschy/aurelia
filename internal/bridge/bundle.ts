@@ -3,15 +3,443 @@ var __freeze = Object.freeze;
 var __defProp = Object.defineProperty;
 var __template = (cooked, raw) => __freeze(__defProp(cooked, "raw", { value: __freeze(raw || cooked.slice()) }));
 
+// pi-agent-paths.ts
+import * as nodeFs from "node:fs";
+import * as nodeOs from "node:os";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+var READABLE_SUBTREES = ["skills", "context", "prompts"];
+var READABLE_FILES = ["AGENTS.md"];
+var PACKAGE_SKILLS = /^(@[^/]+\/)?[^/]+\/skills(\/|$)/;
+var realpaths = /* @__PURE__ */ new Map();
+function canonical(path) {
+  const known = realpaths.get(path);
+  if (known !== void 0) return known;
+  try {
+    const resolved = nodeFs.realpathSync(path);
+    realpaths.set(path, resolved);
+    return resolved;
+  } catch {
+    return path;
+  }
+}
+function topOf(rel) {
+  return rel.split(sep)[0];
+}
+function agentFolders() {
+  const home = nodeOs.homedir();
+  const pi = process.env.PI_CODING_AGENT_DIR || "".concat(home, "/.pi/agent");
+  const aurelia = process.env.AURELIA_HOME?.trim() || "".concat(home, "/.aurelia");
+  return [resolve(pi), resolve("".concat(aurelia, "/pi-agent"))].flatMap((folder) => [folder, canonical(folder)]);
+}
+function readableAreas(cwd) {
+  const areas = [];
+  for (const agent of agentFolders()) {
+    areas.push({ root: agent, accepts: (rel) => READABLE_SUBTREES.includes(topOf(rel)) || READABLE_FILES.includes(rel) });
+    areas.push({ root: "".concat(agent, "/npm/node_modules"), accepts: (rel) => PACKAGE_SKILLS.test(rel) });
+  }
+  const project = resolve("".concat(cwd, "/.pi"));
+  areas.push({ root: project, accepts: (rel) => topOf(rel) === "skills" });
+  areas.push({ root: canonical(project), accepts: (rel) => topOf(rel) === "skills" });
+  return areas;
+}
+function isInside(rel) {
+  return rel !== "" && rel !== ".." && !rel.startsWith("..".concat(sep)) && !isAbsolute(rel);
+}
+function piReadableRelative(path, cwd) {
+  const abs = resolve(path);
+  for (const area of readableAreas(cwd)) {
+    const rel = relative(area.root, abs);
+    if (isInside(rel) && area.accepts(rel)) return rel;
+  }
+  return void 0;
+}
+function inPiAgentFolder(path) {
+  const abs = resolve(path);
+  return agentFolders().some((root) => isInside(relative(root, abs)));
+}
+
+// tool-policy-stage.ts
+function hardDecision(rule, reason) {
+  return { decision: "block", rule, reason };
+}
+function softDecision(rule, reason, enforced) {
+  return { decision: enforced ? "block" : "would_block", rule, reason };
+}
+function softEnforced(mode, flag) {
+  return flag && (mode || "block") === "block";
+}
+
+// tool-policy-map.ts
+var ENTRIES = {
+  read: { cls: "path", canonical: "Read" },
+  Read: { cls: "path", canonical: "Read" },
+  write: { cls: "path", canonical: "Write" },
+  Write: { cls: "path", canonical: "Write" },
+  edit: { cls: "path", canonical: "Edit" },
+  Edit: { cls: "path", canonical: "Edit" },
+  grep: { cls: "path", canonical: "Grep" },
+  Grep: { cls: "path", canonical: "Grep" },
+  find: { cls: "path", canonical: "Glob" },
+  Glob: { cls: "path", canonical: "Glob" },
+  ls: { cls: "path", canonical: "LS" },
+  LS: { cls: "path", canonical: "LS" },
+  List: { cls: "path", canonical: "LS" },
+  bash: { cls: "shell", canonical: "Bash" },
+  Bash: { cls: "shell", canonical: "Bash" },
+  fetch_content: { cls: "url", canonical: "WebFetch" },
+  WebFetch: { cls: "url", canonical: "WebFetch" },
+  web_search: { cls: "search", canonical: "WebSearch" },
+  WebSearch: { cls: "search", canonical: "WebSearch" },
+  web_search_premium: { cls: "search", canonical: "WebSearchPremium" },
+  WebSearchPremium: { cls: "search", canonical: "WebSearchPremium" },
+  get_search_content: { cls: "search", canonical: "get_search_content" },
+  code_search: { cls: "search", canonical: "code_search" },
+  mcp: { cls: "mcp", canonical: "mcp" },
+  mcpScript: { cls: "mcp", canonical: "mcpScript" }
+};
+function lookup(name) {
+  return Object.prototype.hasOwnProperty.call(ENTRIES, name) ? ENTRIES[name] : void 0;
+}
+function classOf(name) {
+  const entry = lookup(name);
+  if (entry) return entry.cls;
+  return name.startsWith("memory_") ? "memory" : "unlisted";
+}
+function canonicalToolName(name) {
+  return lookup(name)?.canonical ?? name;
+}
+
+// cron-cli-command.ts
+function isSafeCwdValue(value) {
+  return value.startsWith("/") && !value.split("/").includes("..") && !/["$`\\]/.test(value);
+}
+var ALLOWED_FLAGS = /* @__PURE__ */ new Map([
+  ["--chat-id", (value) => /^-?[1-9][0-9]*$/.test(value)],
+  ["--thread-id", (value) => /^[1-9][0-9]*$/.test(value)],
+  ["--owner-user-id", (value) => /^[1-9][0-9]*$/.test(value)],
+  ["--cwd", isSafeCwdValue]
+]);
+var UNQUOTED_OPERATORS = /* @__PURE__ */ new Set([..."*?[]{}~;&|()<>#!"]);
+var NEVER_ALLOWED = /[\\$`\x00-\x08\x0a-\x1f\x7f]/;
+var _a;
+var WORD = String.raw(_a || (_a = __template(["(?:'[^']*'|\"[^\"]*\"|[^ 	'\"])+"], ["(?:'[^']*'|\"[^\"]*\"|[^ \\t'\"])+"])));
+var _b;
+var COMMAND_SHAPE = new RegExp(String.raw(_b || (_b = __template(["^[ 	]*(?:", "(?:[ 	]+", ")*)?[ 	]*$"], ["^[ \\t]*(?:", "(?:[ \\t]+", ")*)?[ \\t]*$"])), WORD, WORD));
+var WORD_PATTERN = new RegExp(WORD, "g");
+var QUOTED_OR_BARE = /'([^']*)'|"([^"]*)"|([^'"]+)/g;
+function tokenizeCronCommand(command) {
+  if (NEVER_ALLOWED.test(command) || !COMMAND_SHAPE.test(command)) return null;
+  const tokens = [];
+  for (const word of command.match(WORD_PATTERN) ?? []) {
+    const value = unquoteWord(word);
+    if (value === null) return null;
+    tokens.push(value);
+  }
+  return tokens;
+}
+function unquoteWord(word) {
+  let value = "";
+  for (const [, single, double, bare] of word.matchAll(QUOTED_OR_BARE)) {
+    if (bare === void 0) {
+      value += single ?? double;
+    } else if ([...bare].some((ch) => UNQUOTED_OPERATORS.has(ch))) {
+      return null;
+    } else {
+      value += bare;
+    }
+  }
+  return value;
+}
+function isAbsoluteCLIPath(path) {
+  return path.startsWith("/") && !/[\x00-\x1f\x7f]/.test(path);
+}
+function isAllowedCronCLICommand(command, cliPath) {
+  if (!isAbsoluteCLIPath(cliPath)) return false;
+  const tokens = tokenizeCronCommand(command);
+  if (tokens === null || tokens.length < 5) return false;
+  const [binary, group, verb, expr, prompt, ...flags] = tokens;
+  if (binary !== cliPath || group !== "cron") return false;
+  if (verb !== "add" && verb !== "once") return false;
+  return isPositional(expr) && isPositional(prompt) && flagsAllowed(flags);
+}
+function isPositional(value) {
+  return value.length > 0 && !value.startsWith("-");
+}
+function flagsAllowed(args) {
+  if (args.length % 2 !== 0) return false;
+  const seen = /* @__PURE__ */ new Set();
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    const shape = ALLOWED_FLAGS.get(flag);
+    if (shape === void 0 || seen.has(flag) || !shape(args[i + 1])) return false;
+    seen.add(flag);
+  }
+  return true;
+}
+
+// bash-policy.ts
+var OPERATORS = /* @__PURE__ */ new Set(["&", "|", ";", "(", ")", "`", "\n", "\r", "<", ">"]);
+var STATE_FILES = /* @__PURE__ */ new Set(["cron.db", "aurelia.db", "audit.log", "audit-enforcement.log"]);
+var GRANTED_VERBS = /* @__PURE__ */ new Set(["cron add", "cron once", "telegram react"]);
+var SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh"]);
+var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var PLACEHOLDER = "_";
+var SENSITIVE_REASON = "access to sensitive path blocked";
+function parseBash(command) {
+  const lex = { segments: [[]], word: null, unbalanced: false };
+  let i = 0;
+  while (i < command.length) i = step(command, i, lex);
+  endWord(lex);
+  return { segments: lex.segments.filter((seg) => seg.length > 0), unbalanced: lex.unbalanced };
+}
+function bashQuotesUnbalanced(command) {
+  return parseBash(command).unbalanced;
+}
+function step(cmd, i, lex) {
+  const ch = cmd[i];
+  const next = cmd[i + 1];
+  if (ch === "\\") return escapeChar(cmd, i, lex);
+  if (ch === "'" || ch === '"') return quotedPart(cmd, i, lex);
+  if (ch === "$" && (next === "'" || next === '"')) return i + 1;
+  if (ch === " " || ch === "	") {
+    endWord(lex);
+    return i + 1;
+  }
+  if (ch === "$" && next === "(") return breakSegment(lex, i + 2);
+  if (OPERATORS.has(ch)) return breakSegment(lex, i + 1);
+  appendText(lex, ch);
+  return i + 1;
+}
+function breakSegment(lex, next) {
+  endWord(lex);
+  lex.segments.push([]);
+  return next;
+}
+function escapeChar(cmd, i, lex) {
+  const next = cmd[i + 1];
+  if (next === void 0) {
+    appendText(lex, "\\");
+    return i + 1;
+  }
+  if (next !== "\n") appendText(lex, next);
+  return i + 2;
+}
+function quotedPart(cmd, i, lex) {
+  const part = cmd[i] === "'" ? readSingle(cmd, i + 1) : readDouble(cmd, i + 1);
+  if (!part.closed) lex.unbalanced = true;
+  const word = currentWord(lex);
+  word.text += part.text;
+  word.subs.push(...part.subs);
+  word.quoted = true;
+  if (/\s/.test(part.text)) word.spaced = true;
+  return part.end;
+}
+function readSingle(cmd, start) {
+  const close = cmd.indexOf("'", start);
+  const end = close === -1 ? cmd.length : close;
+  return { text: cmd.slice(start, end), subs: [], end: end + 1, closed: close !== -1 };
+}
+function readDouble(cmd, start) {
+  let text = "";
+  const subs = [];
+  let j = start;
+  while (j < cmd.length && cmd[j] !== '"') {
+    const ch = cmd[j];
+    if (ch === "\\" && j + 1 < cmd.length && /["\\$`]/.test(cmd[j + 1])) {
+      text += cmd[j + 1];
+      j += 2;
+    } else if (ch === "$" && cmd[j + 1] === "(") {
+      const close = matchParen(cmd, j + 2);
+      subs.push(cmd.slice(j + 2, close));
+      j = close + 1;
+    } else if (ch === "`") {
+      const close = cmd.indexOf("`", j + 1);
+      const end = close === -1 ? cmd.length : close;
+      subs.push(cmd.slice(j + 1, end));
+      j = end + 1;
+    } else {
+      text += ch;
+      j++;
+    }
+  }
+  return { text, subs, end: j + 1, closed: j < cmd.length };
+}
+function matchParen(cmd, start) {
+  let depth = 1;
+  let quote = null;
+  for (let j = start; j < cmd.length; j++) {
+    const ch = cmd[j];
+    if (ch === "\\" && quote !== "'") {
+      j++;
+    } else if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")" && --depth === 0) {
+      return j;
+    }
+  }
+  return cmd.length;
+}
+function currentWord(lex) {
+  if (!lex.word) lex.word = { text: "", subs: [], quoted: false, spaced: false };
+  return lex.word;
+}
+function appendText(lex, ch) {
+  currentWord(lex).text += ch;
+}
+function endWord(lex) {
+  const w = lex.word;
+  if (!w) return;
+  lex.segments[lex.segments.length - 1].push({
+    text: w.text,
+    quoted: w.quoted,
+    judged: w.spaced ? PLACEHOLDER : w.text,
+    subs: w.subs
+  });
+  lex.word = null;
+}
+function commandWords(seg) {
+  let i = 0;
+  while (i < seg.length) {
+    const text = seg[i].text;
+    const spec = WRAPPERS.get(basename(text));
+    if (ASSIGNMENT.test(text)) i++;
+    else if (spec) i = skipWrapperArgs(seg, i + 1, spec);
+    else break;
+  }
+  return seg.slice(i);
+}
+function skipWrapperArgs(seg, from, spec) {
+  let i = from;
+  let positionals = spec.positionals;
+  while (i < seg.length) {
+    const text = seg[i].text;
+    if (text.startsWith("-") && text.length > 1) i += spec.flags.includes(text) ? 2 : 1;
+    else if (positionals > 0) {
+      positionals--;
+      i++;
+    } else break;
+  }
+  return i;
+}
+function remotePayload(words) {
+  let i = 1;
+  while (i < words.length && words[i].text.startsWith("-")) {
+    i += REMOTE_VALUE_FLAGS.has(words[i].text) ? 2 : 1;
+  }
+  const rest = words.slice(i + 1);
+  return i < words.length && rest.length > 0 ? [rest.map((t) => t.text).join(" ")] : [];
+}
+function nestedCommands(segments) {
+  return segments.flatMap((seg) => [...shellPayloads(commandWords(seg)), ...seg.flatMap((tok) => tok.subs)]);
+}
+var WRAPPERS = /* @__PURE__ */ new Map([
+  ["env", { flags: ["-u", "-C", "-S"], positionals: 0 }],
+  ["nice", { flags: ["-n"], positionals: 0 }],
+  ["ionice", { flags: ["-c", "-n", "-p"], positionals: 0 }],
+  ["stdbuf", { flags: ["-i", "-o", "-e"], positionals: 0 }],
+  ["timeout", { flags: ["-s", "-k", "--signal", "--kill-after"], positionals: 1 }],
+  ["gtimeout", { flags: ["-s", "-k", "--signal", "--kill-after"], positionals: 1 }],
+  ["sudo", { flags: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"], positionals: 0 }],
+  ["doas", { flags: ["-u", "-C"], positionals: 0 }],
+  ["watch", { flags: ["-n", "-d"], positionals: 0 }],
+  ["caffeinate", { flags: ["-t", "-w"], positionals: 0 }],
+  ["nohup", { flags: [], positionals: 0 }],
+  ["time", { flags: [], positionals: 0 }],
+  ["command", { flags: [], positionals: 0 }],
+  ["exec", { flags: [], positionals: 0 }],
+  // xargs options that take a value: -I, -n, -P, -L, -d, -E, -s, -a and their long forms.
+  ["xargs", { flags: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file"], positionals: 0 }],
+  ["setsid", { flags: [], positionals: 0 }],
+  ["unbuffer", { flags: [], positionals: 0 }]
+]);
+var REMOTE_SHELLS = /* @__PURE__ */ new Set(["ssh", "sftp"]);
+var REMOTE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"]);
+function shellPayloads(words) {
+  if (REMOTE_SHELLS.has(basename(words[0]?.text ?? ""))) return remotePayload(words);
+  const head = basename(words[0]?.text ?? "");
+  if (head === "eval") {
+    const body = words.slice(1).map((t) => t.text).join(" ");
+    return body === "" ? [] : [body];
+  }
+  if (!SHELLS.has(head)) return [];
+  const flag = words.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c$/.test(t.text));
+  return flag !== -1 && words[flag + 1] ? [words[flag + 1].text] : [];
+}
+function bashHardViolation(command, cliPath, isSensitive) {
+  const { segments, unbalanced } = parseBash(command);
+  if (unbalanced) {
+    const raw = command.split(/[\s"'`;&|()<>]+/).filter((t) => t !== "");
+    if (raw.some((t) => isSensitive(t))) return { rule: "sensitive_path", reason: SENSITIVE_REASON };
+  }
+  for (const seg of segments) {
+    const hit = segmentViolation(seg, cliPath, isSensitive);
+    if (hit) return hit;
+  }
+  return void 0;
+}
+function segmentViolation(seg, cliPath, isSensitive) {
+  const words = commandWords(seg);
+  return tokenViolation(seg, words[0], cliPath, isSensitive) ?? daemonVerbViolation(words, cliPath);
+}
+function tokenViolation(seg, head, cliPath, isSensitive) {
+  for (const tok of seg) {
+    const hit = singleTokenViolation(tok, head, cliPath, isSensitive);
+    if (hit) return hit;
+  }
+  return void 0;
+}
+function singleTokenViolation(tok, head, cliPath, isSensitive) {
+  if (STATE_FILES.has(basename(tok.text))) {
+    return { rule: "state_file", reason: "access to daemon state file blocked" };
+  }
+  if (cliPath && tok !== head && tok.text === cliPath) {
+    return { rule: "daemon_binary", reason: "use of the daemon binary outside the granted command blocked" };
+  }
+  if (judgedValues(tok).some((v) => isSensitive(v))) return { rule: "sensitive_path", reason: SENSITIVE_REASON };
+  return void 0;
+}
+function judgedValues(tok) {
+  const eq = tok.text.indexOf("=");
+  const values = eq === -1 ? [tok.text] : [tok.text, tok.text.slice(eq + 1)];
+  return values.filter((v) => !tok.quoted || !/\s/.test(v) || looksPathLike(v));
+}
+function daemonVerbViolation(words, cliPath) {
+  const first = words[0]?.text ?? "";
+  if (first === "" || !(basename(first) === "aurelia" || cliPath !== void 0 && first === cliPath)) {
+    return void 0;
+  }
+  const verb = words[1]?.text === "cron" ? "cron ".concat(words[2]?.text ?? "") : "".concat(words[1]?.text ?? "", " ").concat(words[2]?.text ?? "");
+  if (GRANTED_VERBS.has(verb.trim())) return void 0;
+  return { rule: "daemon_cli", reason: "daemon CLI verb not granted to the agent" };
+}
+function isAllowedReactCommand(command, cliPath) {
+  if (!isAbsoluteCLIPath(cliPath)) return false;
+  const tokens = tokenizeCronCommand(command);
+  if (tokens === null || tokens.length !== 6) return false;
+  const [bin, group, verb, chat, message, emoji] = tokens;
+  return bin === cliPath && group === "telegram" && verb === "react" && /^-?[1-9][0-9]*$/.test(chat) && /^[1-9][0-9]*$/.test(message) && emoji.length > 0 && !emoji.startsWith("-") && !/\s/.test(emoji);
+}
+function basename(path) {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? path : path.slice(i + 1);
+}
+function looksPathLike(text) {
+  return text.includes("/") || text.startsWith("~");
+}
+
 // tool-path.ts
-import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute as isAbsolute2, resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
 var UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 var NARROW_NO_BREAK_SPACE = "\u202F";
-function resolveToolPaths(input, cwd, lookup) {
+function resolveToolPaths(input, cwd, lookup2) {
   try {
-    const spellings = lookup === "single" ? [input] : readSpellings(input);
+    const spellings = lookup2 === "single" ? [input] : readSpellings(input);
     return { paths: [...new Set(spellings.map((s) => resolvePathInput(s, cwd)))] };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -20,11 +448,11 @@ function resolveToolPaths(input, cwd, lookup) {
 }
 function resolvePathInput(input, cwd) {
   const normalized = normalizePath(input);
-  return isAbsolute(normalized) ? resolve(normalized) : resolve(normalizePath(cwd), normalized);
+  return isAbsolute2(normalized) ? resolve2(normalized) : resolve2(normalizePath(cwd), normalized);
 }
 function normalizePath(input) {
-  if (input === "~") return homedir();
-  if (input.startsWith("~/")) return resolve(homedir(), input.slice(2));
+  if (input === "~") return homedir2();
+  if (input.startsWith("~/")) return resolve2(homedir2(), input.slice(2));
   if (/^file:\/\//.test(input)) return fileURLToPath(input);
   return input;
 }
@@ -65,9 +493,9 @@ function variants(filePath) {
 
 // index.ts
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync, truncateSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { basename, dirname, join, resolve as resolve2 } from "node:path";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync as realpathSync2, renameSync, statSync, truncateSync } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { basename as basename2, dirname, join, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import {
@@ -526,7 +954,7 @@ async function prepareQuerySession(ctx) {
 async function publishQuerySession(ctx, prepared, unsubPersistent) {
   let unsubHook;
   if (ctx.options?.security?.enabled) {
-    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path);
+    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path, ctx.options.soft_rules_enforced);
   }
   const chatSession = {
     session: prepared.session,
@@ -726,74 +1154,6 @@ async function runQuery(req, deps) {
   }
 }
 
-// cron-cli-command.ts
-function isSafeCwdValue(value) {
-  return value.startsWith("/") && !value.split("/").includes("..") && !/["$`\\]/.test(value);
-}
-var ALLOWED_FLAGS = /* @__PURE__ */ new Map([
-  ["--chat-id", (value) => /^-?[1-9][0-9]*$/.test(value)],
-  ["--thread-id", (value) => /^[1-9][0-9]*$/.test(value)],
-  ["--owner-user-id", (value) => /^[1-9][0-9]*$/.test(value)],
-  ["--cwd", isSafeCwdValue]
-]);
-var UNQUOTED_OPERATORS = /* @__PURE__ */ new Set([..."*?[]{}~;&|()<>#!"]);
-var NEVER_ALLOWED = /[\\$`\x00-\x08\x0a-\x1f\x7f]/;
-var _a;
-var WORD = String.raw(_a || (_a = __template(["(?:'[^']*'|\"[^\"]*\"|[^ 	'\"])+"], ["(?:'[^']*'|\"[^\"]*\"|[^ \\t'\"])+"])));
-var _b;
-var COMMAND_SHAPE = new RegExp(String.raw(_b || (_b = __template(["^[ 	]*(?:", "(?:[ 	]+", ")*)?[ 	]*$"], ["^[ \\t]*(?:", "(?:[ \\t]+", ")*)?[ \\t]*$"])), WORD, WORD));
-var WORD_PATTERN = new RegExp(WORD, "g");
-var QUOTED_OR_BARE = /'([^']*)'|"([^"]*)"|([^'"]+)/g;
-function tokenizeCronCommand(command) {
-  if (NEVER_ALLOWED.test(command) || !COMMAND_SHAPE.test(command)) return null;
-  const tokens = [];
-  for (const word of command.match(WORD_PATTERN) ?? []) {
-    const value = unquoteWord(word);
-    if (value === null) return null;
-    tokens.push(value);
-  }
-  return tokens;
-}
-function unquoteWord(word) {
-  let value = "";
-  for (const [, single, double, bare] of word.matchAll(QUOTED_OR_BARE)) {
-    if (bare === void 0) {
-      value += single ?? double;
-    } else if ([...bare].some((ch) => UNQUOTED_OPERATORS.has(ch))) {
-      return null;
-    } else {
-      value += bare;
-    }
-  }
-  return value;
-}
-function isAbsoluteCLIPath(path) {
-  return path.startsWith("/") && !/[\x00-\x1f\x7f]/.test(path);
-}
-function isAllowedCronCLICommand(command, cliPath) {
-  if (!isAbsoluteCLIPath(cliPath)) return false;
-  const tokens = tokenizeCronCommand(command);
-  if (tokens === null || tokens.length < 5) return false;
-  const [binary, group, verb, expr, prompt, ...flags] = tokens;
-  if (binary !== cliPath || group !== "cron") return false;
-  if (verb !== "add" && verb !== "once") return false;
-  return isPositional(expr) && isPositional(prompt) && flagsAllowed(flags);
-}
-function isPositional(value) {
-  return value.length > 0 && !value.startsWith("-");
-}
-function flagsAllowed(args) {
-  if (args.length % 2 !== 0) return false;
-  const seen = /* @__PURE__ */ new Set();
-  for (let i = 0; i < args.length; i += 2) {
-    const flag = args[i];
-    const shape = ALLOWED_FLAGS.get(flag);
-    if (shape === void 0 || seen.has(flag) || !shape(args[i + 1])) return false;
-    seen.add(flag);
-  }
-  return true;
-}
-
 // index.ts
 var MAX_SESSION_CACHE = 256;
 var sessionByID = /* @__PURE__ */ new Map();
@@ -918,9 +1278,9 @@ function startIdleTimer(cs, key) {
     await cleanupChatSession(key, cs.owner);
   }, 30 * 60 * 1e3);
 }
-function rememberSession(id, lookup) {
+function rememberSession(id, lookup2) {
   if (sessionByID.has(id)) sessionByID.delete(id);
-  sessionByID.set(id, lookup);
+  sessionByID.set(id, lookup2);
   while (sessionByID.size > MAX_SESSION_CACHE) {
     const oldest = sessionByID.keys().next().value;
     if (oldest === void 0) break;
@@ -1405,7 +1765,7 @@ function escapeUntrustedSummary(text) {
   return redactSDKError(text).replace(/<\/previous_session_summary_untrusted>/gi, "&lt;/previous_session_summary_untrusted&gt;").replace(/<previous_session_summary_untrusted>/gi, "&lt;previous_session_summary_untrusted&gt;");
 }
 function piAgentDir() {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir2(), ".pi", "agent");
+  return process.env.PI_CODING_AGENT_DIR || join(homedir3(), ".pi", "agent");
 }
 function mapProvider(provider) {
   if (!provider) return void 0;
@@ -1471,7 +1831,7 @@ async function waitForRegisteredTools(session, expected, timeoutMs = 5e3, pollMs
   let names = session.getAllTools().map((tool) => tool.name).sort();
   while (Date.now() < deadline) {
     if (expected.every((name) => names.includes(name))) return names;
-    await new Promise((resolve3) => setTimeout(resolve3, pollMs));
+    await new Promise((resolve4) => setTimeout(resolve4, pollMs));
     names = session.getAllTools().map((tool) => tool.name).sort();
   }
   return names;
@@ -1520,13 +1880,19 @@ var DEFAULT_SENSITIVE_PATTERNS = [
   ".notebooklm/*",
   ".git/config"
 ];
-function matchesGlob(pattern, name) {
+var globRegexes = /* @__PURE__ */ new Map();
+function compileGlob(pattern) {
   const regexStr = "^" + pattern.replace(/\./g, "\\.").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
   try {
-    return new RegExp(regexStr).test(name);
+    return new RegExp(regexStr, "i");
   } catch {
-    return false;
+    return null;
   }
+}
+function matchesGlob(pattern, name) {
+  if (!globRegexes.has(pattern)) globRegexes.set(pattern, compileGlob(pattern));
+  const re = globRegexes.get(pattern);
+  return re !== null && re !== void 0 && re.test(name);
 }
 function isSensitivePath(path, patterns) {
   const clean = path.replace(/\\/g, "/");
@@ -1536,8 +1902,12 @@ function isSensitivePath(path, patterns) {
     if (matchesGlob(pat, base)) return true;
     if (matchesGlob(pat, clean)) return true;
   }
-  if (inSensitiveDir(clean, SENSITIVE_DIRS)) return true;
+  if (inSensitiveDir(clean.toLowerCase() + "/", SENSITIVE_DIRS)) return true;
   return false;
+}
+function recursiveAfter(lower, command) {
+  const at = lower.indexOf(command);
+  return at !== -1 && lower.indexOf("-r", at + command.length) !== -1;
 }
 function isDestructiveCommand(command) {
   const lower = command.trim().toLowerCase();
@@ -1548,12 +1918,12 @@ function isDestructiveCommand(command) {
   }
   if (/rm\s+\//.test(lower) || /rm -rf \//.test(lower)) return true;
   if (/^sudo\s/.test(lower)) return true;
-  if (/chmod.*-r/i.test(lower)) {
+  if (recursiveAfter(lower, "chmod")) {
     for (const bad of ["/ ", "/etc", "/usr", "/bin", "/lib"]) {
       if (lower.includes(bad)) return true;
     }
   }
-  if (/chown.*-r/i.test(lower)) return true;
+  if (recursiveAfter(lower, "chown")) return true;
   if (/^dd\s/.test(lower) && /of=/.test(lower)) return true;
   if (lower.includes(":(){") || lower.includes(":()")) return true;
   if (/^mkfs/.test(lower) || /^fdisk/.test(lower) || /^parted/.test(lower)) return true;
@@ -1588,12 +1958,16 @@ function isExfiltrationCommand(command) {
   ];
   return suspicious.some((s) => lower.includes(s));
 }
+function echoesSecretVariable(command) {
+  const names = [...command.matchAll(/echo\s+["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
+  return names.some((name) => /TOKEN|KEY|SECRET|PASS|CREDENTIAL|AUTH/i.test(name));
+}
 function matchesEnvAccess(command) {
   const lower = command.trim().toLowerCase();
-  if (/^env$/.test(lower) || /^printenv/.test(lower) || /^export($|\s)/.test(lower)) return true;
+  if (/^env$/.test(lower) || /^printenv/.test(lower) || /^export(\s+-p)?\s*$/.test(lower)) return true;
   if (lower.includes(".aurelia/config")) return true;
   if (lower.includes(".notebooklm")) return true;
-  if (/echo\s+\$/.test(lower) || /echo \${/.test(lower)) return true;
+  if (echoesSecretVariable(command)) return true;
   if (lower.includes("cat ~/.aurelia")) return true;
   return false;
 }
@@ -1742,24 +2116,24 @@ function isPathInsideCwd(path, cwd, allowedOutside) {
   if (clean === ".." || clean.startsWith("../")) return false;
   if (clean === ".") return true;
   if (!clean.startsWith("/")) {
-    const resolved2 = resolve2(cwdNorm, clean);
-    const cwdResolved2 = resolve2(cwdNorm);
+    const resolved2 = resolve3(cwdNorm, clean);
+    const cwdResolved2 = resolve3(cwdNorm);
     if (resolved2.startsWith(cwdResolved2 + "/") || resolved2 === cwdResolved2) {
       return true;
     }
     for (const allowed of allowedOutside) {
-      const allowedResolved = resolve2(allowed.replace(/\\/g, "/"));
+      const allowedResolved = resolve3(allowed.replace(/\\/g, "/"));
       if (resolved2.startsWith(allowedResolved + "/") || resolved2 === allowedResolved) {
         return true;
       }
     }
     return false;
   }
-  const resolved = resolve2(clean);
-  const cwdResolved = resolve2(cwdNorm);
+  const resolved = resolve3(clean);
+  const cwdResolved = resolve3(cwdNorm);
   if (!resolved.startsWith(cwdResolved + "/") && resolved !== cwdResolved) {
     for (const allowed of allowedOutside) {
-      const allowedResolved = resolve2(allowed.replace(/\\/g, "/"));
+      const allowedResolved = resolve3(allowed.replace(/\\/g, "/"));
       if (resolved.startsWith(allowedResolved + "/") || resolved === allowedResolved) {
         return true;
       }
@@ -1793,6 +2167,9 @@ function isBlockedWebFetchURL(urlString) {
     if (octets[0] === 169 && octets[1] === 254) {
       return { blocked: true, reason: "URL targets link-local address" };
     }
+    if (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) {
+      return { blocked: true, reason: "URL targets shared address space" };
+    }
     if (octets[0] === 10) {
       return { blocked: true, reason: "URL targets private IP address" };
     }
@@ -1818,6 +2195,9 @@ function isBlockedWebFetchURL(urlString) {
     const ipv6 = hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (ipv6 === "::1" || ipv6 === "0:0:0:0:0:0:0:1") {
       return { blocked: true, reason: "URL targets loopback address" };
+    }
+    if (/^fe[89ab]/.test(ipv6)) {
+      return { blocked: true, reason: "URL targets link-local address" };
     }
     if (ipv6.startsWith("fc") || ipv6.startsWith("fd")) {
       return { blocked: true, reason: "URL targets unique local address (ULA)" };
@@ -1854,13 +2234,13 @@ var MAX_SYMLINK_HOPS = 40;
 function canonicalPath(absolute, hops = 0) {
   if (hops > MAX_SYMLINK_HOPS) return absolute;
   try {
-    return realpathSync(absolute);
+    return realpathSync2(absolute);
   } catch (err) {
-    if (isSymlinkEntry(absolute)) return canonicalPath(resolve2(dirname(absolute), readlinkSync(absolute)), hops + 1);
+    if (isSymlinkEntry(absolute)) return canonicalPath(resolve3(dirname(absolute), readlinkSync(absolute)), hops + 1);
     if (isErrnoIn(err, ["ELOOP"])) return absolute;
     if (!isErrnoIn(err, ["ENOENT", "ENOTDIR"])) throw err;
     const parent = dirname(absolute);
-    return parent === absolute ? absolute : join(canonicalPath(parent, hops + 1), basename(absolute));
+    return parent === absolute ? absolute : join(canonicalPath(parent, hops + 1), basename2(absolute));
   }
 }
 function isSymlinkEntry(path) {
@@ -1895,15 +2275,28 @@ function inSensitiveDir(path, dirs) {
   return dirs.some((dir) => path.includes("/" + dir + "/") || path.startsWith(dir + "/"));
 }
 function isSensitiveResolved(absolute, cwd, patterns) {
-  const root = resolve2(cwd);
+  const root = resolve3(cwd);
   if (/(^|\/)\.pi(\/|$)/.test(root) && absolute.startsWith(root + "/")) {
-    const relative = absolute.slice(root.length + 1);
-    return isSensitivePath(relative, patterns) || PI_CREDENTIAL_FILES.includes(basename(relative)) || inSensitiveDir(absolute, ALWAYS_SENSITIVE_DIRS);
+    const relative2 = absolute.slice(root.length + 1);
+    return isSensitivePath(relative2, patterns) || PI_CREDENTIAL_FILES.includes(basename2(relative2)) || inSensitiveDir(absolute, ALWAYS_SENSITIVE_DIRS);
   }
   return isSensitivePath(absolute, patterns);
 }
 function hasSensitivePath(rawPath, candidates, cwd, patterns) {
   return isSensitivePath(rawPath, patterns) || candidates.some((p) => isSensitiveResolved(p, cwd, patterns));
+}
+function sensitiveInPiArea(rel, patterns) {
+  return isSensitivePath(rel, patterns) || PI_CREDENTIAL_FILES.includes(basename2(rel));
+}
+function readSensitive(path, cwd, patterns) {
+  const rel = piReadableRelative(path, cwd);
+  if (rel !== void 0) return sensitiveInPiArea(rel, patterns);
+  return isSensitiveResolved(path, cwd, patterns);
+}
+function bashTokenSensitive(token, cwd, patterns) {
+  const resolved = resolvePathInput(token, cwd);
+  if (piReadableRelative(resolved, cwd) === void 0) return isSensitivePath(token, patterns);
+  return readSensitive(resolved, cwd, patterns) || readSensitive(canonicalOrSelf(resolved), cwd, patterns);
 }
 function checkGrantedCLI(candidates, cronCLIPath, cwd) {
   try {
@@ -1916,126 +2309,154 @@ function checkGrantedCLI(candidates, cronCLIPath, cwd) {
 function grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd) {
   const check = checkGrantedCLI(candidates, cronCLIPath, cwd);
   if ("error" in check) {
-    return { decision: "block", reason: "cannot verify that ".concat(rawPath, " is not the cron CLI: ").concat(check.error) };
+    return hardDecision("daemon_binary", "cannot verify that ".concat(rawPath, " is not the cron CLI: ").concat(check.error));
   }
-  if (check.targeted) return { decision: "block", reason: "write to the cron CLI path blocked: ".concat(rawPath) };
+  if (check.targeted) return hardDecision("daemon_binary", "write to the cron CLI path blocked: ".concat(rawPath));
   return void 0;
 }
-function evaluatePathTool(toolName, rawPath, cfg, cronCLIPath) {
+function pathSensitive(job) {
+  if (job.isWrite) {
+    return hasSensitivePath(job.rawPath, job.canonical, canonicalOrSelf(job.cwd), job.patterns) || job.lexical.some(inPiAgentFolder) || job.canonical.some(inPiAgentFolder);
+  }
+  const inAgentFolder = job.lexical.some((p) => piReadableRelative(p, job.cwd) !== void 0);
+  const cwdCanon = canonicalOrSelf(job.cwd);
+  return !inAgentFolder && isSensitivePath(job.rawPath, job.patterns) || job.lexical.some((p) => readSensitive(p, job.cwd, job.patterns)) || job.canonical.some((c) => readSensitive(c, cwdCanon, job.patterns));
+}
+function evaluatePathTool(toolName, rawPath, cfg, enforce, cronCLIPath) {
   const isWrite = toolName === "Write" || toolName === "Edit";
-  const mode = cfg.mode || "block";
   const cwd = cfg.cwd || process.cwd();
   const resolution = resolveToolPaths(rawPath, cwd, PATH_LOOKUP[toolName] ?? "variants");
-  if ("error" in resolution) return { decision: "block", reason: resolution.error };
-  const candidates = resolution.paths;
-  const refuse = (reason) => mode === "warn" ? { decision: "allow", reason: "[WARN] " + reason } : { decision: "block", reason };
+  if ("error" in resolution) return hardDecision("path_unresolved", resolution.error);
+  const candidates = [...new Set(resolution.paths.map(canonicalOrSelf))];
   if (isWrite && cronCLIPath) {
     const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
     if (refusal) return refusal;
   }
   const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-  if (hasSensitivePath(rawPath, candidates, cwd, patterns)) {
-    if (isWrite) return { decision: "block", reason: "write to sensitive path blocked: ".concat(rawPath) };
-    return refuse("access to sensitive path blocked: ".concat(rawPath));
+  if (pathSensitive({ isWrite, rawPath, lexical: resolution.paths, canonical: candidates, cwd, patterns })) {
+    return hardDecision("sensitive_path", (isWrite ? "write to" : "access to") + " sensitive path blocked: " + rawPath);
   }
-  if (cfg.cwd && hasPathOutsideCwd([rawPath, ...candidates], cfg)) {
-    return refuse("".concat(isWrite ? "write to path" : "path", " outside working directory: ").concat(rawPath));
+  const outside = isWrite ? candidates : candidates.filter((p) => piReadableRelative(p, cwd) === void 0);
+  if (cfg.cwd && hasPathOutsideCwd(outside, cfg)) {
+    return softDecision("outside_cwd", (isWrite ? "write to path" : "path") + " outside working directory", enforce);
   }
   return { decision: "allow" };
 }
-function hasPathOutsideCwd(paths, cfg) {
-  const allowed = cfg.allowed_outside_cwd || [];
-  return paths.some((p) => !isPathInsideCwd(p, cfg.cwd, allowed));
+function canonicalOrSelf(path) {
+  try {
+    return canonicalPath(path);
+  } catch {
+    return path;
+  }
 }
-function evaluateToolPolicy(toolName, input, security, cronCLIPath) {
+function hasPathOutsideCwd(paths, cfg) {
+  const cwd = canonicalOrSelf(cfg.cwd);
+  const allowed = (cfg.allowed_outside_cwd || []).map((entry) => canonicalOrSelf(resolvePathInput(entry, cfg.cwd)));
+  return paths.some((p) => !isPathInsideCwd(canonicalOrSelf(p), cwd, allowed));
+}
+var SYSTEM_TARGET = /^(\/\*?|\/(etc|usr|bin|lib|home|root|var)\/?|~\/?|\$home\/?|\$\{home\}\/?)$/;
+function isRecursiveSystemRemoval(text) {
+  const words = text.trim().toLowerCase().split(/\s+/);
+  if (words[0] !== "rm") return false;
+  const recursive = words.some((w) => /^-[a-z]*r[a-z]*$/.test(w) || w === "--recursive");
+  return recursive && words.slice(1).some((w) => !w.startsWith("-") && SYSTEM_TARGET.test(w));
+}
+function withBasenameHead(raw) {
+  return raw.trimStart().replace(/^\S*\//, "");
+}
+function hardBashRule(raw) {
+  const text = withBasenameHead(raw);
+  const excerpt = (prefix) => prefix + ": " + redactedCommandExcerpt(text, 80);
+  if (isDestructiveCommand(text) || isRecursiveSystemRemoval(text)) {
+    return { code: "destructive", reason: excerpt("destructive command blocked") };
+  }
+  if (isExfiltrationCommand(text)) return { code: "exfiltration", reason: excerpt("exfiltration blocked") };
+  if (matchesEnvAccess(text)) return { code: "env_access", reason: "environment access blocked: command reads env vars or secrets" };
+  if (isDangerousGit(text)) return { code: "dangerous_git", reason: "dangerous git operation blocked" };
+  if (/^make(\s|$)/.test(text) && !isSafeMakeCommand(text)) return { code: "unsafe_make", reason: excerpt("unsafe make blocked") };
+  return void 0;
+}
+function hardBashViolation(command, cfg, cronCLIPath, depth = 0) {
+  const { segments, unbalanced } = parseBash(command);
+  const texts = judgedTexts(command, segments, unbalanced);
+  const hard = texts.map(hardBashRule).find((h) => h !== void 0);
+  if (hard) return hardDecision(hard.code, hard.reason);
+  if (texts.some((text) => /^git\s/.test(text.trim()) && gitHasSensitiveArgs(text))) {
+    return hardDecision("git_sensitive_args", "git sensitive args blocked");
+  }
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  const cwd = cfg.cwd || process.cwd();
+  const token = bashHardViolation(command, cronCLIPath, (t) => bashTokenSensitive(t, cwd, patterns));
+  if (token) return hardDecision(token.rule, token.reason);
+  return nestedShellViolation(command, cfg, cronCLIPath, depth);
+}
+function judgedTexts(command, segments, unbalanced) {
+  const texts = [segments.map((seg) => joinJudged(seg)).join(" | ")];
+  for (const seg of segments) texts.push(joinJudged(seg), joinJudged(commandWords(seg)));
+  if (unbalanced) texts.push(command);
+  return [...new Set(texts)];
+}
+function joinJudged(words) {
+  const network = NETWORK_TOOLS.has(basename2(commandWords(words)[0]?.text ?? ""));
+  return words.map((t) => network ? t.text : t.judged).join(" ");
+}
+var NETWORK_TOOLS = /* @__PURE__ */ new Set(["curl", "wget", "nc", "ncat", "scp", "rsync", "ssh", "sftp"]);
+var MAX_NESTED_SHELL_DEPTH = 3;
+function nestedShellViolation(command, cfg, cronCLIPath, depth) {
+  for (const payload of nestedCommands(parseBash(command).segments)) {
+    if (depth >= MAX_NESTED_SHELL_DEPTH) {
+      return hardDecision("nested_shell", "nested shell command deeper than ".concat(MAX_NESTED_SHELL_DEPTH, " levels blocked"));
+    }
+    const hit = hardBashViolation(payload, cfg, cronCLIPath, depth + 1);
+    if (hit) return hit;
+  }
+  return void 0;
+}
+function evaluateBash(input, cfg, enforce, cronCLIPath) {
+  const command = input.command || "";
+  if (!command) return { decision: "allow" };
+  const hard = hardBashViolation(command, cfg, cronCLIPath);
+  if (hard) return hard;
+  return softBashDecision(command, cfg, enforce, cronCLIPath);
+}
+function softBashDecision(command, cfg, enforce, cronCLIPath) {
+  if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) return { decision: "allow", reason: "cron CLI scheduling allowed" };
+  if (cronCLIPath && isAllowedReactCommand(command, cronCLIPath)) return { decision: "allow", reason: "telegram react allowed" };
+  if (hasShellComposition(command) || bashQuotesUnbalanced(command)) {
+    return softDecision("composition", "shell composition" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+  }
+  if (matchesSafeGit(command)) return { decision: "allow", reason: "safe git command allowed" };
+  if (matchesBuildOrTest(command)) return { decision: "allow", reason: "build/test command allowed" };
+  if (cfg.profile === "execute_safe") {
+    return softDecision("bash_allowlist", "command not on allowlist" + (enforce ? ": " + redactedCommandExcerpt(command, 120) : ""), enforce);
+  }
+  return { decision: "allow" };
+}
+function evaluateWebFetch(input) {
+  const url = input.url || "";
+  if (!url) return hardDecision("url_missing", "WebFetch blocked: no URL provided");
+  const check = isBlockedWebFetchURL(url);
+  if (check.blocked) return hardDecision("private_url", "WebFetch blocked: " + check.reason);
+  return { decision: "allow" };
+}
+function evaluateToolPolicy(toolName, input, security, cronCLIPath, softRules = false) {
   const cfg = security;
-  const mode = cfg.mode || "block";
   if (cfg.request_source === "cron" && (toolName === "mcp" || toolName === "mcpScript" || toolName.startsWith("mcp__"))) {
     return evaluateCronMCPPolicy(toolName, input, cfg);
   }
   if (cfg.profile === "privileged") {
     return { decision: "allow", reason: "privileged profile bypass" };
   }
-  switch (toolName) {
-    case "Read":
-    case "Grep":
-    case "Glob":
-    case "LS":
-    case "Write":
-    case "Edit": {
-      const path = input.path || "";
-      if (!path) return { decision: "allow" };
-      return evaluatePathTool(toolName, path, cfg, cronCLIPath);
-    }
-    case "Bash": {
-      const command = input.command || "";
-      if (!command) return { decision: "allow" };
-      if (isDestructiveCommand(command)) {
-        const reason = "destructive command blocked: ".concat(redactedCommandExcerpt(command, 80));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (isExfiltrationCommand(command)) {
-        const reason = "exfiltration blocked: ".concat(redactedCommandExcerpt(command, 80));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (matchesEnvAccess(command)) {
-        const reason = "environment access blocked: command reads env vars or secrets";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (isDangerousGit(command)) {
-        const reason = "dangerous git operation blocked";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (/^make(\s|$)/.test(command) && !isSafeMakeCommand(command)) {
-        const reason = "unsafe make blocked: ".concat(redactedCommandExcerpt(command, 80));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) {
-        return { decision: "allow", reason: "cron CLI scheduling allowed" };
-      }
-      if (hasShellComposition(command)) {
-        const reason = "shell composition blocked: ".concat(redactedCommandExcerpt(command, 120));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (/^git\s/.test(command.trim()) && gitHasSensitiveArgs(command)) {
-        const reason = "git sensitive args blocked: ".concat(redactedCommandExcerpt(command, 120));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (matchesSafeGit(command)) {
-        return { decision: "allow", reason: "safe git command allowed" };
-      }
-      if (matchesBuildOrTest(command)) {
-        return { decision: "allow", reason: "build/test command allowed" };
-      }
-      if (cfg.profile === "execute_safe") {
-        const reason = "command not on allowlist: ".concat(redactedCommandExcerpt(command, 120));
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
-    }
-    case "WebFetch": {
-      const url = input.url || "";
-      if (!url) {
-        const reason = "WebFetch blocked: no URL provided";
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      const check = isBlockedWebFetchURL(url);
-      if (check.blocked) {
-        const reason = "WebFetch blocked: ".concat(check.reason);
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
-    }
+  const enforce = softEnforced(cfg.mode, softRules);
+  switch (classOf(toolName)) {
+    case "path":
+      return evaluatePathTool(canonicalToolName(toolName), input.path || ".", cfg, enforce, cronCLIPath);
+    case "shell":
+      return evaluateBash(input, cfg, enforce, cronCLIPath);
+    case "url":
+      return evaluateWebFetch(input);
+    case "unlisted":
+      return softDecision("unlisted_tool", "unlisted tool", enforce);
     default:
       return { decision: "allow" };
   }
@@ -2090,7 +2511,7 @@ var auditLogMaxBytes = 5 * 1024 * 1024;
 var auditLogBackups = 3;
 var MAX_AUDIT_LINE_BYTES = 16 * 1024;
 function auditLogPath() {
-  const root = process.env.AURELIA_HOME?.trim() || join(homedir2(), ".aurelia");
+  const root = process.env.AURELIA_HOME?.trim() || join(homedir3(), ".aurelia");
   return join(root, "audit.log");
 }
 function rotateAuditLogIfNeeded(path, incomingBytes) {
@@ -2131,6 +2552,7 @@ function logAudit(entry) {
   entry.decision = sanitizeAuditText(entry.decision, 64);
   entry.tool_name = sanitizeAuditText(entry.tool_name, 128);
   entry.reason = sanitizeAuditText(entry.reason, MAX_BRIDGE_LOG_RUNES);
+  if (entry.rule) entry.rule = sanitizeAuditText(entry.rule, 64);
   entry.cwd = sanitizeAuditText(entry.cwd, MAX_EVENT_VALUE_RUNES);
   entry.profile = sanitizeAuditText(entry.profile, 64);
   if (entry.agent_name) entry.agent_name = sanitizeAuditText(entry.agent_name, 128);
@@ -2149,23 +2571,19 @@ function logAudit(entry) {
   process.stderr.write(line);
   writeAuditFile(line);
 }
-function installSecurityHook(agent, security, audit = logAudit, cronCLIPath) {
+function installSecurityHook(agent, security, audit = logAudit, cronCLIPath, softRules = false) {
   const origBeforeToolCall = agent.beforeToolCall;
   if (typeof origBeforeToolCall !== "function") {
     throw new Error("security hook not available: PI SDK version too old");
   }
   const { chat_id, agent_name, profile, cwd } = security;
   agent.beforeToolCall = async (ctx, signal) => {
-    const decision = evaluateToolPolicy(
-      ctx.toolCall.name,
-      ctx.args,
-      security,
-      cronCLIPath
-    );
+    const decision = decideToolCall(ctx.toolCall.name, ctx.args, security, cronCLIPath, softRules);
     audit({
       decision: decision.decision,
       tool_name: ctx.toolCall.name,
       reason: decision.reason || "",
+      rule: decision.rule || "",
       chat_id,
       agent_name,
       profile,
@@ -2173,13 +2591,8 @@ function installSecurityHook(agent, security, audit = logAudit, cronCLIPath) {
       redacted: true
     });
     if (decision.decision === "block") {
-      redactedLog("security block: tool=".concat(ctx.toolCall.name, " reason=").concat(decision.reason));
+      redactedLog("security block: tool=".concat(ctx.toolCall.name, " rule=").concat(decision.rule ?? "policy"));
       return { block: true, reason: decision.reason };
-    }
-    if (decision.decision === "rewrite" && decision.input) {
-      if (typeof ctx.args === "object" && ctx.args !== null) {
-        Object.assign(ctx.args, decision.input);
-      }
     }
     try {
       return await origBeforeToolCall(ctx, signal);
@@ -2193,6 +2606,13 @@ function installSecurityHook(agent, security, audit = logAudit, cronCLIPath) {
   return () => {
     agent.beforeToolCall = origBeforeToolCall;
   };
+}
+function decideToolCall(name, args, security, cronCLIPath, softRules) {
+  try {
+    return evaluateToolPolicy(name, args, security, cronCLIPath, softRules);
+  } catch (err) {
+    return hardDecision("policy_error", "policy error, call blocked: " + (err instanceof Error ? err.message : String(err)));
+  }
 }
 function textFromContent(content) {
   if (!Array.isArray(content)) return "";
@@ -2346,8 +2766,8 @@ function createPiSessionSerializer() {
   async function serialize(create, isCanceled) {
     const prev = piSessionLock;
     let release;
-    piSessionLock = new Promise((resolve3) => {
-      release = resolve3;
+    piSessionLock = new Promise((resolve4) => {
+      release = resolve4;
     });
     try {
       await prev;
@@ -2424,8 +2844,8 @@ function createBridgeSessionRequestLifecycle() {
   let trackedSession;
   let sessionCreationComplete = false;
   let resolveSessionCreation;
-  const sessionCreated = new Promise((resolve3) => {
-    resolveSessionCreation = resolve3;
+  const sessionCreated = new Promise((resolve4) => {
+    resolveSessionCreation = resolve4;
   });
   let canceled = false;
   let inFlightBind;
@@ -2602,7 +3022,7 @@ var queryRuntimeDeps = {
   },
   translateTools: translateAllowedTools,
   waitForTools: waitForRegisteredTools,
-  installSecurityHook: (session, security, cronCLIPath) => installSecurityHook(session.agent, security, void 0, cronCLIPath),
+  installSecurityHook: (session, security, cronCLIPath, softRules) => installSecurityHook(session.agent, security, void 0, cronCLIPath, softRules),
   safeRequestID,
   snapshotUsage: snapshotSessionUsage,
   executionMetrics: executionMetricsForRequest,
@@ -2802,8 +3222,8 @@ function createGetSessionStatsRequestLifecycle(deps) {
   let canceled = false, started = false, terminalEmitted = false, disposed = false;
   let session, cancelPromise;
   let resolveRunDone;
-  const captureRunDone = (resolve3) => {
-    resolveRunDone = resolve3;
+  const captureRunDone = (resolve4) => {
+    resolveRunDone = resolve4;
   };
   const runDone = new Promise(captureRunDone);
   const emitOnce = (event) => {
@@ -2960,8 +3380,8 @@ async function handleCompactSession(req) {
   let canceled = false;
   let cancelPromise;
   let resolveCompactDone;
-  const compactDone = new Promise((resolve3) => {
-    resolveCompactDone = resolve3;
+  const compactDone = new Promise((resolve4) => {
+    resolveCompactDone = resolve4;
   });
   const sessionLifecycle = createBridgeSessionRequestLifecycle();
   const cancelActive = async (reason) => {
@@ -3098,7 +3518,7 @@ async function waitForPendingMessageCount(session, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (session.pendingMessageCount > 0) {
     if (Date.now() >= deadline) break;
-    await new Promise((resolve3) => setTimeout(resolve3, 50));
+    await new Promise((resolve4) => setTimeout(resolve4, 50));
   }
 }
 async function handleRotateSession(req) {

@@ -6,6 +6,17 @@ import assert from "node:assert";
 import { evaluateToolPolicy, installSecurityHook } from "./index.ts";
 import type { SecurityContext } from "./index.ts";
 
+// The cases below describe the enforce stage (soft rules block). Record-stage
+// behaviour is covered by tool-policy-enforcement.test.ts and bash-policy.test.ts.
+function evaluateToolPolicyEnforced(
+  toolName: string,
+  input: Record<string, unknown>,
+  security: Parameters<typeof evaluateToolPolicy>[2],
+  cronCLIPath?: string,
+): ReturnType<typeof evaluateToolPolicy> {
+  return evaluateToolPolicy(toolName, input, security, cronCLIPath, true);
+}
+
 const CLI = "/usr/local/bin/aurelia";
 
 function execSafe(): SecurityContext {
@@ -13,7 +24,7 @@ function execSafe(): SecurityContext {
 }
 
 function decide(command: string, cliPath: string | undefined): string {
-  return evaluateToolPolicy("Bash", { command }, execSafe(), cliPath).decision;
+  return evaluateToolPolicyEnforced("Bash", { command }, execSafe(), cliPath).decision;
 }
 
 describe("cron CLI grant through evaluateToolPolicy", () => {
@@ -47,9 +58,9 @@ describe("cron CLI grant through evaluateToolPolicy", () => {
     assert.equal(decide(cmd, CLI), "block");
   });
 
-  it("denies a granted-looking command whose prompt is destructive", () => {
+  it("allows a granted cron add whose prompt names a destructive command: the prompt is prose", () => {
     const cmd = `"${CLI}" cron add "0 9 * * *" "sudo rm -rf /" --chat-id -1001`;
-    assert.equal(decide(cmd, CLI), "block");
+    assert.equal(decide(cmd, CLI), "allow");
   });
 });
 
@@ -61,14 +72,14 @@ describe("Write and Edit cannot reach the granted CLI path", () => {
     const ctx: SecurityContext = { enabled: true, profile, mode: "block", cwd: WRITE_CWD, request_source: "cron" };
     for (const tool of ["Write", "Edit"]) {
       it(`${profile}: ${tool} to the granted path is refused`, () => {
-        assert.equal(evaluateToolPolicy(tool, { path: CLI_IN_CWD }, ctx, CLI_IN_CWD).decision, "block");
+        assert.equal(evaluateToolPolicyEnforced(tool, { path: CLI_IN_CWD }, ctx, CLI_IN_CWD).decision, "block");
       });
       it(`${profile}: ${tool} to a spelling of the granted path is refused`, () => {
-        assert.equal(evaluateToolPolicy(tool, { path: "/work/bin/./aurelia" }, ctx, CLI_IN_CWD).decision, "block");
+        assert.equal(evaluateToolPolicyEnforced(tool, { path: "/work/bin/./aurelia" }, ctx, CLI_IN_CWD).decision, "block");
       });
     }
     it(`${profile}: Write elsewhere in the cwd is still allowed`, () => {
-      assert.equal(evaluateToolPolicy("Write", { path: "/work/notes.md" }, ctx, CLI_IN_CWD).decision, "allow");
+      assert.equal(evaluateToolPolicyEnforced("Write", { path: "/work/notes.md" }, ctx, CLI_IN_CWD).decision, "allow");
     });
   }
 });
@@ -85,7 +96,7 @@ describe("installSecurityHook carries the granted CLI path to the policy", () =>
     restore();
 
     const withoutPath: HookAgent = { beforeToolCall: async () => undefined };
-    installSecurityHook(withoutPath, execSafe(), () => {});
+    installSecurityHook(withoutPath, execSafe(), () => {}, undefined, true);
     const denied = await withoutPath.beforeToolCall!({ toolCall: { name: "Bash" }, args: { command } } as Parameters<NonNullable<HookAgent["beforeToolCall"]>>[0], signal);
     assert.notEqual(denied, undefined);
   });
@@ -108,7 +119,7 @@ describe("Write/Edit target resolution uses the session cwd and real files", () 
   after(() => rmSync(root, { recursive: true, force: true }));
 
   const ctx: SecurityContext = { enabled: true, profile: "execute_safe", mode: "block", cwd: root, request_source: "cron" };
-  const blocked = (path: string, granted: string) => evaluateToolPolicy("Write", { path }, ctx, granted).decision === "block";
+  const blocked = (path: string, granted: string) => evaluateToolPolicyEnforced("Write", { path }, ctx, granted).decision === "block";
 
   it("bin/aurelia relative to the session cwd is the granted CLI", () => assert.ok(blocked("bin/aurelia", cli)));
   it("./bin/../bin/aurelia is the granted CLI", () => assert.ok(blocked("./bin/../bin/aurelia", cli)));
@@ -120,7 +131,7 @@ describe("Write/Edit target resolution uses the session cwd and real files", () 
     assert.ok(blocked(join(linkdir, "aurelia-next"), missingCli)));
   it("the ~ form names the home folder", () => assert.ok(blocked("~/.aurelia-policy-test/aurelia", homeCli)));
   it("another file in bin stays writable", () =>
-    assert.equal(evaluateToolPolicy("Write", { path: join(bin, "notes.txt") }, ctx, cli).decision, "allow"));
+    assert.equal(evaluateToolPolicyEnforced("Write", { path: join(bin, "notes.txt") }, ctx, cli).decision, "allow"));
   it("a relative file in the cwd stays writable", () =>
-    assert.equal(evaluateToolPolicy("Write", { path: "notes.md" }, ctx, cli).decision, "allow"));
+    assert.equal(evaluateToolPolicyEnforced("Write", { path: "notes.md" }, ctx, cli).decision, "allow"));
 });
