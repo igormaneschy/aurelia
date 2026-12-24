@@ -104,47 +104,8 @@ func (s *SQLiteCronStore) initialize() error {
 		}
 	}
 
-	_, err = s.db.Exec(`DROP TRIGGER IF EXISTS cron_job_definition_invalidates_approval;
-		CREATE TRIGGER cron_job_definition_invalidates_approval
-		AFTER UPDATE OF owner_user_id, target_chat_id, target_thread_id, cwd, agent_name,
-			timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin ON cron_jobs
-		WHEN OLD.owner_user_id IS NOT NEW.owner_user_id
-			OR OLD.target_chat_id IS NOT NEW.target_chat_id
-			OR OLD.target_thread_id IS NOT NEW.target_thread_id
-			OR OLD.cwd IS NOT NEW.cwd OR OLD.agent_name IS NOT NEW.agent_name
-			OR OLD.timezone IS NOT NEW.timezone OR OLD.schedule_type IS NOT NEW.schedule_type
-			OR OLD.cron_expr IS NOT NEW.cron_expr OR OLD.run_at IS NOT NEW.run_at
-			OR OLD.prompt IS NOT NEW.prompt
-			OR OLD.mcp_servers IS NOT NEW.mcp_servers
-			OR OLD.allow_memory_admin IS NOT NEW.allow_memory_admin
-		BEGIN
-			DELETE FROM cron_job_approvals WHERE job_id = NEW.id;
-		END`)
-	if err != nil {
-		return fmt.Errorf("create cron approval invalidation trigger: %w", err)
-	}
-
-	// definition_revision isolates "the job definition changed" from approval
-	// bookkeeping. Approving the same definition again must not make an
-	// in-flight completion look stale and cause a duplicate dispatch.
-	_, err = s.db.Exec(`DROP TRIGGER IF EXISTS cron_job_definition_revision_on_change;
-		CREATE TRIGGER cron_job_definition_revision_on_change
-		AFTER UPDATE OF owner_user_id, target_chat_id, target_thread_id, cwd, agent_name,
-			timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin ON cron_jobs
-		WHEN OLD.owner_user_id IS NOT NEW.owner_user_id
-			OR OLD.target_chat_id IS NOT NEW.target_chat_id
-			OR OLD.target_thread_id IS NOT NEW.target_thread_id
-			OR OLD.cwd IS NOT NEW.cwd OR OLD.agent_name IS NOT NEW.agent_name
-			OR OLD.timezone IS NOT NEW.timezone OR OLD.schedule_type IS NOT NEW.schedule_type
-			OR OLD.cron_expr IS NOT NEW.cron_expr OR OLD.run_at IS NOT NEW.run_at
-			OR OLD.prompt IS NOT NEW.prompt
-			OR OLD.mcp_servers IS NOT NEW.mcp_servers
-			OR OLD.allow_memory_admin IS NOT NEW.allow_memory_admin
-		BEGIN
-			UPDATE cron_jobs SET definition_revision = definition_revision + 1 WHERE id = NEW.id;
-		END`)
-	if err != nil {
-		return fmt.Errorf("create cron definition revision trigger: %w", err)
+	if err := s.ensureDefinitionTriggers(); err != nil {
+		return err
 	}
 
 	if err := s.initializeReviewVersions(); err != nil {
