@@ -41,6 +41,7 @@ type BotController struct {
 	stt                stt.Transcriber
 	cronHandler        *CronCommandHandler
 	cronReviews        *cron.ApprovalReviews
+	cronActivation     cronActivationService // test seam for the review surface; nil falls back to cronReviews
 	sessions           *session.Store
 	resolver           *runtime.PathResolver
 	personasDir        string

@@ -1,5 +1,25 @@
 ## MODIFIED Requirements
 
+### Requirement: Cron menu is owner-scoped and paginated
+The system SHALL open an inline job menu for `/cron` and `/cron list`, listing only jobs owned by the authenticated sender, with pagination when the list exceeds one page and an actionable empty state. In a group, the menu SHALL list only jobs targeting the current chat and topic, and SHALL tell the owner the full list lives in the private chat.
+
+#### Scenario: Owner opens the menu
+- **WHEN** an authorized owner sends `/cron`
+- **THEN** the bot SHALL send an inline menu with the owner's jobs and navigation/refresh/close buttons
+
+#### Scenario: Owner has many jobs
+- **WHEN** the owner's job count exceeds the page size
+- **THEN** the menu SHALL show next/previous navigation and the current page number
+
+#### Scenario: Owner has no jobs
+- **WHEN** the owner has no cron jobs
+- **THEN** the menu SHALL show an empty state with a creation hint and a close button
+
+#### Scenario: Group menu is scoped to the current topic
+- **WHEN** the owner opens the menu in a group
+- **THEN** the menu SHALL list only jobs targeting the current chat and topic
+- **AND** it SHALL tell the owner the full list is in the private chat
+
 ### Requirement: Job detail exposes state and actions
 The system SHALL render a job detail with status, schedule, approval state, MCP grant, memory-admin flag, directory and prompt, and SHALL expose only the actions valid for that job. In a group, detail SHALL omit the full directory, sensitive path patterns, and the MCP hash. The detail view SHALL NOT offer Detalhes of itself. Active jobs SHALL offer Pausar, Excluir, and navigation; pending jobs SHALL offer Ativar, Excluir, and navigation.
 

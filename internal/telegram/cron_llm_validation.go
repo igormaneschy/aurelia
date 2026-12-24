@@ -21,27 +21,31 @@ const cronLLMMissingTaskMessage = "Não identifiquei a tarefa; nada foi agendado
 // cronSchedulingVocab holds the normalized (lowercase, accent-stripped)
 // vocabulary a scheduling message may carry around its task without adding
 // content: command verbs, connectors, courtesy words, weekdays, months,
-// periods and relative-time words. Times and bare numbers are matched by
-// cronLooksLikeTimeOrDate. "não" is deliberately absent: a dropped negation
+// periods and relative-time words. Clock shapes ("9h", "9h30") and bare
+// numbers with time context are matched by cronMessageHoldsOnlyScheduling.
+// "não", the avisar/marcar families, "antes"/"depois", "do" and bare
+// numbers outside clock context are deliberately absent: dropping them
 // means the extraction may be truncated.
 var cronSchedulingVocab = map[string]bool{
-	// command verbs
+	// command verbs. The avisar/marcar families are deliberately absent:
+	// dropping them can truncate the task ("avisar o João" → "o João").
 	"agendar": true, "agenda": true, "agende": true,
 	"lembrar": true, "lembra": true, "lembre": true,
 	"criar": true, "cria": true, "crie": true,
-	"avisar": true, "avise": true, "avisa": true,
-	"marcar": true, "marque": true, "marca": true,
 	// pronouns and courtesy
-	"me": true, "mim": true, "por": true, "favor": true,
-	"obrigado": true, "obrigada": true, "valeu": true, "pode": true,
-	// connectors and articles
-	"de": true, "da": true, "do": true, "das": true, "dos": true,
+	"me": true, "mim": true,
+	// obrigado/obrigada/valeu/favor/por/pode and the manha/tarde/noite
+	// periods are deliberately absent: only the recognized full phrases
+	// next to a time or as courtesy remain acceptable (cronCourtesyPhrases).
+	// connectors and articles. "do" is deliberately absent: a dropped
+	// "do dia"/"do mês" must flag the extraction for activation.
+	"de": true, "da": true, "das": true, "dos": true,
 	"para": true, "pra": true, "pro": true, "que": true, "e": true,
 	"a": true, "o": true, "os": true, "as": true, "um": true, "uma": true,
 	// periods and day parts
 	"todo": true, "toda": true, "todos": true, "todas": true,
-	"hoje": true, "amanha": true, "manha": true, "tarde": true,
-	"noite": true, "dia": true, "depois": true, "antes": true,
+	"hoje": true, "amanha": true,
+	"dia":   true, // "antes"/"depois" deliberately absent: time modifiers carry meaning
 	"agora": true, "anteontem": true, "meio": true, "meia": true,
 	"diariamente": true, "semanalmente": true, "mensalmente": true,
 	// relative time
@@ -109,30 +113,106 @@ func validateCronLLMParse(text string, parsed *cronCreateParsed, now time.Time, 
 
 // cronMessageHoldsOnlyScheduling reports whether every word of message is
 // scheduling vocabulary: a command verb, connector, weekday, month, period,
-// courtesy word, or a time/bare number. Any other word — including "não" —
-// means the message carries content a parse may have dropped.
+// courtesy word, a clock shape ("9h", "9h30"), or a bare number with time
+// context. Any other word — including "não", a bare year like "2026" and a
+// dropped "do dia" — means the message carries content a parse may have
+// dropped.
 func cronMessageHoldsOnlyScheduling(message string) bool {
-	for _, word := range cronWords(message) {
-		normalized := normalizeCronWord(word)
-		if !cronSchedulingVocab[normalized] && !cronLooksLikeTimeOrDate(normalized) {
+	words := cronWords(message)
+	normalized := make([]string, len(words))
+	for i, w := range words {
+		normalized[i] = normalizeCronWord(w)
+	}
+	for i := 0; i < len(normalized); {
+		w := normalized[i]
+		if i+1 < len(normalized) && cronCourtesyPhrases[w][normalized[i+1]] {
+			i += 2
+			continue
+		}
+		if cronSchedulingVocab[w] || cronIsClockShape(w) {
+			i++
+			continue
+		}
+		if cronIsBareNumber(w) && cronNumberHasTimeContext(normalized, i) {
+			i++
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// cronCourtesyPhrases are the multi-word courtesies and parts-of-day that
+// stay acceptable only as the recognized full phrase ("por favor",
+// "da manhã"). Their words alone carry meaning and must flag the parse.
+var cronCourtesyPhrases = map[string]map[string]bool{
+	"por": {"favor": true},
+	"da":  {"manha": true, "tarde": true, "noite": true},
+}
+
+// cronIsClockShape matches clock tokens: digits and 'h' only, with at
+// least one of each ("9h", "9h30").
+func cronIsClockShape(word string) bool {
+	digits, hs := false, false
+	for _, r := range word {
+		if unicode.IsDigit(r) {
+			digits = true
+		} else if r == 'h' {
+			hs = true
+		} else {
+			return false
+		}
+	}
+	return digits && hs
+}
+
+// cronIsBareNumber reports whether the word is only digits ("2", "2026",
+// or the two halves of a colon-split clock like "09" and "30").
+func cronIsBareNumber(word string) bool {
+	if word == "" {
+		return false
+	}
+	for _, r := range word {
+		if !unicode.IsDigit(r) {
 			return false
 		}
 	}
 	return true
 }
 
-// cronLooksLikeTimeOrDate matches clock shapes and bare numbers ("9h",
-// "9h30"; "09:30" arrives as two numeric tokens at word splitting).
-func cronLooksLikeTimeOrDate(word string) bool {
-	if word == "" {
-		return false
-	}
-	for _, r := range word {
-		if !unicode.IsDigit(r) && r != 'h' {
-			return false
+// cronNumberHasTimeContext reports whether the bare number at index i sits
+// next to time/date vocabulary — within two words, so "5 de janeiro"
+// qualifies — or next to another bare number, the halves of a colon-split
+// clock ("09 30").
+func cronNumberHasTimeContext(words []string, i int) bool {
+	for j := i - 2; j <= i+2; j++ {
+		if j < 0 || j >= len(words) || j == i {
+			continue
+		}
+		if cronTimeDateWords[words[j]] {
+			return true
+		}
+		if (j == i-1 || j == i+1) && cronIsBareNumber(words[j]) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// cronTimeDateWords are the time/date vocabulary words that give a bare
+// number scheduling context ("2 horas", "dia 5", "5 de janeiro").
+var cronTimeDateWords = map[string]bool{
+	"hora": true, "horas": true, "minuto": true, "minutos": true,
+	"min": true, "mins": true, "dia": true, "mes": true,
+	"semana": true, "semanas": true, "hoje": true, "amanha": true,
+	"anteontem": true, "agora": true, "meio": true, "meia": true,
+	"domingo": true, "domingos": true, "segunda": true, "segundas": true,
+	"terca": true, "tercas": true, "quarta": true, "quartas": true,
+	"quinta": true, "quintas": true, "sexta": true, "sextas": true,
+	"sabado": true, "sabados": true, "feira": true, "feiras": true,
+	"janeiro": true, "fevereiro": true, "marco": true, "abril": true,
+	"maio": true, "junho": true, "julho": true, "agosto": true,
+	"setembro": true, "outubro": true, "novembro": true, "dezembro": true,
 }
 
 // normalizeCronWord lowercases, strips accents and drops combining marks so

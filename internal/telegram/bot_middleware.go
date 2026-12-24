@@ -365,6 +365,13 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 	// a corrupt profile timezone can't fail job creation.
 	tzName, _ := bc.userTimezone(safeSenderID(c.Sender()))
 
+	// Creation commands run the shared confirmation flow (direct approval
+	// plus one buttoned reply in this thread); every other command keeps
+	// the plain-text dispatch below.
+	if strings.HasPrefix(payload, "add ") || strings.HasPrefix(payload, "once ") {
+		return bc.handleCronCreateCommand(c, payload)
+	}
+
 	reply, err := bc.cronHandler.HandleText(context.Background(), userID, chatID, threadID, "/cron "+payload, tzName)
 	if err != nil {
 		return SendErrorWithThread(bc.bot, c.Chat(), err.Error(), threadID)
@@ -373,6 +380,28 @@ func (bc *BotController) handleCronCommand(c telebot.Context) error {
 		return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
 	}
 	return nil
+}
+
+// handleCronCreateCommand runs the shared confirmation flow for an
+// "/cron add|once" payload: direct approval when the live message and
+// stored permissions allow it, then one buttoned reply in this thread.
+// Directness is computed from the live message here and passed explicitly;
+// it is stored nowhere and confers no authority by itself.
+func (bc *BotController) handleCronCreateCommand(c telebot.Context, payload string) error {
+	tzName, tzLoc := bc.userTimezone(safeSenderID(c.Sender()))
+	userID := fmt.Sprintf("%d", c.Sender().ID)
+	threadID := c.Message().ThreadID
+	jobID, usage, err := bc.cronHandler.CreateCronJobFromCommand(context.Background(), payload, userID, c.Chat().ID, threadID, tzName)
+	if err != nil {
+		return SendErrorWithThread(bc.bot, c.Chat(), err.Error(), threadID)
+	}
+	if usage != "" {
+		return SendTextWithThread(bc.bot, c.Chat(), usage, threadID)
+	}
+	if jobID == "" {
+		return nil
+	}
+	return bc.confirmCronCreation(c, jobID, userID, cronRequestIsDirect(c), false, tzName, tzLoc)
 }
 
 const modelsPerPage = 10

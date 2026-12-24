@@ -16,30 +16,6 @@ import (
 	"github.com/igormaneschy/aurelia/internal/cron"
 )
 
-func (bc *BotController) cmdCronList(chatID int64, threadID int, userID int64) (string, error) {
-	if bc.cronHandler == nil {
-		return "Sistema de agendamentos não disponível.", nil
-	}
-	ctx := context.Background()
-	userIDStr := fmt.Sprintf("%d", userID)
-	jobs, err := bc.cronHandler.service.ListJobsByOwner(ctx, userIDStr)
-	if err != nil {
-		return "", fmt.Errorf("falha ao listar agendamentos: %w", err)
-	}
-	// Filter by current chat and thread so jobs from other groups/topics
-	// or different threads are not exposed.
-	var filtered []cron.CronJob
-	for _, j := range jobs {
-		if j.TargetChatID == chatID && j.TargetThreadID == threadID {
-			filtered = append(filtered, j)
-		}
-	}
-	if len(filtered) == 0 {
-		return "Nenhum agendamento encontrado neste chat.", nil
-	}
-	return formatCronJobs(filtered), nil
-}
-
 func (bc *BotController) cmdCronCancel(chatID int64, threadID int, userID int64, text string) (string, error) {
 	if bc.cronHandler == nil {
 		return "Sistema de agendamentos não disponível.", nil
@@ -168,7 +144,7 @@ func parseCronCreateResponse(raw string) (*cronCreateParsed, error) {
 	return &parsed, nil
 }
 
-func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, error) {
+func (bc *BotController) cmdCronCreate(c telebot.Context, text string, direct bool) (string, error) {
 	if bc.cronHandler == nil {
 		return "Sistema de agendamentos não disponível.", nil
 	}
@@ -209,16 +185,28 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 	isPrivateChat := c.Chat().Type == telebot.ChatPrivate
 	cwd := bc.currentCwdForContext(c.Chat().ID, c.Message().ThreadID, userID, isPrivateChat)
 
-	return bc.createCronJob(c, parsed, userID, cwd, tzName)
+	return bc.createCronJob(c, parsed, cronCreateContext{userID: userID, cwd: cwd, tzName: tzName, loc: loc, direct: direct})
 }
 
-// createCronJob persists the parsed schedule (recurring or once) and renders
-// the confirmation reply.
-func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreateParsed, userID int64, cwd string, tzName string) (string, error) {
+// cronCreateContext carries the per-request context the creation flow needs
+// beyond the parsed schedule: owner, working directory, profile timezone
+// and directness (computed by BotController from the live message, stored
+// nowhere).
+type cronCreateContext struct {
+	userID int64
+	cwd    string
+	tzName string
+	loc    *time.Location
+	direct bool
+}
+
+// createCronJob persists the parsed schedule (recurring or once) and runs
+// the shared confirmation flow.
+func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreateParsed, cc cronCreateContext) (string, error) {
 	ctx := context.Background()
 	chatID := c.Chat().ID
 	threadID := c.Message().ThreadID
-	userIDStr := fmt.Sprintf("%d", userID)
+	userIDStr := fmt.Sprintf("%d", cc.userID)
 
 	var (
 		jobID string
@@ -226,9 +214,9 @@ func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreatePars
 	)
 	switch parsed.Type {
 	case "cron":
-		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cwd, tzName, cron.CapabilityGrant{})
+		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cc.cwd, cc.tzName, cron.CapabilityGrant{})
 	case "once":
-		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cwd, cron.CapabilityGrant{})
+		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cc.cwd, cron.CapabilityGrant{})
 	default:
 		return "Não consegui determinar o tipo de agendamento.", nil
 	}
@@ -243,12 +231,12 @@ func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreatePars
 		return "", fmt.Errorf("falha ao criar agendamento: %w", err)
 	}
 
-	switch parsed.Type {
-	case "cron":
-		return fmt.Sprintf("Agendamento recorrente criado (`%s`)\nSchedule: `%s`\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.CronExpr, parsed.Prompt, jobID), nil
-	default:
-		return fmt.Sprintf("Agendamento pontual criado (`%s`)\nQuando: %s\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.RunAt, parsed.Prompt, jobID), nil
+	// The confirmation flow sends the single reply with buttons in this
+	// thread; the empty return keeps dispatch from sending a second one.
+	if err := bc.confirmCronCreation(c, jobID, userIDStr, cc.direct, parsed.NeedsActivation, cc.tzName, cc.loc); err != nil {
+		return "", err
 	}
+	return "", nil
 }
 
 // --- Timezone-aware cron parsing ---

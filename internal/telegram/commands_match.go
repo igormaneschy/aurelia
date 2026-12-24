@@ -299,6 +299,11 @@ func (bc *BotController) handleCommand(c telebot.Context, cmd *MatchedCommand) e
 		log.Printf("command error: type=%d err=%v", cmd.Type, pipelinepkg.RedactSecrets(err.Error()))
 		return SendErrorWithThread(bc.bot, c.Chat(), redactedCommandErrorText(err), threadID)
 	}
+	if reply == "" {
+		// The handler sent its own reply (e.g. the cron creation
+		// confirmation with buttons); nothing more to send.
+		return nil
+	}
 	return SendTextReplyWithThread(bc.bot, c.Chat(), reply, threadID)
 }
 
@@ -339,13 +344,15 @@ func (bc *BotController) dispatchSchedulingCommands(c telebot.Context, cmd *Matc
 		reply, err := bc.cmdSessionReset(chatID, threadID, userID, c.Chat().Type == telebot.ChatPrivate)
 		return reply, true, err
 	case CmdCronList:
-		reply, err := bc.cmdCronList(chatID, threadID, userID)
-		return reply, true, err
+		// The menu owns listing now: sendCronMenu sends exactly one
+		// reply; the empty return keeps the caller's send-once guard
+		// from double-sending.
+		return "", true, bc.sendCronMenu(c, 0, false)
 	case CmdCronCancel:
 		reply, err := bc.cmdCronCancel(chatID, threadID, userID, cmd.Text)
 		return reply, true, err
 	case CmdCronCreate:
-		reply, err := bc.cmdCronCreate(c, cmd.Text)
+		reply, err := bc.cmdCronCreate(c, cmd.Text, cronRequestIsDirect(c))
 		return reply, true, err
 	}
 	return "", false, nil

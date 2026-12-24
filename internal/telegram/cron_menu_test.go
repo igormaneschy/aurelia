@@ -1,13 +1,16 @@
 package telegram
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"gopkg.in/telebot.v3"
 
+	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/cron"
+	"github.com/igormaneschy/aurelia/internal/security"
 )
 
 func testCronMenuController(service *fakeCronCommandService) *BotController {
@@ -167,8 +170,11 @@ func TestCronMenuCallbackRejectsUnknownUser(t *testing.T) {
 	if err := bc.handleCronMenuCallback(c); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(c.editedText, "Permissão negada") {
-		t.Fatalf("unknown user result = %q", c.editedText)
+	if c.editedText != "" {
+		t.Fatalf("unknown user tap must not edit the owner's message: %q", c.editedText)
+	}
+	if !strings.Contains(strings.Join(c.callbackResponses, "|"), "Permissão negada") {
+		t.Fatalf("unknown user refusal = %q", c.callbackResponses)
 	}
 	if len(service.pauseByOwnerCalls) != 0 {
 		t.Fatal("unknown user paused a job")
@@ -296,11 +302,11 @@ func TestCronMenuConcludedOnceIsNotPaused(t *testing.T) {
 		ID: "job-once", OwnerUserID: "100", Active: false, ApprovalRecorded: true,
 		ScheduleType: "once", RunAt: &runAt, LastStatus: "success", Prompt: "report",
 	}
-	label := cronJobButtonLabel(job)
+	label := cronJobButtonLabel(job, cronViewData{Job: job})
 	if !strings.HasPrefix(label, "⏹️") || strings.Contains(label, "⏸️") {
 		t.Fatalf("concluded once label = %q", label)
 	}
-	text := formatCronJobDetail(job)
+	text := formatCronJobDetail(job, cronViewData{Job: job})
 	if !strings.Contains(text, "encerrado") || strings.Contains(text, "pausado") {
 		t.Fatalf("concluded once detail = %q", text)
 	}
@@ -311,7 +317,7 @@ func TestCronMenuConcludedOnceIsNotPaused(t *testing.T) {
 	bc := testCronMenuController(&fakeCronCommandService{})
 	c := newTestTelegramContext(100, 0, 100, "")
 	c.chat.Type = telebot.ChatPrivate
-	menu := bc.cronJobActions(c, job)
+	menu := bc.cronJobActions(c, job, "")
 	var labels []string
 	for _, row := range menu.InlineKeyboard {
 		for _, button := range row {
@@ -337,7 +343,7 @@ func TestCronMenuPausedRecurringWithoutNextRunOffersResume(t *testing.T) {
 	bc := testCronMenuController(&fakeCronCommandService{})
 	c := newTestTelegramContext(100, 0, 100, "")
 	c.chat.Type = telebot.ChatPrivate
-	menu := bc.cronJobActions(c, job)
+	menu := bc.cronJobActions(c, job, "")
 	var labels []string
 	for _, row := range menu.InlineKeyboard {
 		for _, button := range row {
@@ -346,5 +352,287 @@ func TestCronMenuPausedRecurringWithoutNextRunOffersResume(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(labels, " | "), "Retomar") {
 		t.Fatalf("paused recurring job did not offer resume: %v", labels)
+	}
+}
+
+func TestValidateCronLLMParse_VocabCorrections(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 5, 16, 12, 0, 0, 0, time.UTC)
+
+	// Dropped content words must flag the parse for activation: the
+	// avisar/marcar families, "antes"/"depois", the connector "do" (so
+	// "do dia" cannot drop silently) and bare numbers outside clock shape
+	// or time-adjacent context ("2026").
+	flagged := []struct{ name, msg, prompt string }{
+		{"avisar family", "me avise amanhã o João", "o João"},
+		{"marcar family", "marcar consulta amanhã às 9h", "consulta"},
+		{"do dia", "me lembra amanhã pagar conta do dia", "pagar conta"},
+		{"antes", "me lembra antes das 9h revisar emails", "revisar emails"},
+		{"bare year", "me lembra amanhã às 9h revisar 2026", "revisar"},
+	}
+	for _, tc := range flagged {
+		t.Run("flag/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			parsed := onceParsed(tc.prompt)
+			if got := validateCronLLMParse(tc.msg, parsed, now, ""); got != "" {
+				t.Errorf("dropped %q: got refusal %q, want pass", tc.name, got)
+			}
+			if !parsed.NeedsActivation {
+				t.Errorf("dropped %q must set NeedsActivation", tc.name)
+			}
+		})
+	}
+
+	// Numbers in clock shape or next to time/date vocabulary keep normal
+	// requests complete; the existing daily/every-N shapes stay complete.
+	complete := []struct{ name, msg, prompt, expr string }{
+		{"every-N hours", "a cada 2 horas revisar emails", "revisar emails", "0 */2 * * *"},
+		{"daily 9h", "agenda todo dia às 9h revisar emails", "revisar emails", "0 9 * * *"},
+		{"day-adjacent number", "me lembra 5 de janeiro às 9h revisar emails", "revisar emails", ""},
+		{"clock tokens", "me lembra às 09:30 revisar emails", "revisar emails", ""},
+		{"clock shape", "agenda às 9h30 revisar emails", "revisar emails", "30 9 * * *"},
+	}
+	for _, tc := range complete {
+		t.Run("complete/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var parsed *cronCreateParsed
+			if tc.expr == "" {
+				parsed = onceParsed(tc.prompt)
+			} else {
+				parsed = &cronCreateParsed{Type: "cron", CronExpr: tc.expr, Prompt: tc.prompt}
+			}
+			if got := validateCronLLMParse(tc.msg, parsed, now, ""); got != "" {
+				t.Errorf("%s: got refusal %q, want pass", tc.name, got)
+			}
+			if parsed.NeedsActivation {
+				t.Errorf("%s: normal request must stay complete", tc.name)
+			}
+		})
+	}
+}
+
+func TestCronMenuList_GroupLabelsHideRawContent(t *testing.T) {
+	t.Parallel()
+
+	next := time.Now().Add(time.Hour).UTC()
+	jobs := []cron.CronJob{
+		{ID: "job-secret", OwnerUserID: "100", TargetChatID: 500, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *",
+			Prompt: "enviar api_key = sk-live-1234567890abcdef", NextRunAt: &next},
+		{ID: "job-sensitive", OwnerUserID: "100", TargetChatID: 500, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *",
+			Prompt: "fazer backup da chave id_rsa", NextRunAt: &next},
+		{ID: "job-safe", OwnerUserID: "100", TargetChatID: 500, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *",
+			Prompt: "revisar emails do dia", NextRunAt: &next},
+	}
+	bc := testCronMenuController(&fakeCronCommandService{jobs: jobs})
+	c := newTestTelegramContext(500, 7, 100, "")
+	c.chat.Type = telebot.ChatSuperGroup
+
+	if err := bc.sendCronMenuMessage(c, 0, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, row := range firstCronMarkup(c.editedOpts).InlineKeyboard {
+		for _, b := range row {
+			labels = append(labels, b.Text)
+		}
+	}
+	joined := strings.Join(labels, "|")
+	for _, leak := range []string{"sk-live", "id_rsa", "0 9 * * *"} {
+		if strings.Contains(joined, leak) {
+			t.Errorf("group list label leaks %q: %q", leak, joined)
+		}
+	}
+	if !strings.Contains(joined, "revisar") {
+		t.Errorf("safe job label must still show its task prefix: %q", joined)
+	}
+}
+
+func TestCronMenuDetail_GroupUsesReviewSensitivePaths(t *testing.T) {
+	t.Parallel()
+
+	job := cronMenuTestJob("job-detail-sec", false, false)
+	job.Prompt = "enviar ~/.ssh para o NAS"
+	job.TargetChatID, job.TargetThreadID = 500, 7
+	svc := &fakeCronCommandService{jobs: []cron.CronJob{job}}
+	token := cronMenuToken(job.ID)
+
+	t.Run("review patterns withhold the task", func(t *testing.T) {
+		t.Parallel()
+		review := activationTestReview(job, "efefefefefefefef", "tok-sec", "execute_safe")
+		review.Security.SensitivePaths = []string{".ssh"}
+		bc := testActivationController(svc, &fakeCronActivation{review: review})
+		c := newTestTelegramContext(500, 7, 100, "")
+		c.chat.Type = telebot.ChatSuperGroup
+		if err := bc.sendCronJobMenuMessage(c, token, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(c.editedText, ".ssh") {
+			t.Fatalf("group detail leaks a sensitive path: %q", c.editedText)
+		}
+		if !strings.Contains(c.editedText, cronGroupUnsafeTask) {
+			t.Fatalf("group detail must withhold the task with a note: %q", c.editedText)
+		}
+	})
+
+	t.Run("unobtainable review withholds the task", func(t *testing.T) {
+		t.Parallel()
+		bc := testActivationController(svc, &fakeCronActivation{reviewErr: errors.New("digest failed")})
+		c := newTestTelegramContext(500, 7, 100, "")
+		c.chat.Type = telebot.ChatSuperGroup
+		if err := bc.sendCronJobMenuMessage(c, token, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(c.editedText, "enviar") {
+			t.Fatalf("group detail must withhold the task when the review is unavailable: %q", c.editedText)
+		}
+	})
+}
+
+func TestCronDeleteConfirm_GroupHidesIDsAndRawCron(t *testing.T) {
+	t.Parallel()
+
+	job := cronMenuTestJob("job-delete-full-id", false, false)
+	job.Prompt = "fazer backup da chave id_rsa"
+	job.TargetChatID, job.TargetThreadID = 500, 7
+	svc := &fakeCronCommandService{jobs: []cron.CronJob{job}}
+	review := activationTestReview(job, "abababababababab", "tok-del", "execute_safe")
+	review.Security.SensitivePaths = []string{"id_rsa"}
+	bc := testActivationController(svc, &fakeCronActivation{review: review})
+	c := newTestTelegramContext(500, 7, 100, "")
+	c.chat.Type = telebot.ChatSuperGroup
+
+	if err := bc.sendCronDeleteConfirm(c, "100", cronMenuToken(job.ID)); err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{job.ID, "0 9 * * *", "id_rsa"} {
+		if strings.Contains(c.editedText, leak) {
+			t.Errorf("group delete confirmation leaks %q: %q", leak, c.editedText)
+		}
+	}
+	if !strings.Contains(c.editedText, "Excluir") {
+		t.Fatalf("delete confirmation missing: %q", c.editedText)
+	}
+}
+
+// TestCronMenuCallback_AnswersExactlyOnce pins the callback answer
+// contract: every branch answers the callback query exactly once — denied
+// and group-not-found get an alert, every other branch a silent ack —
+// never both.
+func TestCronMenuCallback_AnswersExactlyOnce(t *testing.T) {
+	t.Parallel()
+
+	jobActive := cronMenuTestJob("job-active", true, true)
+	jobActive.TargetChatID, jobActive.TargetThreadID = 42, 7
+	jobPaused := cronMenuTestJob("job-paused", false, true)
+	jobPaused.TargetChatID, jobPaused.TargetThreadID = 42, 7
+	jobPending := cronMenuTestJob("job-pending", false, false)
+	jobPending.TargetChatID, jobPending.TargetThreadID = 42, 7
+	jobOther := cronMenuTestJob("job-other-topic", true, true)
+	jobOther.TargetChatID, jobOther.TargetThreadID = 42, 8
+	service := &fakeCronCommandService{jobs: []cron.CronJob{jobActive, jobPaused, jobPending, jobOther}}
+	bc := testActivationController(service, &fakeCronActivation{
+		review: activationTestReview(jobPending, "abababababababab", "tok-x", "execute_safe"),
+	})
+
+	cases := []struct {
+		name     string
+		data     string
+		sender   int64
+		group    bool
+		wantText string // the single answer's text; "" = silent ack
+	}{
+		{"denied", "list|0", 200, false, "Permissão negada."},
+		{"detail", "detail|" + cronMenuToken("job-active"), 100, false, ""},
+		{"list", "list|0", 100, false, ""},
+		{"help", "help|0", 100, false, ""},
+		{"close", "close|0", 100, false, ""},
+		{"pause", "pause|" + cronMenuToken("job-active"), 100, false, ""},
+		{"resume", "resume|" + cronMenuToken("job-paused"), 100, false, ""},
+		{"delete_confirm", "delete_confirm|" + cronMenuToken("job-active"), 100, false, ""},
+		{"activate", "activate|" + cronMenuToken("job-pending") + "|abababababababab", 100, false, ""},
+		{"delete", "delete|" + cronMenuToken("job-active"), 100, false, ""},
+		{"review in group", "review|" + cronMenuToken("job-active"), 100, true, ""},
+		{"revoke without review service", "revoke|" + cronMenuToken("job-pending"), 100, false, ""},
+		{"not found in group", "detail|deadbeef", 100, true, "Job não encontrado."},
+		{"other chat job in group", "activate|" + cronMenuToken("job-other-topic") + "|x", 100, true, "Job não encontrado."},
+	}
+	for _, tc := range cases {
+		// Sequential on purpose: the cases share one fake service and
+		// its call recorders, which are not concurrency-safe.
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestTelegramContext(42, 7, tc.sender, tc.data)
+			if tc.group {
+				c.chat.Type = telebot.ChatSuperGroup
+			} else {
+				c.chat.Type = telebot.ChatPrivate
+			}
+			if err := bc.handleCronMenuCallback(c); err != nil {
+				t.Fatal(err)
+			}
+			if len(c.callbackResponses) != 1 {
+				t.Fatalf("answers = %v, want exactly one", c.callbackResponses)
+			}
+			if c.callbackResponses[0] != tc.wantText {
+				t.Fatalf("answer = %q, want %q", c.callbackResponses[0], tc.wantText)
+			}
+		})
+	}
+}
+
+// TestCronMenuList_GroupLabelsUseConfigPatterns pins the pattern owner:
+// group labels use the configured SecurityConfig patterns (replacing the
+// defaults), falling back to the defaults only when config is nil/empty.
+func TestCronMenuList_GroupLabelsUseConfigPatterns(t *testing.T) {
+	t.Parallel()
+
+	next := time.Now().Add(time.Hour).UTC()
+	jobs := []cron.CronJob{
+		{ID: "job-conf", OwnerUserID: "100", TargetChatID: 500, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *",
+			Prompt: "ler o arquivo confidencial agora", NextRunAt: &next},
+		{ID: "job-default", OwnerUserID: "100", TargetChatID: 500, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *",
+			Prompt: "backup da id_rsa", NextRunAt: &next},
+	}
+	bc := &BotController{
+		cronHandler:  NewCronCommandHandler(&fakeCronCommandService{jobs: jobs}),
+		allowedUsers: map[int64]struct{}{100: {}},
+		config:       &config.AppConfig{SecurityConfig: security.SecurityConfig{SensitivePathPatterns: []string{"confidencial"}}},
+	}
+	c := newTestTelegramContext(500, 7, 100, "")
+	c.chat.Type = telebot.ChatSuperGroup
+
+	if err := bc.sendCronMenuMessage(c, 0, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, row := range firstCronMarkup(c.editedOpts).InlineKeyboard {
+		for _, b := range row {
+			labels = append(labels, b.Text)
+		}
+	}
+	joined := strings.Join(labels, "|")
+	if !strings.Contains(joined, "🔒 oculto") || strings.Contains(joined, "confidencial") {
+		t.Errorf("custom pattern must withhold the task: %q", joined)
+	}
+	if !strings.Contains(joined, "id_rsa") {
+		t.Errorf("configured patterns replace the defaults; id_rsa job must show its task: %q", joined)
+	}
+}
+
+// TestCronVocab_CourtesyPhrases pins the courtesy-word removal: only the
+// recognized full phrases ("por favor", "da manhã") stay acceptable; the
+// bare words must flag the parse.
+func TestCronVocab_CourtesyPhrases(t *testing.T) {
+	t.Parallel()
+
+	for _, msg := range []string{"agenda todo dia por favor", "agenda todo dia da manhã", "agenda todo dia da tarde"} {
+		if !cronMessageHoldsOnlyScheduling(msg) {
+			t.Errorf("%q must stay scheduling-only as a recognized phrase", msg)
+		}
+	}
+	for _, msg := range []string{"agenda todo dia obrigado", "agenda todo dia por", "agenda todo dia manhã", "agenda todo dia valeu", "agenda todo dia pode"} {
+		if cronMessageHoldsOnlyScheduling(msg) {
+			t.Errorf("%q must flag: the bare word is no longer unconditional vocabulary", msg)
+		}
 	}
 }
