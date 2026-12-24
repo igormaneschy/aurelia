@@ -3,7 +3,7 @@
 - [x] Add versioned `cron.db` schema migration for the activation-card outbox table keyed by job id (`internal/cron/store_schema.go`); test migration on an existing database.
 - [x] Insert the outbox row in the same transaction as CLI job creation; deleting or approving a job retires the row.
 - [x] Add CLI `--thread-id` flag in `cmd/aurelia/cron_cli.go` and pass it through `AddRecurringJob`/`AddOnceJob` (`internal/cron/service.go`).
-- [ ] Validate placement against the owner's authorization in the daemon service; fall back to the owner's private chat when unauthorized, updating the delivery target before card presentation; if no authorized destination exists, send no card and log the failure.
+- [x] Validate placement against the owner's authorization in the daemon service; fall back to the owner's private chat when unauthorized, updating the delivery target before card presentation; if no authorized destination exists, send no card and log the failure.
 - [x] Enforce expired one-shot rejection inside `saveApprovalAtRevision` (`internal/cron/approval_store.go`) by having `ApprovalReviews` pass its injected clock's `now` into it (the store has no clock), for every approval including private review (handler check is friendly-message only); replace the private-review warning that an overdue job may run immediately with a cannot-be-approved warning.
 - [ ] Tests: forged CLI origin (no authority granted), unauthorized thread falls back to private chat, no authorized destination sends no card and logs, outbox row written atomically with job creation, existing approvals survive upgrade, approval rejected at and after `RunAt` and allowed before it.
 
@@ -24,7 +24,7 @@
 
 ## 4. Card dispatcher wiring
 
-- [ ] Daemon poll of only the outbox table on the existing 15s cycle (`cmd/aurelia/app.go`); mark sent only after successful Telegram send, bounded retries, per-poll cap, harmless duplicates.
+- [x] Daemon poll of only the outbox table on the existing 15s cycle (`cmd/aurelia/app.go`); mark sent only after successful Telegram send, bounded retries, per-poll cap, harmless duplicates.
 - [ ] Tests: legacy pending job gets no card, Telegram-created pending job uses creation reply only, duplicate card is harmless, an unauthorized originating thread never receives the card; it falls back to the owner's private chat, no authorized destination sends no card and logs the failure, group unsafe content (over display limit, hidden/control characters, secret/sensitive-path prompt) withholds task text in every group confirmation, card and detail, active or pending, omits Ativar when pending, and leaves an active job active.
 
 ## 5. Bridge policy and prompts

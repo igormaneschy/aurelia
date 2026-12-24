@@ -635,16 +635,19 @@ func parseCronMenuCallbackData(data string) []string {
 // current chat: profile timezone, group flag and the current placement.
 func (bc *BotController) cronViewForChat(c telebot.Context, job cron.CronJob) cronViewData {
 	tzName, loc := bc.userTimezone(safeSenderID(c.Sender()))
-	// The security config is the pattern owner; nil or empty config falls
-	// back to the shipped defaults.
-	patterns := security.DefaultConfig().SensitivePathPatterns
-	if bc.config != nil && len(bc.config.SecurityConfig.SensitivePathPatterns) > 0 {
-		patterns = bc.config.SecurityConfig.SensitivePathPatterns
-	}
 	return cronViewData{
 		Job: job, InGroup: c.Chat().Type != telebot.ChatPrivate,
 		Now: time.Now(), Loc: loc, TZName: tzName,
 		HereChatID: c.Chat().ID, HereThreadID: c.Message().ThreadID,
-		SensitivePatterns: patterns,
+		SensitivePatterns: bc.sensitivePatterns(),
 	}
+}
+
+// sensitivePatterns is the single source of the sensitive-path patterns used
+// by group-safe labels: the security config's, or the shipped defaults.
+func (bc *BotController) sensitivePatterns() []string {
+	if bc.config != nil && len(bc.config.SecurityConfig.SensitivePathPatterns) > 0 {
+		return bc.config.SecurityConfig.SensitivePathPatterns
+	}
+	return security.DefaultConfig().SensitivePathPatterns
 }

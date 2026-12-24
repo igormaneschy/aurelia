@@ -68,10 +68,31 @@ type cronViewData struct {
 	// SensitivePatterns are the policy-owner sensitive-path patterns
 	// used for group-safe list labels; empty falls back to the defaults.
 	SensitivePatterns []string
+	// State is the confirmation state this view renders; the zero value is
+	// the creation reply's pending state. cronTaskFitsBudget measures it.
+	State cronConfirmationState
+	// Notes are suffix notes a card owes its owner (expiry, fallback). They
+	// are part of the rendered text and so of the budget.
+	Notes string
 }
 
 // cronPending reports whether a job still awaits human activation.
 func cronPending(job cron.CronJob) bool { return !job.ApprovalRecorded }
+
+// cronAwaitsActivation reports whether a confirmation state presents a job
+// still awaiting activation: the creation reply or an activation card.
+func cronAwaitsActivation(state cronConfirmationState) bool {
+	return state == cronConfirmCreatedPending || state == cronConfirmActivationCard
+}
+
+// cronAwaitReason explains why a job awaits activation. Agent and CLI tasks
+// always need it; a Telegram request needs it when it was not direct.
+func cronAwaitReason(state cronConfirmationState) string {
+	if state == cronConfirmActivationCard {
+		return "\nTarefas criadas pelo agente ou pela CLI sempre precisam da sua ativação antes da primeira execução.\n"
+	}
+	return "\nAguarda ativação porque todo agendamento precisa da sua confirmação antes da primeira execução, e este pedido não cumpriu os requisitos para aprovação automática.\n"
+}
 
 // cronReviewSensitivePaths extracts the sensitive-path patterns bound to a
 // prepared review, for the group unsafe-content check.
@@ -204,6 +225,7 @@ const (
 	cronConfirmCreatedPending cronConfirmationState = iota
 	cronConfirmCreatedActive
 	cronConfirmActivated
+	cronConfirmActivationCard
 )
 
 // renderCronConfirmation renders the creation-reply main message: the task
@@ -220,15 +242,14 @@ func renderCronConfirmation(v cronViewData, state cronConfirmationState) string 
 // review (callers withhold Ativar via cronTaskFitsBudget); an active job
 // shows a visibly truncated task.
 func renderCronConfirmationBudget(v cronViewData, state cronConfirmationState, limit int) string {
-	// Measure the full task: a task over the display limit must reach the
-	// over-budget branch (note for pending, truncation for active), never
-	// sneak through as a silently capped display.
-	// A pending task that cannot be shown in full withholds Ativar
-	// (cronTaskFitsBudget), so the card must say why rather than silently
-	// lacking the button. This covers both the display limit and the
-	// escaped-size budget.
-	if state == cronConfirmCreatedPending && !cronTaskFitsBudget(v, limit) {
-		return renderConfirmationBody(v, state, cronTaskTooLongNote)
+	v.State = state
+	// An awaiting state never truncates: the full text fits, or the too-long
+	// note replaces the task and callers withhold Ativar (cronTaskFitsBudget).
+	if cronAwaitsActivation(state) {
+		if !cronTaskFitsBudget(v, limit) {
+			return renderConfirmationBody(v, state, cronTaskTooLongNote)
+		}
+		return renderConfirmationBody(v, state, cronTaskDisplayText(v.Job, v, cronTaskDisplayLimit))
 	}
 	taskDisplay := cronTaskDisplayText(v.Job, v, math.MaxInt)
 	text := renderConfirmationBody(v, state, taskDisplay)
@@ -250,6 +271,8 @@ func renderConfirmationBody(v cronViewData, state cronConfirmationState, taskDis
 		b.WriteString("✅ Agendamento criado e ativo.\n\n")
 	case cronConfirmActivated:
 		b.WriteString("✅ Agendamento ativado.\n\n")
+	case cronConfirmActivationCard:
+		b.WriteString("🔔 Agendamento criado pelo agente ou pela CLI — aguardando sua ativação.\n\n")
 	default:
 		b.WriteString("⏳ Agendamento criado — aguardando ativação.\n\n")
 	}
@@ -257,8 +280,8 @@ func renderConfirmationBody(v cronViewData, state cronConfirmationState, taskDis
 	b.WriteString("Agendamento: " + escapeCronHTML(cronSchedulePhrase(v.Job, v)) + "\n")
 	b.WriteString("Próxima execução: " + cronNextRunLine(v.Job, v) + "\n")
 	b.WriteString("Entrega: " + escapeCronHTML(cronDeliveryPlace(v.Job, v)) + "\n")
-	if state == cronConfirmCreatedPending {
-		b.WriteString("\nAguarda ativação porque todo agendamento precisa da sua confirmação antes da primeira execução, e este pedido não cumpriu os requisitos para aprovação automática.\n")
+	if cronAwaitsActivation(state) {
+		b.WriteString(cronAwaitReason(state))
 		if v.Review != nil {
 			b.WriteString("\n" + cronPermissionSummary(v.Review))
 		}
@@ -266,6 +289,7 @@ func renderConfirmationBody(v cronViewData, state cronConfirmationState, taskDis
 	if v.InGroup {
 		b.WriteString("\n" + cronGroupWithheldFields + "\n")
 	}
+	b.WriteString(v.Notes)
 	return b.String()
 }
 
@@ -301,7 +325,7 @@ func cronTaskFitsBudget(v cronViewData, limit int) bool {
 		return false
 	}
 	display := cronTaskDisplayText(v.Job, v, cronTaskDisplayLimit)
-	return len(renderConfirmationBody(v, cronConfirmCreatedPending, display)) < limit
+	return len(renderConfirmationBody(v, v.State, display)) < limit
 }
 
 // cronPermissionSummary renders the permission block a pending message

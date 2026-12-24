@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 )
 
 type fakeCronCommandService struct {
+	// mu guards the call log: parallel subtests share one fake.
+	mu                sync.Mutex
 	addRecurringCalls []struct {
 		userID   string
 		chatID   int64
@@ -92,6 +95,8 @@ func (f *fakeCronCommandService) ListJobs(ctx context.Context, chatID int64) ([]
 }
 
 func (f *fakeCronCommandService) ListJobsByOwner(ctx context.Context, ownerUserID string) ([]cron.CronJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listByOwnerCalls = append(f.listByOwnerCalls, ownerUserID)
 	if f.listErr != nil {
 		return nil, f.listErr

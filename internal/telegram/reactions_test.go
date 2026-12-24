@@ -404,7 +404,7 @@ func TestReactionRealFailure(t *testing.T) {
 func TestReactionRedaction(t *testing.T) {
 	logs := resetReactionTestState(t)
 
-	deadlineErr := sanitizeReactionError("test-token", &url.Error{
+	deadlineErr := sanitizeTelegramError("test-token", &url.Error{
 		Op:  "Post",
 		URL: "https://api.telegram.org/bottest-token/setMessageReaction",
 		Err: context.DeadlineExceeded,
@@ -415,7 +415,7 @@ func TestReactionRedaction(t *testing.T) {
 	if strings.Contains(deadlineErr.Error(), "test-token") || strings.Contains(deadlineErr.Error(), "https://api.telegram.org") {
 		t.Fatalf("deadline error leaked token or URL: %v", deadlineErr)
 	}
-	canceledErr := sanitizeReactionError("test-token", &url.Error{
+	canceledErr := sanitizeTelegramError("test-token", &url.Error{
 		Op:  "Post",
 		URL: "https://api.telegram.org/bottest-token/setMessageReaction",
 		Err: context.Canceled,
@@ -426,7 +426,7 @@ func TestReactionRedaction(t *testing.T) {
 	if strings.Contains(canceledErr.Error(), "test-token") {
 		t.Fatalf("canceled error leaked token: %v", canceledErr)
 	}
-	rawErr := sanitizeReactionError("test-token", errors.New("dial failed for https://api.telegram.org/bottest-token/setMessageReaction"))
+	rawErr := sanitizeTelegramError("test-token", errors.New("dial failed for https://api.telegram.org/bottest-token/setMessageReaction"))
 	if rawErr == nil || strings.Contains(rawErr.Error(), "test-token") {
 		t.Fatalf("raw sanitized error leaked token: %v", rawErr)
 	}

@@ -51,6 +51,7 @@ type app struct {
 	schedulerStarted bool
 	cronCtx          context.Context
 	cronCancel       context.CancelFunc
+	cardDone         chan struct{}
 	ipcServer        *ipc.Server
 	uploads          *ipc.UploadManager
 	localRuns        *localrun.Manager
@@ -498,6 +499,7 @@ func (a *app) start() {
 			log.Printf("cron scheduler disabled (AURELIA_ENABLE_CRON=0)")
 		}
 	}
+	a.startCronCardDispatcher(cronEnabled, telegramEnabled)
 	a.startSessionGC()
 	if a.ipcServer != nil {
 		// Wire TUI handler before starting.
@@ -695,6 +697,7 @@ func (a *app) shutdown(ctx context.Context) {
 			log.Printf("Warning: cron scheduler shutdown timed out: %v", err)
 		}
 	}
+	a.waitCronCardDispatcher()
 	if a.bot != nil {
 		done := make(chan struct{})
 		go func() {
