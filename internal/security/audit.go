@@ -3,6 +3,7 @@ package security
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/igormaneschy/aurelia/internal/redact"
 	"io"
 	"log"
 	"os"
@@ -213,7 +214,7 @@ func redactAuditSensitive(s string) string {
 	if s == "" {
 		return s
 	}
-	result := s
+	result := redact.BotTokens(s)
 
 	// Prefix-pattern API keys and tokens (most selective first)
 	for _, re := range []*regexp.Regexp{

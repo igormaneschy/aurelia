@@ -26,7 +26,7 @@ The bridge security hook SHALL classify every tool name it can receive, in both 
 - **THEN** the test SHALL fail
 
 ### Requirement: Hard rules always block
-The hook SHALL block hard-rule violations in every security mode and in both stages. Hard rules cover sensitive credential and state paths and names, daemon integrity, destructive, exfiltration, environment and dangerous-git commands, unsafe make, private URLs, and daemon CLI verbs outside the exact grants listed in design.md D5.
+The hook SHALL block hard-rule violations in every security mode and in both stages. Hard rules cover sensitive credential and state paths and names, daemon integrity, destructive, exfiltration, environment and dangerous-git commands, unsafe make, private URLs, and daemon CLI verbs outside the exact grants listed in design.md D5. A curl or wget call whose every destination is literal loopback is not an exfiltration hard violation; it is judged by the soft rules (design.md D5).
 
 #### Scenario: Read of a credential path in warn mode
 - **GIVEN** `security.mode` is `warn`

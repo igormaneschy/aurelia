@@ -76,7 +76,7 @@ func (p *progressReporter) deliverDisplay(display string) {
 	if p.msg == nil {
 		sent, err := p.deliver.Send(p.chat, display, p.threadID)
 		if err != nil {
-			log.Printf("Progress send error: %v", err)
+			log.Printf("Progress send error: %v", sanitizeTelegramError("", err))
 			return
 		}
 		p.msg = sent
@@ -89,7 +89,7 @@ func (p *progressReporter) deliverDisplay(display string) {
 		return
 	}
 	if err := p.deliver.Edit(p.msg, display); err != nil {
-		log.Printf("Progress edit error: %v", err)
+		log.Printf("Progress edit error: %v", sanitizeTelegramError("", err))
 		return
 	}
 	p.lastText = display

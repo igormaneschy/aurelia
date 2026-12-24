@@ -130,11 +130,12 @@ func NewBotController(
 		Token:   cfg.TelegramBotToken,
 		Poller:  &telebot.LongPoller{Timeout: 10 * time.Second},
 		Offline: offline,
+		OnError: logBotError(cfg.TelegramBotToken),
 	}
 
 	b, err := telebot.NewBot(pref)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create bot: %w", err)
+		return nil, newBotError(cfg.TelegramBotToken, err)
 	}
 
 	botCwd, err := os.Getwd()

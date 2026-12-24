@@ -49,7 +49,7 @@ func TestSendContextText_SendsTelegramHTML(t *testing.T) {
 }
 
 func TestSendContextText_FallsBackToPlainText(t *testing.T) {
-	sender := &stubContextSender{firstSendErr: errors.New("bad html")}
+	sender := &stubContextSender{firstSendErr: errors.New("Bad Request: can't parse entities: Can't find end of the entity")}
 
 	if err := SendContextText(sender, "## Titulo"); err != nil {
 		t.Fatalf("SendContextText returned error: %v", err)

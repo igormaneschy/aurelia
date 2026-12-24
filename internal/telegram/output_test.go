@@ -56,7 +56,7 @@ func TestSendText_SendsTelegramHTML(t *testing.T) {
 }
 
 func TestSendText_FallsBackToPlainTextWhenHTMLSendFails(t *testing.T) {
-	sender := &stubSender{firstSendErr: errors.New("bad html")}
+	sender := &stubSender{firstSendErr: errors.New("Bad Request: can't parse entities: Can't find end of the entity")}
 	chat := &telebot.Chat{ID: 123}
 
 	if _, err := sendTextWithSender(sender, chat, "## Title", 200, 0); err != nil {
@@ -147,7 +147,7 @@ func TestSendError_SendsFormattedHTML(t *testing.T) {
 }
 
 func TestSendError_FallsBackToPlainTextWhenHTMLSendFails(t *testing.T) {
-	sender := &stubSender{firstSendErr: errors.New("bad html")}
+	sender := &stubSender{firstSendErr: errors.New("Bad Request: can't parse entities: Can't find end of the entity")}
 	chat := &telebot.Chat{ID: 123}
 
 	if err := sendErrorWithSender(sender, chat, "Erro", "max iterations reached", 0); err != nil {

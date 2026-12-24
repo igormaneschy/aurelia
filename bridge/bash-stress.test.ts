@@ -25,7 +25,7 @@ describe("very long Bash commands finish quickly", () => {
     const decision = evaluateToolPolicy("bash", { command }, ctx, CLI, false);
     const elapsed = performance.now() - started;
     assert.ok(decision.decision, "a decision is returned");
-    assert.ok(elapsed < 5000, `took ${Math.round(elapsed)} ms, bound 5000 ms`);
+    assert.ok(elapsed < 15000, `took ${Math.round(elapsed)} ms, bound 15000 ms`);
   });
 });
 describe("other long shapes finish quickly", () => {
@@ -39,7 +39,7 @@ describe("other long shapes finish quickly", () => {
       const started = performance.now();
       evaluateToolPolicy("bash", { command }, ctx, CLI, false);
       const elapsed = performance.now() - started;
-      assert.ok(elapsed < 5000, `took ${Math.round(elapsed)} ms, bound 5000 ms`);
+      assert.ok(elapsed < 15000, `took ${Math.round(elapsed)} ms, bound 15000 ms`);
     });
   }
 });

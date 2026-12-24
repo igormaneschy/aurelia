@@ -290,7 +290,7 @@ func (bc *BotController) downloadTelegramFile(file *telebot.File, name string) (
 
 	if err := bc.bot.Download(file, tempPath); err != nil {
 		_ = os.Remove(tempPath)
-		return "", err
+		return "", sanitizeTelegramError(bc.bot.Token, err)
 	}
 	return tempPath, nil
 }

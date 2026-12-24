@@ -67,7 +67,7 @@ func TestCommandErrorSanitizationBoundary(t *testing.T) {
 		t.Fatalf("HTML payload lost redaction or cause: %q", htmlPayload)
 	}
 
-	fallbackSender := &stubSender{firstSendErr: errors.New("format rejected")}
+	fallbackSender := &stubSender{firstSendErr: errors.New("Bad Request: can't parse entities: Can't find end of the entity")}
 	if err := sendErrorWithSender(fallbackSender, chat, "Erro", text, 0); err != nil {
 		t.Fatalf("sendErrorWithSender fallback path: %v", err)
 	}

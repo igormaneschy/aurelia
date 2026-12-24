@@ -3,6 +3,9 @@ import { enforcementOf, hardDecision, isSoftRule, softDecision, softEnforced, ty
 import { classOf, canonicalToolName } from "./tool-policy-map";
 import { auditProgram, bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
 import type { BashToken } from "./bash-policy";
+import { exfiltrationStage } from "./exfiltration";
+import { isLoopbackOnlyNetwork } from "./loopback-exemption";
+export { isExfiltrationCommand } from "./exfiltration";
 import { resolvePathInput, resolveToolPaths, type PathLookup } from "./tool-path";
 import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync, truncateSync } from "node:fs";
@@ -1043,10 +1046,14 @@ export interface InflightTool {
 export { healthDecisionFor, stallTelemetryFor } from "./query-events";
 export type { HealthDecision, HealthDecisionInput } from "./query-events";
 
+// Telegram bot tokens: /bot<id>:<secret> URLs and bare <id>:<35-character secret>.
+const BOT_TOKEN_RE = /\bbot\d{6,}(?::|%3A)[A-Za-z0-9_-]{30,}|\b\d{8,}(?::|%3A)[A-Za-z0-9_-]{35}\b/g;
+
 // Redact common credential patterns from log/error messages to prevent leaking
 // sensitive content (API keys, tokens, auth headers, private keys) through logs.
 export function redactSDKError(msg: string): string {
   return msg
+    .replace(BOT_TOKEN_RE, "[TELEGRAM_TOKEN_REDACTED]")
     // API keys: sk-*, pk-*, sk-ant-*, sk-proj-*
     .replace(/\bsk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]")
     .replace(/\bpk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]")
@@ -1386,23 +1393,6 @@ export function isDestructiveCommand(command: string): boolean {
   return false;
 }
 
-export function isExfiltrationCommand(command: string): boolean {
-  const lower = command.trim().toLowerCase();
-
-  const hasNetworkTool = ["curl ", "wget ", "nc ", "ncat ", "scp ", "rsync "].some(
-    (t) => lower.includes(t),
-  );
-  if (!hasNetworkTool) return false;
-
-  const suspicious = [
-    "$(cat ", "`cat `", "`env`", "$(env)",
-    "<~", ".env", "id_rsa", "token", "secret", "password",
-    "-d @", " --data @", "--data-raw", "--data-binary",
-    "-F ", "--form ", "file=@",
-    "| nc ", "| ncat ",
-  ];
-  return suspicious.some((s) => lower.includes(s));
-}
 
 // echoesSecretVariable is true when echo names a variable whose name looks like a
 // credential. Other variables, such as $HOME or $PATH, are not env access.
@@ -1864,7 +1854,14 @@ function readSensitive(path: string, cwd: string, patterns: string[]): boolean {
 
 // bashTokenSensitive judges one Bash word. Inside the PI agent folders the name rule
 // applies to the word and to the canonical target of its symlink.
+// isRcConfig is true for the curl and wget config files, which both tools read on every run.
+function isRcConfig(path: string): boolean {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  return base === ".curlrc" || base === ".wgetrc";
+}
+
 function bashTokenSensitive(token: string, cwd: string, patterns: string[]): boolean {
+  if (isRcConfig(token)) return true;
   const resolved = resolvePathInput(token, cwd);
   if (piReadableRelative(resolved, cwd) === undefined) return isSensitivePath(token, patterns);
   return readSensitive(resolved, cwd, patterns) || readSensitive(canonicalOrSelf(resolved), cwd, patterns);
@@ -1924,6 +1921,25 @@ function pathSensitive(job: PathJob): boolean {
 }
 // evaluatePathTool judges every path the SDK tool may open: the raw argument and
 // each resolved candidate. Any blocked candidate blocks the call.
+// writeRefusal blocks a write to the granted CLI binary or to a curl or wget config file.
+function writeRefusal(args: {
+  isWrite: boolean;
+  rawPath: string;
+  candidates: string[];
+  cronCLIPath?: string;
+  cwd: string;
+}): PolicyDecision | undefined {
+  if (!args.isWrite) return undefined;
+  if (args.cronCLIPath) {
+    const refusal = grantedCLIRefusal(args.rawPath, args.candidates, args.cronCLIPath, args.cwd);
+    if (refusal) return refusal;
+  }
+  if (args.candidates.some(isRcConfig)) {
+    return hardDecision("sensitive_path", "write to curl or wget config blocked: " + args.rawPath);
+  }
+  return undefined;
+}
+
 function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContext, enforce: boolean, cronCLIPath?: string): PolicyDecision {
   const isWrite = toolName === "Write" || toolName === "Edit";
   const cwd = cfg.cwd || process.cwd();
@@ -1931,11 +1947,9 @@ function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContex
   if ("error" in resolution) return hardDecision("path_unresolved", resolution.error);
   // Judged on canonical locations only, so a symlink in cwd cannot hide its target.
   const candidates = [...new Set(resolution.paths.map(canonicalOrSelf))];
-  // The granted binary is never writable, in every mode and stage.
-  if (isWrite && cronCLIPath) {
-    const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
-    if (refusal) return refusal;
-  }
+  // The granted binary and curl or wget config files are never writable.
+  const refusal = writeRefusal({ isWrite, rawPath, candidates, cronCLIPath, cwd });
+  if (refusal) return refusal;
   // Hard: a sensitive path blocks in every mode, even when it is also outside cwd.
   const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
   if (pathSensitive({ isWrite, rawPath, lexical: resolution.paths, canonical: candidates, cwd, patterns })) {
@@ -1993,11 +2007,16 @@ function hardBashRule(raw: string): { code: string; reason: string } | undefined
   if (isDestructiveCommand(text) || isRecursiveSystemRemoval(text)) {
     return { code: "destructive", reason: excerpt("destructive command blocked") };
   }
-  if (isExfiltrationCommand(text)) return { code: "exfiltration", reason: excerpt("exfiltration blocked") };
   if (matchesEnvAccess(text)) return { code: "env_access", reason: "environment access blocked: command reads env vars or secrets" };
   if (isDangerousGit(text)) return { code: "dangerous_git", reason: "dangerous git operation blocked" };
   if (/^make(\s|$)/.test(text) && !isSafeMakeCommand(text)) return { code: "unsafe_make", reason: excerpt("unsafe make blocked") };
   return undefined;
+}
+
+// exfiltrationReason is the hard reason for a credential request that is not exempt: the
+// redacted stage, then static guidance on what is allowed.
+function exfiltrationReason(stage: string): string {
+  return "exfiltration blocked: " + redactedCommandExcerpt(stage, 160) + ". Requests carrying credentials are allowed only to localhost or 127.0.0.1, without redirects or proxies; filter with jq or grep.";
 }
 
 // hardBashViolation applies the hard rules to lexed text, never to the raw command
@@ -2007,14 +2026,19 @@ function hardBashRule(raw: string): { code: string; reason: string } | undefined
 function hardBashViolation(command: string, cfg: SecurityContext, cronCLIPath?: string, depth = 0): PolicyDecision | undefined {
   const { segments, unbalanced } = parseBash(command);
   const texts = judgedTexts(command, segments, unbalanced);
-  const hard = texts.map(hardBashRule).find((h) => h !== undefined);
+  const hard = texts.map((text) => hardBashRule(text)).find((h) => h !== undefined);
   if (hard) return hardDecision(hard.code, hard.reason);
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  const cwd = cfg.cwd || process.cwd();
+  const sensitive = (t: string) => bashTokenSensitive(t, cwd, patterns);
+  if (!isLoopbackOnlyNetwork(command, sensitive)) {
+    const stage = exfiltrationStage(command);
+    if (stage !== undefined) return hardDecision("exfiltration", exfiltrationReason(stage));
+  }
   if (texts.some((text) => /^git\s/.test(text.trim()) && gitHasSensitiveArgs(text))) {
     return hardDecision("git_sensitive_args", "git sensitive args blocked");
   }
-  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-  const cwd = cfg.cwd || process.cwd();
-  const token = bashHardViolation(command, cronCLIPath, (t) => bashTokenSensitive(t, cwd, patterns));
+  const token = bashHardViolation(command, cronCLIPath, sensitive);
   if (token) return hardDecision(token.rule, token.reason);
   return nestedShellViolation(command, cfg, cronCLIPath, depth);
 }

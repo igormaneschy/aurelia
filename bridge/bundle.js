@@ -369,12 +369,12 @@ var REMOTE_SHELLS = /* @__PURE__ */ new Set(["ssh", "sftp"]);
 var REMOTE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"]);
 function shellPayloads(words) {
   if (REMOTE_SHELLS.has(basename(words[0]?.text ?? ""))) return remotePayload(words);
-  const head = basename(words[0]?.text ?? "");
-  if (head === "eval") {
+  const head2 = basename(words[0]?.text ?? "");
+  if (head2 === "eval") {
     const body = words.slice(1).map((t) => t.text).join(" ");
     return body === "" ? [] : [body];
   }
-  if (!SHELLS.has(head)) return [];
+  if (!SHELLS.has(head2)) return [];
   const flag = words.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c$/.test(t.text));
   return flag !== -1 && words[flag + 1] ? [words[flag + 1].text] : [];
 }
@@ -394,18 +394,18 @@ function segmentViolation(seg, cliPath, isSensitive) {
   const words = commandWords(seg);
   return tokenViolation(seg, words[0], cliPath, isSensitive) ?? daemonVerbViolation(words, cliPath);
 }
-function tokenViolation(seg, head, cliPath, isSensitive) {
+function tokenViolation(seg, head2, cliPath, isSensitive) {
   for (const tok of seg) {
-    const hit = singleTokenViolation(tok, head, cliPath, isSensitive);
+    const hit = singleTokenViolation(tok, head2, cliPath, isSensitive);
     if (hit) return hit;
   }
   return void 0;
 }
-function singleTokenViolation(tok, head, cliPath, isSensitive) {
+function singleTokenViolation(tok, head2, cliPath, isSensitive) {
   if (STATE_FILES.has(basename(tok.text))) {
     return { rule: "state_file", reason: "access to daemon state file blocked" };
   }
-  if (cliPath && tok !== head && tok.text === cliPath) {
+  if (cliPath && tok !== head2 && tok.text === cliPath) {
     return { rule: "daemon_binary", reason: "use of the daemon binary outside the granted command blocked" };
   }
   if (judgedValues(tok).some((v) => isSensitive(v))) return { rule: "sensitive_path", reason: SENSITIVE_REASON };
@@ -482,6 +482,271 @@ function auditProgram(command) {
   const known = programs.filter((name) => name !== "");
   if (known.length === 0 || known.some((name) => !AUDIT_PROGRAMS.has(name))) return "other";
   return known[0];
+}
+
+// loopback-exemption.ts
+var NETWORK_HEADS = /* @__PURE__ */ new Set(["curl", "wget"]);
+var ALLOWED_HEADS = /* @__PURE__ */ new Set(["jq", "grep", "head", "tail", "tr", "wc", "cut", "cat", "echo", "printf", "cd", "true", "test"]);
+var FORBIDDEN_TOOLS = /\b(nc|ncat|scp|rsync|ssh|sftp)\b/i;
+var PROXY_OR_CONFIG = /(?:^|[\s;&|(])(?:export\s+|declare\s+|local\s+)?(?:\w*proxy\w*|CURL_HOME|WGETRC|HOME|XDG_CONFIG_HOME)\s*=|\bexport\s+(?:-\w+\s+)*(?:\w*proxy\w*|CURL_HOME|WGETRC|HOME|XDG_CONFIG_HOME)\b/i;
+var ASSIGNMENT2 = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var NETWORK_WORD = /\b(curl|wget)\b/gi;
+var UPLOAD_OPTION = /^(-[a-zA-Z]*T[a-zA-Z]*|--upload-file)$/;
+var MAX_DEPTH = 3;
+var CURL = {
+  noValueShort: "svSfkgNqI#i",
+  valueShort: "HdFoXAumwbcTeCyYzE",
+  forbiddenShort: "LKx",
+  noValueLong: /* @__PURE__ */ new Set(["--silent", "--show-error", "--verbose", "--include", "--head", "--insecure", "--fail", "--globoff", "--no-buffer", "--compressed", "--progress-bar", "--fail-with-body"]),
+  valueLong: /* @__PURE__ */ new Set(["--header", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--form", "--output", "--request", "--user-agent", "--user", "--max-time", "--write-out", "--cookie", "--cookie-jar", "--upload-file", "--referer", "--max-redirs", "--retry", "--connect-timeout", "--json", "--oauth2-bearer", "--cert", "--key", "--cacert", "--limit-rate", "--time-cond", "--range", "--continue-at", "--output-dir"]),
+  forbiddenLong: /* @__PURE__ */ new Set(["--resolve", "--connect-to", "--config", "--next", "--location", "--location-trusted", "--unix-socket", "--interface", "--dns-servers", "--doh-url"])
+};
+var WGET = {
+  noValueShort: "qScN",
+  valueShort: "OoatTwUP",
+  forbiddenShort: "ieHrmplL",
+  noValueLong: /* @__PURE__ */ new Set(["--quiet", "--server-response", "--continue", "--no-clobber", "--no-check-certificate"]),
+  valueLong: /* @__PURE__ */ new Set(["--output-document", "--output-file", "--append-output", "--tries", "--timeout", "--wait", "--user-agent", "--header", "--post-data", "--body-data", "--user", "--password", "--referer", "--directory-prefix", "--load-cookies", "--save-cookies", "--ca-certificate"]),
+  forbiddenLong: /* @__PURE__ */ new Set(["--input-file", "--execute", "--recursive", "--mirror", "--span-hosts", "--page-requisites", "--level", "--relative"])
+};
+function optionKind(text, spec, isCurl) {
+  if (text.startsWith("--")) return longOptionKind(text, spec, isCurl);
+  const letters = text.slice(1);
+  if (letters === "") return "reject";
+  for (let i = 0; i < letters.length; i++) {
+    const ch = letters[i];
+    if (spec.forbiddenShort.includes(ch)) return "reject";
+    if (spec.valueShort.includes(ch)) return i === letters.length - 1 ? "value" : "inline";
+    if (!spec.noValueShort.includes(ch)) return "reject";
+  }
+  return "none";
+}
+function longOptionKind(text, spec, isCurl) {
+  const eq = text.indexOf("=");
+  const name = eq < 0 ? text : text.slice(0, eq);
+  if (spec.forbiddenLong.has(name) || name.startsWith("--proxy") || name.startsWith("--socks")) return "reject";
+  if (name === "--url" && isCurl) return eq < 0 ? "url" : "reject";
+  if (spec.valueLong.has(name)) return eq < 0 ? "value" : "inline";
+  return eq < 0 && spec.noValueLong.has(name) ? "none" : "reject";
+}
+var LOOPBACK_IPV4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+function canonicalLoopbackIPv4(host) {
+  const parts = host.split(".");
+  return LOOPBACK_IPV4.test(host) && parts.every((p) => String(Number(p)) === p && Number(p) <= 255);
+}
+function isLoopbackUrl(raw) {
+  if (raw === "" || /[$\u0060\\\s]/.test(raw)) return false;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(raw);
+  if (scheme && !/^https?$/i.test(scheme[1])) return false;
+  const rest = scheme ? raw.slice(scheme[0].length) : raw;
+  if (rest.includes("@")) return false;
+  const rawHost = rest.split(/[/?#]/)[0].replace(/:\d*$/, "").toLowerCase();
+  let url;
+  try {
+    url = new URL("http://" + rest);
+  } catch {
+    return false;
+  }
+  if (url.username !== "" || url.password !== "") return false;
+  if (rawHost === "localhost" || rawHost === "[::1]") return url.hostname === rawHost;
+  return canonicalLoopbackIPv4(rawHost) && url.hostname === rawHost;
+}
+function fileOf(option, value) {
+  if (UPLOAD_OPTION.test(option)) return value;
+  if (value.startsWith("@")) return value.slice(1);
+  const at = value.indexOf("=@");
+  if (at >= 0) return value.slice(at + 2);
+  const lt = value.indexOf("=<");
+  if (lt >= 0) return value.slice(lt + 2);
+  const name = /^[^=@\s]*@(.+)$/.exec(value);
+  return name ? name[1] : void 0;
+}
+function fileAllowed(option, value, isSensitive) {
+  const file = fileOf(option, value);
+  return file === void 0 || file !== "-" && file !== "" && !isSensitive(file);
+}
+function destinationsAreLoopback(words, spec, isCurl, isSensitive) {
+  const dests = [];
+  for (let i = 1; i < words.length; i++) {
+    const text = words[i].text;
+    if (!text.startsWith("-")) {
+      dests.push(text);
+      continue;
+    }
+    const kind = optionKind(text, spec, isCurl);
+    if (kind === "reject") return false;
+    if (kind === "none") continue;
+    if (kind === "url") {
+      i++;
+      if (i >= words.length) return false;
+      dests.push(words[i].text);
+      continue;
+    }
+    if (kind === "inline") {
+      if (!fileAllowed(text, text.startsWith("--") ? text.slice(text.indexOf("=") + 1) : text.slice(2), isSensitive)) return false;
+      continue;
+    }
+    i++;
+    if (i >= words.length || !fileAllowed(text, words[i].text, isSensitive)) return false;
+  }
+  return dests.length > 0 && dests.every(isLoopbackUrl);
+}
+function head(text) {
+  return text.slice(text.lastIndexOf("/") + 1);
+}
+function networkWordCount(text) {
+  return (text.match(NETWORK_WORD) ?? []).length;
+}
+function allowedSegment(seg) {
+  let leading = 0;
+  while (leading < seg.length && ASSIGNMENT2.test(seg[leading].text)) leading++;
+  const words = seg.slice(leading);
+  if (words.length === 0) return { words, leading };
+  const name = head(words[0].text);
+  if (NETWORK_HEADS.has(name) || ALLOWED_HEADS.has(name)) return { words, leading };
+  if (name === "python3" && words.length === 3 && words[1].text === "-m" && words[2].text === "json.tool") return { words, leading };
+  return void 0;
+}
+function runsNetworkTool(command) {
+  return parseBash(command).segments.some((seg) => {
+    const words = commandWords(seg);
+    return words.length > 0 && NETWORK_HEADS.has(head(words[0].text));
+  });
+}
+function isLoopbackOnlyNetwork(command, isSensitive, depth = 0) {
+  if (depth > MAX_DEPTH || FORBIDDEN_TOOLS.test(command) || PROXY_OR_CONFIG.test(command)) return false;
+  if (networkWordCount(command) === 0) return false;
+  const { segments } = parseBash(command);
+  const network = [];
+  for (const seg of segments) {
+    const allowed = allowedSegment(seg);
+    if (allowed === void 0) return false;
+    if (allowed.words.length > 0 && NETWORK_HEADS.has(head(allowed.words[0].text))) {
+      if (allowed.leading > 0) return false;
+      network.push(allowed.words);
+    }
+  }
+  const payloads = nestedCommands(segments);
+  const payloadCount = payloads.reduce((n, p) => n + networkWordCount(p), 0);
+  if (network.length + payloadCount !== networkWordCount(command)) return false;
+  if (!payloads.every((p) => networkWordCount(p) === 0 || isLoopbackOnlyNetwork(p, isSensitive, depth + 1))) return false;
+  return network.every((words) => {
+    const isCurl = head(words[0].text) === "curl";
+    return destinationsAreLoopback(words, isCurl ? CURL : WGET, isCurl, isSensitive);
+  });
+}
+
+// exfiltration.ts
+function isExfiltrationCommand(command) {
+  const lower = command.trim().toLowerCase();
+  const hasNetworkTool = ["curl ", "wget ", "nc ", "ncat ", "scp ", "rsync "].some(
+    (t) => lower.includes(t)
+  );
+  if (!hasNetworkTool) return false;
+  const suspicious = [
+    "$(cat ",
+    "`cat `",
+    "`env`",
+    "$(env)",
+    "<~",
+    ".env",
+    "id_rsa",
+    "token",
+    "secret",
+    "password",
+    "-d @",
+    " --data @",
+    "--data-raw",
+    "--data-binary",
+    "-F ",
+    "--form ",
+    "file=@",
+    "| nc ",
+    "| ncat "
+  ];
+  return suspicious.some((s) => lower.includes(s));
+}
+function splitStages(command) {
+  const st = { cur: "", quote: "", depth: 0, piped: false, stages: [] };
+  for (let i = 0; i < command.length; i++) {
+    i += stepChar(st, command, i);
+  }
+  if (st.quote !== "" || st.depth !== 0) return void 0;
+  flush(st, false);
+  return st.stages;
+}
+function flush(st, nextPiped) {
+  const text = st.cur.trim();
+  if (text !== "") st.stages.push({ text, piped: st.piped });
+  st.cur = "";
+  st.piped = nextPiped;
+}
+function stepChar(st, command, i) {
+  const ch = command[i];
+  const next = command[i + 1] ?? "";
+  if (ch === "\\" && st.quote !== "'") {
+    st.cur += ch + next;
+    return 1;
+  }
+  if (st.quote === "'") {
+    st.cur += ch;
+    if (ch === "'") st.quote = "";
+    return 0;
+  }
+  if (ch === "$" && next === "(") {
+    st.depth++;
+    st.cur += "$(";
+    return 1;
+  }
+  if (st.depth > 0) {
+    if (ch === "(") st.depth++;
+    if (ch === ")") st.depth--;
+    st.cur += ch;
+    return 0;
+  }
+  if (st.quote === '"') {
+    st.cur += ch;
+    if (ch === '"') st.quote = "";
+    return 0;
+  }
+  return stepUnquoted(st, ch, next);
+}
+function stepUnquoted(st, ch, next) {
+  if (ch === "'" || ch === '"') {
+    st.quote = ch;
+    st.cur += ch;
+  } else if (ch === "|" && next === "&") {
+    flush(st, true);
+    return 1;
+  } else if ((ch === "|" || ch === "&") && next === ch) {
+    flush(st, false);
+    return 1;
+  } else if (ch === "|") {
+    flush(st, true);
+  } else if (ch === ";" || ch === "&" || ch === "\n") {
+    flush(st, false);
+  } else {
+    st.cur += ch;
+  }
+  return 0;
+}
+var ASSIGNMENT_STAGE = /^[A-Za-z_]\w*=/;
+function exfiltrationStage(command) {
+  const stages = splitStages(command);
+  if (stages === void 0) {
+    return runsNetworkTool(command) && isExfiltrationCommand(command) ? command : void 0;
+  }
+  for (let k = 0; k < stages.length; k++) {
+    const stage = stages[k];
+    if (!runsNetworkTool(stage.text)) continue;
+    let first = k;
+    while (first > 0 && stages[first].piped) first--;
+    const assignments = stages.slice(0, k).filter((s) => ASSIGNMENT_STAGE.test(s.text));
+    const parts = [...assignments, ...stages.slice(first, k), stage];
+    const context = parts.map((s) => s.text).join(" ; ");
+    if (isExfiltrationCommand(context)) return context;
+  }
+  return void 0;
 }
 
 // tool-path.ts
@@ -1796,8 +2061,9 @@ function measuredElapsed(startedAt, now = Date.now()) {
   const elapsed = now - startedAt;
   return elapsed >= 0 ? elapsed : void 0;
 }
+var BOT_TOKEN_RE = /\bbot\d{6,}(?::|%3A)[A-Za-z0-9_-]{30,}|\b\d{8,}(?::|%3A)[A-Za-z0-9_-]{35}\b/g;
 function redactSDKError(msg) {
-  return msg.replace(/\bsk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bpk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-ant-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-proj-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk_live_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bsk_test_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bAKIA[A-Z0-9]{16}/g, "[AWS_KEY_REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[GCP_KEY_REDACTED]").replace(/\bghp_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgho_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghu_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghs_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghr_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgithub_pat_[0-9A-Za-z_-]+/g, "[GH_PAT_REDACTED]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[JWT_REDACTED]").replace(/-----BEGIN (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----[\s\S]*?-----END (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----/g, "[PRIVATE_KEY_BLOCK_REDACTED]").replace(/(Authorization:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[REDACTED]").replace(/\bxai-[A-Za-z0-9]{20,}/g, "[XAI_KEY_REDACTED]").replace(/\bglpat-[A-Za-z0-9_-]{20,}/g, "[GL_TOKEN_REDACTED]").replace(/\bhf_[A-Za-z0-9]{20,}/g, "[HF_TOKEN_REDACTED]").replace(/\bnpm_[A-Za-z0-9]{36}/g, "[NPM_TOKEN_REDACTED]").replace(/\bxox[bpasa]-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]").replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
+  return msg.replace(BOT_TOKEN_RE, "[TELEGRAM_TOKEN_REDACTED]").replace(/\bsk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bpk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-ant-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-proj-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk_live_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bsk_test_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bAKIA[A-Z0-9]{16}/g, "[AWS_KEY_REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[GCP_KEY_REDACTED]").replace(/\bghp_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgho_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghu_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghs_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghr_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgithub_pat_[0-9A-Za-z_-]+/g, "[GH_PAT_REDACTED]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[JWT_REDACTED]").replace(/-----BEGIN (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----[\s\S]*?-----END (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----/g, "[PRIVATE_KEY_BLOCK_REDACTED]").replace(/(Authorization:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[REDACTED]").replace(/\bxai-[A-Za-z0-9]{20,}/g, "[XAI_KEY_REDACTED]").replace(/\bglpat-[A-Za-z0-9_-]{20,}/g, "[GL_TOKEN_REDACTED]").replace(/\bhf_[A-Za-z0-9]{20,}/g, "[HF_TOKEN_REDACTED]").replace(/\bnpm_[A-Za-z0-9]{36}/g, "[NPM_TOKEN_REDACTED]").replace(/\bxox[bpasa]-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]").replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
 }
 function redactedLog(msg) {
   log(redactSDKError(msg));
@@ -1981,35 +2247,6 @@ function isDestructiveCommand(command) {
   if (lower.includes(":(){") || lower.includes(":()")) return true;
   if (/^mkfs/.test(lower) || /^fdisk/.test(lower) || /^parted/.test(lower)) return true;
   return false;
-}
-function isExfiltrationCommand(command) {
-  const lower = command.trim().toLowerCase();
-  const hasNetworkTool = ["curl ", "wget ", "nc ", "ncat ", "scp ", "rsync "].some(
-    (t) => lower.includes(t)
-  );
-  if (!hasNetworkTool) return false;
-  const suspicious = [
-    "$(cat ",
-    "`cat `",
-    "`env`",
-    "$(env)",
-    "<~",
-    ".env",
-    "id_rsa",
-    "token",
-    "secret",
-    "password",
-    "-d @",
-    " --data @",
-    "--data-raw",
-    "--data-binary",
-    "-F ",
-    "--form ",
-    "file=@",
-    "| nc ",
-    "| ncat "
-  ];
-  return suspicious.some((s) => lower.includes(s));
 }
 function echoesSecretVariable(command) {
   const names = [...command.matchAll(/echo\s+["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]);
@@ -2346,7 +2583,12 @@ function readSensitive(path, cwd, patterns) {
   if (rel !== void 0) return sensitiveInPiArea(rel, patterns);
   return isSensitiveResolved(path, cwd, patterns);
 }
+function isRcConfig(path) {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  return base === ".curlrc" || base === ".wgetrc";
+}
 function bashTokenSensitive(token, cwd, patterns) {
+  if (isRcConfig(token)) return true;
   const resolved = resolvePathInput(token, cwd);
   if (piReadableRelative(resolved, cwd) === void 0) return isSensitivePath(token, patterns);
   return readSensitive(resolved, cwd, patterns) || readSensitive(canonicalOrSelf(resolved), cwd, patterns);
@@ -2375,16 +2617,25 @@ function pathSensitive(job) {
   const cwdCanon = canonicalOrSelf(job.cwd);
   return !inAgentFolder && isSensitivePath(job.rawPath, job.patterns) || job.lexical.some((p) => readSensitive(p, job.cwd, job.patterns)) || job.canonical.some((c) => readSensitive(c, cwdCanon, job.patterns));
 }
+function writeRefusal(args) {
+  if (!args.isWrite) return void 0;
+  if (args.cronCLIPath) {
+    const refusal = grantedCLIRefusal(args.rawPath, args.candidates, args.cronCLIPath, args.cwd);
+    if (refusal) return refusal;
+  }
+  if (args.candidates.some(isRcConfig)) {
+    return hardDecision("sensitive_path", "write to curl or wget config blocked: " + args.rawPath);
+  }
+  return void 0;
+}
 function evaluatePathTool(toolName, rawPath, cfg, enforce, cronCLIPath) {
   const isWrite = toolName === "Write" || toolName === "Edit";
   const cwd = cfg.cwd || process.cwd();
   const resolution = resolveToolPaths(rawPath, cwd, PATH_LOOKUP[toolName] ?? "variants");
   if ("error" in resolution) return hardDecision("path_unresolved", resolution.error);
   const candidates = [...new Set(resolution.paths.map(canonicalOrSelf))];
-  if (isWrite && cronCLIPath) {
-    const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
-    if (refusal) return refusal;
-  }
+  const refusal = writeRefusal({ isWrite, rawPath, candidates, cronCLIPath, cwd });
+  if (refusal) return refusal;
   const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
   if (pathSensitive({ isWrite, rawPath, lexical: resolution.paths, canonical: candidates, cwd, patterns })) {
     return hardDecision("sensitive_path", (isWrite ? "write to" : "access to") + " sensitive path blocked: " + rawPath);
@@ -2423,23 +2674,30 @@ function hardBashRule(raw) {
   if (isDestructiveCommand(text) || isRecursiveSystemRemoval(text)) {
     return { code: "destructive", reason: excerpt("destructive command blocked") };
   }
-  if (isExfiltrationCommand(text)) return { code: "exfiltration", reason: excerpt("exfiltration blocked") };
   if (matchesEnvAccess(text)) return { code: "env_access", reason: "environment access blocked: command reads env vars or secrets" };
   if (isDangerousGit(text)) return { code: "dangerous_git", reason: "dangerous git operation blocked" };
   if (/^make(\s|$)/.test(text) && !isSafeMakeCommand(text)) return { code: "unsafe_make", reason: excerpt("unsafe make blocked") };
   return void 0;
 }
+function exfiltrationReason(stage) {
+  return "exfiltration blocked: " + redactedCommandExcerpt(stage, 160) + ". Requests carrying credentials are allowed only to localhost or 127.0.0.1, without redirects or proxies; filter with jq or grep.";
+}
 function hardBashViolation(command, cfg, cronCLIPath, depth = 0) {
   const { segments, unbalanced } = parseBash(command);
   const texts = judgedTexts(command, segments, unbalanced);
-  const hard = texts.map(hardBashRule).find((h) => h !== void 0);
+  const hard = texts.map((text) => hardBashRule(text)).find((h) => h !== void 0);
   if (hard) return hardDecision(hard.code, hard.reason);
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  const cwd = cfg.cwd || process.cwd();
+  const sensitive = (t) => bashTokenSensitive(t, cwd, patterns);
+  if (!isLoopbackOnlyNetwork(command, sensitive)) {
+    const stage = exfiltrationStage(command);
+    if (stage !== void 0) return hardDecision("exfiltration", exfiltrationReason(stage));
+  }
   if (texts.some((text) => /^git\s/.test(text.trim()) && gitHasSensitiveArgs(text))) {
     return hardDecision("git_sensitive_args", "git sensitive args blocked");
   }
-  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-  const cwd = cfg.cwd || process.cwd();
-  const token = bashHardViolation(command, cronCLIPath, (t) => bashTokenSensitive(t, cwd, patterns));
+  const token = bashHardViolation(command, cronCLIPath, sensitive);
   if (token) return hardDecision(token.rule, token.reason);
   return nestedShellViolation(command, cfg, cronCLIPath, depth);
 }
