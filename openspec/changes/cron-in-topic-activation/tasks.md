@@ -29,9 +29,9 @@
 
 ## 5. Bridge policy and prompts
 
-- [ ] Allow only the exact daemon executable path followed by `cron add|once`, single command, after all existing checks, parsing tokens (not prefix matching) and rejecting any `$`, backtick, CR, LF, or NUL plus shell composition; block `cron list` under `execute_safe`; when the executable path is empty the prompt must not advertise the CLI; do not modify `bridge.SecurityContext`; carry the path outside that projection (`bridge/index.ts`).
-- [ ] Update both prompt copies (`internal/pipeline/prompt_builder.go:588-620`, `internal/cron/runtime.go:533-569`) to describe the Ativar card instead of private `/cron review`, and drop `list`/`del`/`pause`/`resume` instructions from both.
-- [ ] Tests: bridge blocks `del`/`pause`/`resume`/`list`, composition, and `$`/backtick/CR/LF/NUL; allows exact-path `add`/`once` only; empty executable path does not advertise the CLI; longest activation callback fits 64 bytes (16-hex digest). Rebuild with `make bridge` and commit both bundles.
+- [x] Allow only the exact daemon executable path followed by `cron add|once`, per design decision 6: the strict tokenizer runs after the destructive, exfiltration, environment, dangerous-git and make checks and replaces the composition check for this command; `--cwd` is accepted as an absolute path; `Write`/`Edit` cannot target the granted path; no CLI without Bash or a known daemon path or in a TUI session; `bridge.SecurityContext` unchanged (`bridge/index.ts`).
+- [x] Update both prompt copies (`internal/pipeline/prompt_builder.go:588-620`, `internal/cron/runtime.go:533-569`) to describe the Ativar card instead of private `/cron review`, and drop `list`/`del`/`pause`/`resume` instructions from both.
+- [x] Tests: bridge blocks `del`/`pause`/`resume`/`list`, composition, and `$`/backtick/CR/LF/NUL; allows exact-path `add`/`once` only; empty executable path does not advertise the CLI; longest activation callback fits 64 bytes (16-hex digest). Rebuild with `make bridge` and commit both bundles.
 
 ## 6. Final checks and gates
 

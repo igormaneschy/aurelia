@@ -1,11 +1,74 @@
 import { createRequire as __piCreateRequire } from 'module';const require = __piCreateRequire(import.meta.url);
+var __freeze = Object.freeze;
+var __defProp = Object.defineProperty;
+var __template = (cooked, raw) => __freeze(__defProp(cooked, "raw", { value: __freeze(raw || cooked.slice()) }));
+
+// tool-path.ts
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+var UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+var NARROW_NO_BREAK_SPACE = "\u202F";
+function resolveToolPaths(input, cwd, lookup) {
+  try {
+    const spellings = lookup === "single" ? [input] : readSpellings(input);
+    return { paths: [...new Set(spellings.map((s) => resolvePathInput(s, cwd)))] };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return { error: "cannot resolve path ".concat(JSON.stringify(input), ": ").concat(detail) };
+  }
+}
+function resolvePathInput(input, cwd) {
+  const normalized = normalizePath(input);
+  return isAbsolute(normalized) ? resolve(normalized) : resolve(normalizePath(cwd), normalized);
+}
+function normalizePath(input) {
+  if (input === "~") return homedir();
+  if (input.startsWith("~/")) return resolve(homedir(), input.slice(2));
+  if (/^file:\/\//.test(input)) return fileURLToPath(input);
+  return input;
+}
+function readSpellings(input) {
+  return input.startsWith("file://") ? [input, ...urlForms(input)] : forms(input);
+}
+function urlForms(href) {
+  let url;
+  let names;
+  try {
+    url = new URL(href);
+    names = url.pathname.split("/").map((name) => forms(decodeURIComponent(name)));
+  } catch {
+    return [];
+  }
+  const changed = /* @__PURE__ */ new Set();
+  for (let form = 1; form < names[0].length; form++) {
+    if (names.every((name) => name[form] === name[0])) continue;
+    const varied = new URL(url);
+    varied.pathname = names.map((name) => encodeURIComponent(name[form]).replace(/%3A/gi, ":")).join("/");
+    changed.add(varied.href);
+  }
+  return [...changed];
+}
+function forms(path) {
+  return [...variants(path), ...variants(path.replace(UNICODE_SPACES, " "))];
+}
+function variants(filePath) {
+  const decomposed = filePath.normalize("NFD");
+  return [
+    filePath,
+    filePath.replace(/ (AM|PM)\./gi, "".concat(NARROW_NO_BREAK_SPACE, "$1.")),
+    decomposed,
+    filePath.replace(/'/g, "\u2019"),
+    decomposed.replace(/'/g, "\u2019")
+  ];
+}
 
 // index.ts
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, truncateSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync, truncateSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { basename, dirname, join, resolve as resolve2 } from "node:path";
+import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import {
   createAgentSession,
@@ -463,7 +526,7 @@ async function prepareQuerySession(ctx) {
 async function publishQuerySession(ctx, prepared, unsubPersistent) {
   let unsubHook;
   if (ctx.options?.security?.enabled) {
-    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security);
+    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path);
   }
   const chatSession = {
     session: prepared.session,
@@ -661,6 +724,74 @@ async function runQuery(req, deps) {
     request.sessionLifecycle.markSessionCreationComplete();
     releaseQueryChatOwnership(sessionCtx);
   }
+}
+
+// cron-cli-command.ts
+function isSafeCwdValue(value) {
+  return value.startsWith("/") && !value.split("/").includes("..") && !/["$`\\]/.test(value);
+}
+var ALLOWED_FLAGS = /* @__PURE__ */ new Map([
+  ["--chat-id", (value) => /^-?[1-9][0-9]*$/.test(value)],
+  ["--thread-id", (value) => /^[1-9][0-9]*$/.test(value)],
+  ["--owner-user-id", (value) => /^[1-9][0-9]*$/.test(value)],
+  ["--cwd", isSafeCwdValue]
+]);
+var UNQUOTED_OPERATORS = /* @__PURE__ */ new Set([..."*?[]{}~;&|()<>#!"]);
+var NEVER_ALLOWED = /[\\$`\x00-\x08\x0a-\x1f\x7f]/;
+var _a;
+var WORD = String.raw(_a || (_a = __template(["(?:'[^']*'|\"[^\"]*\"|[^ 	'\"])+"], ["(?:'[^']*'|\"[^\"]*\"|[^ \\t'\"])+"])));
+var _b;
+var COMMAND_SHAPE = new RegExp(String.raw(_b || (_b = __template(["^[ 	]*(?:", "(?:[ 	]+", ")*)?[ 	]*$"], ["^[ \\t]*(?:", "(?:[ \\t]+", ")*)?[ \\t]*$"])), WORD, WORD));
+var WORD_PATTERN = new RegExp(WORD, "g");
+var QUOTED_OR_BARE = /'([^']*)'|"([^"]*)"|([^'"]+)/g;
+function tokenizeCronCommand(command) {
+  if (NEVER_ALLOWED.test(command) || !COMMAND_SHAPE.test(command)) return null;
+  const tokens = [];
+  for (const word of command.match(WORD_PATTERN) ?? []) {
+    const value = unquoteWord(word);
+    if (value === null) return null;
+    tokens.push(value);
+  }
+  return tokens;
+}
+function unquoteWord(word) {
+  let value = "";
+  for (const [, single, double, bare] of word.matchAll(QUOTED_OR_BARE)) {
+    if (bare === void 0) {
+      value += single ?? double;
+    } else if ([...bare].some((ch) => UNQUOTED_OPERATORS.has(ch))) {
+      return null;
+    } else {
+      value += bare;
+    }
+  }
+  return value;
+}
+function isAbsoluteCLIPath(path) {
+  return path.startsWith("/") && !/[\x00-\x1f\x7f]/.test(path);
+}
+function isAllowedCronCLICommand(command, cliPath) {
+  if (!isAbsoluteCLIPath(cliPath)) return false;
+  const tokens = tokenizeCronCommand(command);
+  if (tokens === null || tokens.length < 5) return false;
+  const [binary, group, verb, expr, prompt, ...flags] = tokens;
+  if (binary !== cliPath || group !== "cron") return false;
+  if (verb !== "add" && verb !== "once") return false;
+  return isPositional(expr) && isPositional(prompt) && flagsAllowed(flags);
+}
+function isPositional(value) {
+  return value.length > 0 && !value.startsWith("-");
+}
+function flagsAllowed(args) {
+  if (args.length % 2 !== 0) return false;
+  const seen = /* @__PURE__ */ new Set();
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    const shape = ALLOWED_FLAGS.get(flag);
+    if (shape === void 0 || seen.has(flag) || !shape(args[i + 1])) return false;
+    seen.add(flag);
+  }
+  return true;
 }
 
 // index.ts
@@ -1274,7 +1405,7 @@ function escapeUntrustedSummary(text) {
   return redactSDKError(text).replace(/<\/previous_session_summary_untrusted>/gi, "&lt;/previous_session_summary_untrusted&gt;").replace(/<previous_session_summary_untrusted>/gi, "&lt;previous_session_summary_untrusted&gt;");
 }
 function piAgentDir() {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  return process.env.PI_CODING_AGENT_DIR || join(homedir2(), ".pi", "agent");
 }
 function mapProvider(provider) {
   if (!provider) return void 0;
@@ -1340,7 +1471,7 @@ async function waitForRegisteredTools(session, expected, timeoutMs = 5e3, pollMs
   let names = session.getAllTools().map((tool) => tool.name).sort();
   while (Date.now() < deadline) {
     if (expected.every((name) => names.includes(name))) return names;
-    await new Promise((resolve2) => setTimeout(resolve2, pollMs));
+    await new Promise((resolve3) => setTimeout(resolve3, pollMs));
     names = session.getAllTools().map((tool) => tool.name).sort();
   }
   return names;
@@ -1405,11 +1536,7 @@ function isSensitivePath(path, patterns) {
     if (matchesGlob(pat, base)) return true;
     if (matchesGlob(pat, clean)) return true;
   }
-  for (const dir of [".ssh", ".aurelia/config", ".notebooklm", ".pi"]) {
-    if (clean.includes("/" + dir + "/") || clean.startsWith(dir + "/")) {
-      return true;
-    }
-  }
+  if (inSensitiveDir(clean, SENSITIVE_DIRS)) return true;
   return false;
 }
 function isDestructiveCommand(command) {
@@ -1615,24 +1742,24 @@ function isPathInsideCwd(path, cwd, allowedOutside) {
   if (clean === ".." || clean.startsWith("../")) return false;
   if (clean === ".") return true;
   if (!clean.startsWith("/")) {
-    const resolved2 = resolve(cwdNorm, clean);
-    const cwdResolved2 = resolve(cwdNorm);
+    const resolved2 = resolve2(cwdNorm, clean);
+    const cwdResolved2 = resolve2(cwdNorm);
     if (resolved2.startsWith(cwdResolved2 + "/") || resolved2 === cwdResolved2) {
       return true;
     }
     for (const allowed of allowedOutside) {
-      const allowedResolved = resolve(allowed.replace(/\\/g, "/"));
+      const allowedResolved = resolve2(allowed.replace(/\\/g, "/"));
       if (resolved2.startsWith(allowedResolved + "/") || resolved2 === allowedResolved) {
         return true;
       }
     }
     return false;
   }
-  const resolved = resolve(clean);
-  const cwdResolved = resolve(cwdNorm);
+  const resolved = resolve2(clean);
+  const cwdResolved = resolve2(cwdNorm);
   if (!resolved.startsWith(cwdResolved + "/") && resolved !== cwdResolved) {
     for (const allowed of allowedOutside) {
-      const allowedResolved = resolve(allowed.replace(/\\/g, "/"));
+      const allowedResolved = resolve2(allowed.replace(/\\/g, "/"));
       if (resolved.startsWith(allowedResolved + "/") || resolved === allowedResolved) {
         return true;
       }
@@ -1723,7 +1850,104 @@ function isBlockedWebFetchURL(urlString) {
   }
   return { blocked: false };
 }
-function evaluateToolPolicy(toolName, input, security) {
+var MAX_SYMLINK_HOPS = 40;
+function canonicalPath(absolute, hops = 0) {
+  if (hops > MAX_SYMLINK_HOPS) return absolute;
+  try {
+    return realpathSync(absolute);
+  } catch (err) {
+    if (isSymlinkEntry(absolute)) return canonicalPath(resolve2(dirname(absolute), readlinkSync(absolute)), hops + 1);
+    if (isErrnoIn(err, ["ELOOP"])) return absolute;
+    if (!isErrnoIn(err, ["ENOENT", "ENOTDIR"])) throw err;
+    const parent = dirname(absolute);
+    return parent === absolute ? absolute : join(canonicalPath(parent, hops + 1), basename(absolute));
+  }
+}
+function isSymlinkEntry(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch (err) {
+    if (isErrnoIn(err, ["ENOENT", "ENOTDIR"])) return false;
+    throw err;
+  }
+}
+function isErrnoIn(err, codes) {
+  return err instanceof Error && "code" in err && typeof err.code === "string" && codes.includes(err.code);
+}
+var PATH_LOOKUP = {
+  Write: "single",
+  // write.js: resolveToCwd
+  Read: "variants",
+  // read.js: readCandidates
+  Edit: "variants",
+  // edit.js: readCandidates
+  Grep: "variants",
+  // grep.js: readCandidates
+  Glob: "variants",
+  // find.js: readCandidates
+  LS: "variants"
+  // ls.js: readCandidates
+};
+var ALWAYS_SENSITIVE_DIRS = [".ssh", ".aurelia/config", ".notebooklm"];
+var SENSITIVE_DIRS = [...ALWAYS_SENSITIVE_DIRS, ".pi"];
+var PI_CREDENTIAL_FILES = ["auth.json", "models.json", "mcp.json"];
+function inSensitiveDir(path, dirs) {
+  return dirs.some((dir) => path.includes("/" + dir + "/") || path.startsWith(dir + "/"));
+}
+function isSensitiveResolved(absolute, cwd, patterns) {
+  const root = resolve2(cwd);
+  if (/(^|\/)\.pi(\/|$)/.test(root) && absolute.startsWith(root + "/")) {
+    const relative = absolute.slice(root.length + 1);
+    return isSensitivePath(relative, patterns) || PI_CREDENTIAL_FILES.includes(basename(relative)) || inSensitiveDir(absolute, ALWAYS_SENSITIVE_DIRS);
+  }
+  return isSensitivePath(absolute, patterns);
+}
+function hasSensitivePath(rawPath, candidates, cwd, patterns) {
+  return isSensitivePath(rawPath, patterns) || candidates.some((p) => isSensitiveResolved(p, cwd, patterns));
+}
+function checkGrantedCLI(candidates, cronCLIPath, cwd) {
+  try {
+    const granted = canonicalPath(resolvePathInput(cronCLIPath, cwd));
+    return { targeted: candidates.some((p) => canonicalPath(p) === granted) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+function grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd) {
+  const check = checkGrantedCLI(candidates, cronCLIPath, cwd);
+  if ("error" in check) {
+    return { decision: "block", reason: "cannot verify that ".concat(rawPath, " is not the cron CLI: ").concat(check.error) };
+  }
+  if (check.targeted) return { decision: "block", reason: "write to the cron CLI path blocked: ".concat(rawPath) };
+  return void 0;
+}
+function evaluatePathTool(toolName, rawPath, cfg, cronCLIPath) {
+  const isWrite = toolName === "Write" || toolName === "Edit";
+  const mode = cfg.mode || "block";
+  const cwd = cfg.cwd || process.cwd();
+  const resolution = resolveToolPaths(rawPath, cwd, PATH_LOOKUP[toolName] ?? "variants");
+  if ("error" in resolution) return { decision: "block", reason: resolution.error };
+  const candidates = resolution.paths;
+  const refuse = (reason) => mode === "warn" ? { decision: "allow", reason: "[WARN] " + reason } : { decision: "block", reason };
+  if (isWrite && cronCLIPath) {
+    const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
+    if (refusal) return refusal;
+  }
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  if (hasSensitivePath(rawPath, candidates, cwd, patterns)) {
+    if (isWrite) return { decision: "block", reason: "write to sensitive path blocked: ".concat(rawPath) };
+    return refuse("access to sensitive path blocked: ".concat(rawPath));
+  }
+  if (cfg.cwd && hasPathOutsideCwd([rawPath, ...candidates], cfg)) {
+    return refuse("".concat(isWrite ? "write to path" : "path", " outside working directory: ").concat(rawPath));
+  }
+  return { decision: "allow" };
+}
+function hasPathOutsideCwd(paths, cfg) {
+  const allowed = cfg.allowed_outside_cwd || [];
+  return paths.some((p) => !isPathInsideCwd(p, cfg.cwd, allowed));
+}
+function evaluateToolPolicy(toolName, input, security, cronCLIPath) {
   const cfg = security;
   const mode = cfg.mode || "block";
   if (cfg.request_source === "cron" && (toolName === "mcp" || toolName === "mcpScript" || toolName.startsWith("mcp__"))) {
@@ -1736,36 +1960,12 @@ function evaluateToolPolicy(toolName, input, security) {
     case "Read":
     case "Grep":
     case "Glob":
-    case "LS": {
-      const path = input.path || "";
-      if (!path) return { decision: "allow" };
-      const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-      if (isSensitivePath(path, patterns)) {
-        const reason = "access to sensitive path blocked: ".concat(path);
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      if (cfg.cwd && !isPathInsideCwd(path, cfg.cwd, cfg.allowed_outside_cwd || [])) {
-        const reason = "path outside working directory: ".concat(path);
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
-    }
+    case "LS":
     case "Write":
     case "Edit": {
       const path = input.path || "";
       if (!path) return { decision: "allow" };
-      const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-      if (isSensitivePath(path, patterns)) {
-        return { decision: "block", reason: "write to sensitive path blocked: ".concat(path) };
-      }
-      if (cfg.cwd && !isPathInsideCwd(path, cfg.cwd, cfg.allowed_outside_cwd || [])) {
-        const reason = "write to path outside working directory: ".concat(path);
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
+      return evaluatePathTool(toolName, path, cfg, cronCLIPath);
     }
     case "Bash": {
       const command = input.command || "";
@@ -1794,6 +1994,9 @@ function evaluateToolPolicy(toolName, input, security) {
         const reason = "unsafe make blocked: ".concat(redactedCommandExcerpt(command, 80));
         if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
         return { decision: "block", reason };
+      }
+      if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) {
+        return { decision: "allow", reason: "cron CLI scheduling allowed" };
       }
       if (hasShellComposition(command)) {
         const reason = "shell composition blocked: ".concat(redactedCommandExcerpt(command, 120));
@@ -1887,7 +2090,7 @@ var auditLogMaxBytes = 5 * 1024 * 1024;
 var auditLogBackups = 3;
 var MAX_AUDIT_LINE_BYTES = 16 * 1024;
 function auditLogPath() {
-  const root = process.env.AURELIA_HOME?.trim() || join(homedir(), ".aurelia");
+  const root = process.env.AURELIA_HOME?.trim() || join(homedir2(), ".aurelia");
   return join(root, "audit.log");
 }
 function rotateAuditLogIfNeeded(path, incomingBytes) {
@@ -1946,7 +2149,7 @@ function logAudit(entry) {
   process.stderr.write(line);
   writeAuditFile(line);
 }
-function installSecurityHook(agent, security, audit = logAudit) {
+function installSecurityHook(agent, security, audit = logAudit, cronCLIPath) {
   const origBeforeToolCall = agent.beforeToolCall;
   if (typeof origBeforeToolCall !== "function") {
     throw new Error("security hook not available: PI SDK version too old");
@@ -1956,7 +2159,8 @@ function installSecurityHook(agent, security, audit = logAudit) {
     const decision = evaluateToolPolicy(
       ctx.toolCall.name,
       ctx.args,
-      security
+      security,
+      cronCLIPath
     );
     audit({
       decision: decision.decision,
@@ -2142,8 +2346,8 @@ function createPiSessionSerializer() {
   async function serialize(create, isCanceled) {
     const prev = piSessionLock;
     let release;
-    piSessionLock = new Promise((resolve2) => {
-      release = resolve2;
+    piSessionLock = new Promise((resolve3) => {
+      release = resolve3;
     });
     try {
       await prev;
@@ -2220,8 +2424,8 @@ function createBridgeSessionRequestLifecycle() {
   let trackedSession;
   let sessionCreationComplete = false;
   let resolveSessionCreation;
-  const sessionCreated = new Promise((resolve2) => {
-    resolveSessionCreation = resolve2;
+  const sessionCreated = new Promise((resolve3) => {
+    resolveSessionCreation = resolve3;
   });
   let canceled = false;
   let inFlightBind;
@@ -2398,7 +2602,7 @@ var queryRuntimeDeps = {
   },
   translateTools: translateAllowedTools,
   waitForTools: waitForRegisteredTools,
-  installSecurityHook: (session, security) => installSecurityHook(session.agent, security),
+  installSecurityHook: (session, security, cronCLIPath) => installSecurityHook(session.agent, security, void 0, cronCLIPath),
   safeRequestID,
   snapshotUsage: snapshotSessionUsage,
   executionMetrics: executionMetricsForRequest,
@@ -2598,8 +2802,8 @@ function createGetSessionStatsRequestLifecycle(deps) {
   let canceled = false, started = false, terminalEmitted = false, disposed = false;
   let session, cancelPromise;
   let resolveRunDone;
-  const captureRunDone = (resolve2) => {
-    resolveRunDone = resolve2;
+  const captureRunDone = (resolve3) => {
+    resolveRunDone = resolve3;
   };
   const runDone = new Promise(captureRunDone);
   const emitOnce = (event) => {
@@ -2756,8 +2960,8 @@ async function handleCompactSession(req) {
   let canceled = false;
   let cancelPromise;
   let resolveCompactDone;
-  const compactDone = new Promise((resolve2) => {
-    resolveCompactDone = resolve2;
+  const compactDone = new Promise((resolve3) => {
+    resolveCompactDone = resolve3;
   });
   const sessionLifecycle = createBridgeSessionRequestLifecycle();
   const cancelActive = async (reason) => {
@@ -2894,7 +3098,7 @@ async function waitForPendingMessageCount(session, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (session.pendingMessageCount > 0) {
     if (Date.now() >= deadline) break;
-    await new Promise((resolve2) => setTimeout(resolve2, 50));
+    await new Promise((resolve3) => setTimeout(resolve3, 50));
   }
 }
 async function handleRotateSession(req) {
@@ -3149,7 +3353,7 @@ function main() {
 async function ensureHttpDispatcherAligned() {
   try {
     const entry = await import.meta.resolve("@earendil-works/pi-coding-agent");
-    const url = pathToFileURL(join(dirname(fileURLToPath(entry)), "core/http-dispatcher.js")).href;
+    const url = pathToFileURL(join(dirname(fileURLToPath2(entry)), "core/http-dispatcher.js")).href;
     const mod = await import(url);
     mod.configureHttpDispatcher?.();
     redactedLog("bridge: HTTP dispatcher aligned with PI SDK");

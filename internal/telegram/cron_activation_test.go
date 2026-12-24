@@ -90,7 +90,7 @@ func activationTestReview(job cron.CronJob, digest, token, profile string) *cron
 	return &cron.ApprovalReview{
 		Token: token, Digest: digest, Job: job,
 		AllowedTools: []string{"Read", "Grep"},
-		Security:     bridge.SecurityContext{Profile: profile},
+		Security:     bridge.SecurityContext{Profile: profile, Cwd: "/Users/igor/projetos/aurelia"},
 	}
 }
 

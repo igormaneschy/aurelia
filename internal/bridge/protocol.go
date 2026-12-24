@@ -46,6 +46,7 @@ type RequestOptions struct {
 	ThreadID          int               `json:"thread_id,omitempty"`
 	UserID            int64             `json:"user_id,omitempty"`
 	StreamingBehavior string            `json:"streaming_behavior,omitempty"`
+	CronCLIPath       string            `json:"cron_cli_path,omitempty"`
 }
 
 // SessionStats holds PI session statistics returned by get-session-stats.

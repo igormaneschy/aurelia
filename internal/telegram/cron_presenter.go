@@ -228,10 +228,11 @@ const (
 	cronConfirmActivationCard
 )
 
-// renderCronConfirmation renders the creation-reply main message: the task
-// as stored, the schedule, the next run in the owner's profile timezone
-// (named) and the delivery place. No UUID, cron expression or hash. The
-// whole message stays under Telegram's 4096 bound after escaping.
+// renderCronConfirmation renders the main message for a creation reply, an
+// activation card or a refreshed card: the task as stored, the schedule, the
+// next run in the owner's profile timezone (named), the delivery place and, in
+// a private view with a review, the directory. Group views never show the
+// directory. UUID, cron expression and hash appear only under Detalhes.
 func renderCronConfirmation(v cronViewData, state cronConfirmationState) string {
 	return renderCronConfirmationBudget(v, state, cronTelegramMessageLimit)
 }
@@ -285,6 +286,9 @@ func renderConfirmationBody(v cronViewData, state cronConfirmationState, taskDis
 		if v.Review != nil {
 			b.WriteString("\n" + cronPermissionSummary(v.Review))
 		}
+	}
+	if !v.InGroup && v.Review != nil && v.Review.Security.Cwd != "" {
+		b.WriteString("Diretório: " + escapeCronHTML(v.Review.Security.Cwd) + "\n")
 	}
 	if v.InGroup {
 		b.WriteString("\n" + cronGroupWithheldFields + "\n")

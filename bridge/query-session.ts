@@ -34,6 +34,7 @@ export interface QueryChatOptions {
   cwd?: string;
   allowed_tools?: string[];
   disallowed_tools?: string[];
+  cron_cli_path?: string;
   images?: QueryPromptImage[];
   security?: SecurityContext;
 }
@@ -83,7 +84,11 @@ export interface QuerySessionContext {
     disallowed: string[] | undefined,
   ) => string[] | undefined;
   readonly waitForTools: (session: RegisteredToolSession, expected: readonly string[]) => Promise<string[]>;
-  readonly installSecurityHook: (session: PiAgentSession, security: SecurityContext) => () => void;
+  readonly installSecurityHook: (
+    session: PiAgentSession,
+    security: SecurityContext,
+    cronCLIPath?: string,
+  ) => () => void;
   readonly emitReq: (event: QuerySystemEvent) => void;
   /** Mirrors handleQuery's `session` local: set right after creation so
    * cleanupQuerySessionFailure can reach the exact session even when a later
@@ -240,7 +245,7 @@ export async function publishQuerySession(
   // the extension runner. We wrap the existing hook to chain security before extensions.
   let unsubHook: (() => void) | undefined;
   if (ctx.options?.security?.enabled) {
-    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security);
+    unsubHook = ctx.installSecurityHook(prepared.session, ctx.options.security, ctx.options.cron_cli_path);
   }
 
   // Store the chat session

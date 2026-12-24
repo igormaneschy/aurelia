@@ -1,7 +1,8 @@
+import { resolvePathInput, resolveToolPaths, type PathLookup } from "./tool-path";
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync, truncateSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import {
@@ -15,6 +16,7 @@ import {
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { buildImageContents } from "./query-result";
 import { runQuery } from "./query";
+import { isAllowedCronCLICommand } from "./cron-cli-command";
 import type { QueryRuntimeDeps } from "./query";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -58,6 +60,9 @@ interface RequestOptions {
   no_user_settings?: boolean;
   persist_session?: boolean;
   images?: ImageAttachment[];
+  // Absolute daemon CLI path for the cron scheduling grant. It sits outside
+  // SecurityContext, so it never enters the cron approval fingerprint.
+  cron_cli_path?: string;
   security?: SecurityContext;
   chat_id?: number;
   thread_id?: number;
@@ -1323,11 +1328,7 @@ export function isSensitivePath(path: string, patterns: string[]): boolean {
   }
 
   // Check for known sensitive directories anywhere in the path.
-  for (const dir of [".ssh", ".aurelia/config", ".notebooklm", ".pi"]) {
-    if (clean.includes("/" + dir + "/") || clean.startsWith(dir + "/")) {
-      return true;
-    }
-  }
+  if (inSensitiveDir(clean, SENSITIVE_DIRS)) return true;
 
   return false;
 }
@@ -1741,10 +1742,142 @@ function isBlockedWebFetchURL(
   return { blocked: false };
 }
 
+const MAX_SYMLINK_HOPS = 40;
+
+// canonicalPath follows symlinks for the longest existing part of an absolute
+// path. A dangling symlink is followed to its target, and a missing name is
+// placed under the canonical directory it would be created in, so a symlinked
+// directory cannot hide the granted binary.
+function canonicalPath(absolute: string, hops = 0): string {
+  if (hops > MAX_SYMLINK_HOPS) return absolute;
+  try {
+    return realpathSync(absolute);
+  } catch (err) {
+    if (isSymlinkEntry(absolute)) return canonicalPath(resolve(dirname(absolute), readlinkSync(absolute)), hops + 1);
+    if (isErrnoIn(err, ["ELOOP"])) return absolute;
+    if (!isErrnoIn(err, ["ENOENT", "ENOTDIR"])) throw err;
+    const parent = dirname(absolute);
+    return parent === absolute ? absolute : join(canonicalPath(parent, hops + 1), basename(absolute));
+  }
+}
+
+function isSymlinkEntry(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch (err) {
+    if (isErrnoIn(err, ["ENOENT", "ENOTDIR"])) return false;
+    throw err;
+  }
+}
+
+function isErrnoIn(err: unknown, codes: string[]): boolean {
+  return err instanceof Error && "code" in err && typeof err.code === "string" && codes.includes(err.code);
+}
+
+// PATH_LOOKUP names the SDK lookup each policy tool uses (see tool-path.ts).
+const PATH_LOOKUP: Record<string, PathLookup> = {
+  Write: "single", // write.js: resolveToCwd
+  Read: "variants", // read.js: readCandidates
+  Edit: "variants", // edit.js: readCandidates
+  Grep: "variants", // grep.js: readCandidates
+  Glob: "variants", // find.js: readCandidates
+  LS: "variants", // ls.js: readCandidates
+};
+
+// ALWAYS_SENSITIVE_DIRS are sensitive wherever they appear in a resolved path.
+// .pi is judged by isSensitiveResolved, where a cwd inside .pi exempts its own sources.
+const ALWAYS_SENSITIVE_DIRS = [".ssh", ".aurelia/config", ".notebooklm"];
+const SENSITIVE_DIRS = [...ALWAYS_SENSITIVE_DIRS, ".pi"];
+const PI_CREDENTIAL_FILES = ["auth.json", "models.json", "mcp.json"];
+
+function inSensitiveDir(path: string, dirs: string[]): boolean {
+  return dirs.some((dir) => path.includes("/" + dir + "/") || path.startsWith(dir + "/"));
+}
+
+// isSensitiveResolved judges a resolved absolute path. Only when cwd is the .pi
+// folder or inside it, and the path is inside cwd, is the part relative to cwd
+// judged with all patterns plus the credential names; the sensitive folders still
+// apply to the absolute path. Every other case judges the full absolute path.
+function isSensitiveResolved(absolute: string, cwd: string, patterns: string[]): boolean {
+  const root = resolve(cwd);
+  if (/(^|\/)\.pi(\/|$)/.test(root) && absolute.startsWith(root + "/")) {
+    const relative = absolute.slice(root.length + 1);
+    return (
+      isSensitivePath(relative, patterns) ||
+      PI_CREDENTIAL_FILES.includes(basename(relative)) ||
+      inSensitiveDir(absolute, ALWAYS_SENSITIVE_DIRS)
+    );
+  }
+  return isSensitivePath(absolute, patterns);
+}
+
+// hasSensitivePath judges the raw argument exactly as given, and every resolved candidate.
+function hasSensitivePath(rawPath: string, candidates: string[], cwd: string, patterns: string[]): boolean {
+  return isSensitivePath(rawPath, patterns) || candidates.some((p) => isSensitiveResolved(p, cwd, patterns));
+}
+type CLICheck = { targeted: boolean } | { error: string };
+
+// checkGrantedCLI reports whether a write candidate is the granted daemon binary.
+// A filesystem error while canonicalizing is returned, not thrown, so the call is refused with a reason.
+function checkGrantedCLI(candidates: string[], cronCLIPath: string, cwd: string): CLICheck {
+  try {
+    const granted = canonicalPath(resolvePathInput(cronCLIPath, cwd));
+    return { targeted: candidates.some((p) => canonicalPath(p) === granted) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// grantedCLIRefusal refuses a write that targets the granted daemon binary, in every
+// mode. It returns undefined when the write may proceed.
+function grantedCLIRefusal(rawPath: string, candidates: string[], cronCLIPath: string, cwd: string): PolicyDecision | undefined {
+  const check = checkGrantedCLI(candidates, cronCLIPath, cwd);
+  if ("error" in check) {
+    return { decision: "block", reason: `cannot verify that ${rawPath} is not the cron CLI: ${check.error}` };
+  }
+  if (check.targeted) return { decision: "block", reason: `write to the cron CLI path blocked: ${rawPath}` };
+  return undefined;
+}
+
+// evaluatePathTool judges every path the SDK tool may open: the raw argument and
+// each resolved candidate. Any blocked candidate blocks the call.
+function evaluatePathTool(toolName: string, rawPath: string, cfg: SecurityContext, cronCLIPath?: string): PolicyDecision {
+  const isWrite = toolName === "Write" || toolName === "Edit";
+  const mode = cfg.mode || "block";
+  const cwd = cfg.cwd || process.cwd();
+  const resolution = resolveToolPaths(rawPath, cwd, PATH_LOOKUP[toolName] ?? "variants");
+  if ("error" in resolution) return { decision: "block", reason: resolution.error };
+  const candidates = resolution.paths;
+  const refuse = (reason: string): PolicyDecision =>
+    mode === "warn" ? { decision: "allow", reason: "[WARN] " + reason } : { decision: "block", reason };
+
+  // The granted binary is never writable, in warn mode too.
+  if (isWrite && cronCLIPath) {
+    const refusal = grantedCLIRefusal(rawPath, candidates, cronCLIPath, cwd);
+    if (refusal) return refusal;
+  }
+
+  const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
+  if (hasSensitivePath(rawPath, candidates, cwd, patterns)) {
+    if (isWrite) return { decision: "block", reason: `write to sensitive path blocked: ${rawPath}` };
+    return refuse(`access to sensitive path blocked: ${rawPath}`);
+  }
+  if (cfg.cwd && hasPathOutsideCwd([rawPath, ...candidates], cfg)) {
+    return refuse(`${isWrite ? "write to path" : "path"} outside working directory: ${rawPath}`);
+  }
+  return { decision: "allow" };
+}
+
+function hasPathOutsideCwd(paths: string[], cfg: SecurityContext): boolean {
+  const allowed = cfg.allowed_outside_cwd || [];
+  return paths.some((p) => !isPathInsideCwd(p, cfg.cwd, allowed));
+}
+
 export function evaluateToolPolicy(
   toolName: string,
   input: Record<string, unknown>,
   security: SecurityContext,
+  cronCLIPath?: string,
 ): PolicyDecision {
   const cfg = security;
   const mode = cfg.mode || "block";
@@ -1764,48 +1897,13 @@ export function evaluateToolPolicy(
     case "Read":
     case "Grep":
     case "Glob":
-    case "LS": {
-      const path = (input.path as string) || "";
-      if (!path) return { decision: "allow" };
-
-      // Check sensitive paths.
-      const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-      if (isSensitivePath(path, patterns)) {
-        const reason = `access to sensitive path blocked: ${path}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-
-      // Check cwd boundary for file/directory read-like tools. Grep/Glob/LS can
-      // expose content or project structure, so they must not escape the bound cwd.
-      if (cfg.cwd && !isPathInsideCwd(path, cfg.cwd, cfg.allowed_outside_cwd || [])) {
-        const reason = `path outside working directory: ${path}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
-    }
-
+    case "LS":
     case "Write":
     case "Edit": {
       const path = (input.path as string) || "";
       if (!path) return { decision: "allow" };
-
-      // Check sensitive paths.
-      const patterns = cfg.sensitive_paths || DEFAULT_SENSITIVE_PATTERNS;
-      if (isSensitivePath(path, patterns)) {
-        return { decision: "block", reason: `write to sensitive path blocked: ${path}` };
-      }
-
-      // Check cwd boundary.
-      if (cfg.cwd && !isPathInsideCwd(path, cfg.cwd, cfg.allowed_outside_cwd || [])) {
-        const reason = `write to path outside working directory: ${path}`;
-        if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
-        return { decision: "block", reason };
-      }
-      return { decision: "allow" };
+      return evaluatePathTool(toolName, path, cfg, cronCLIPath);
     }
-
     case "Bash": {
       const command = (input.command as string) || "";
       if (!command) return { decision: "allow" };
@@ -1848,6 +1946,14 @@ export function evaluateToolPolicy(
         const reason = `unsafe make blocked: ${redactedCommandExcerpt(command, 80)}`;
         if (mode === "warn") return { decision: "allow", reason: "[WARN] " + reason };
         return { decision: "block", reason };
+      }
+
+      // 5a. The one scheduling command the daemon grants: add or once through the
+      //     daemon's own CLI at the exact path the daemon supplied. It runs after
+      //     the destructive checks above and before composition, so every other
+      //     rule still applies, and an unset path allows nothing.
+      if (cronCLIPath && isAllowedCronCLICommand(command, cronCLIPath)) {
+        return { decision: "allow", reason: "cron CLI scheduling allowed" };
       }
 
       // 6. Shell composition check — deny multi-command composition (&&, ||,
@@ -2062,6 +2168,7 @@ export function installSecurityHook(
   agent: { beforeToolCall?: BeforeToolCall },
   security: SecurityContext,
   audit: (entry: AuditEntry) => void = logAudit,
+  cronCLIPath?: string,
 ): () => void {
   const origBeforeToolCall = agent.beforeToolCall;
   if (typeof origBeforeToolCall !== "function") {
@@ -2074,6 +2181,7 @@ export function installSecurityHook(
       ctx.toolCall.name,
       ctx.args as Record<string, unknown>,
       security,
+      cronCLIPath,
     );
 
     audit({
@@ -2700,7 +2808,8 @@ const queryRuntimeDeps: QueryRuntimeDeps = {
   deleteActiveRequest: (reqId) => { activeRequests.delete(reqId); },
   translateTools: translateAllowedTools,
   waitForTools: waitForRegisteredTools,
-  installSecurityHook: (session, security) => installSecurityHook(session.agent, security),
+  installSecurityHook: (session, security, cronCLIPath) =>
+    installSecurityHook(session.agent, security, undefined, cronCLIPath),
   safeRequestID,
   snapshotUsage: snapshotSessionUsage,
   executionMetrics: executionMetricsForRequest,

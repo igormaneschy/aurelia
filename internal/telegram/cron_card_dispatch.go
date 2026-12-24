@@ -117,7 +117,8 @@ func isCardDestinationGone(err error) bool {
 		return true
 	}
 	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "thread not found") || strings.Contains(text, "chat not found")
+	return strings.Contains(text, "thread not found") || strings.Contains(text, "chat not found") ||
+		strings.Contains(text, "bot is not a member")
 }
 
 // typedCardDestinationGone reads the text from both fields: telebot keeps a

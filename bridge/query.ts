@@ -90,7 +90,11 @@ export interface QueryRuntimeDeps {
   // Extension-tool settling and the security hook.
   translateTools: (allowed: string[] | undefined, disallowed: string[] | undefined) => string[] | undefined;
   waitForTools: (session: RegisteredToolSession, expected: readonly string[]) => Promise<string[]>;
-  installSecurityHook: (session: PiAgentSession, security: SecurityContext) => () => void;
+  installSecurityHook: (
+    session: PiAgentSession,
+    security: SecurityContext,
+    cronCLIPath?: string,
+  ) => () => void;
   // Result telemetry and failure terminal.
   safeRequestID: (value: unknown) => string;
   snapshotUsage: (stats: QuerySessionStatsLike | null | undefined) => SessionUsageSnapshot | undefined;

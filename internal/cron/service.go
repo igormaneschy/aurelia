@@ -71,6 +71,11 @@ func (s *Service) prepareForCreate(job CronJob) (CronJob, error) {
 		return CronJob{}, fmt.Errorf("prompt is required")
 	}
 	job.Cwd = strings.TrimSpace(job.Cwd)
+	if job.Cwd != "" {
+		if err := validateCreateCwd(job.Cwd); err != nil {
+			return CronJob{}, err
+		}
+	}
 	if job.Cwd == "" {
 		job.Cwd = extractCwdFromPrompt(job.Prompt)
 	}

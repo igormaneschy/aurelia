@@ -262,6 +262,7 @@ func TestCronCardSendErrorsFromRealTelebot(t *testing.T) {
 		{"blocked by user", `{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`, true},
 		{"no rights to send", `{"ok":false,"error_code":400,"description":"Bad Request: have no rights to send a message"}`, true},
 		{"not a channel member", `{"ok":false,"error_code":403,"description":"Forbidden: bot is not a member of the channel chat"}`, true},
+		{"not a supergroup member", `{"ok":false,"error_code":403,"description":"Forbidden: bot is not a member of the supergroup chat"}`, true},
 		{"not started by user", `{"ok":false,"error_code":403,"description":"Forbidden: bot can't initiate conversation with a user"}`, true},
 		{"flood limit", `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 3"}`, false},
 		{"server error", `{"ok":false,"error_code":500,"description":"Internal Server Error"}`, false},

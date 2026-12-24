@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -320,12 +321,6 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 		sections = append(sections, agent.Prompt)
 	}
 
-	// Cron-spawned agents need the scheduling instructions to be able to
-	// create follow-up jobs (e.g. "remind me again in 1 hour"). Without
-	// this section the LLM would invent non-existent internal tools.
-	if cron := r.buildCronInstructions(job.TargetChatID, job.OwnerUserID, job.Cwd); cron != "" {
-		sections = append(sections, cron)
-	}
 	if mcp := buildMCPInstructions(job); mcp != "" {
 		sections = append(sections, mcp)
 	}
@@ -501,6 +496,14 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	opts.UserID = ownerNumeric
 	opts.Security = secCtx
 	opts.AllowedTools = effectiveTools
+	// Scheduling is offered only to a job that can run Bash. The daemon path then
+	// also travels as a request field so the bridge allows exactly that command.
+	if slices.Contains(effectiveTools, "Bash") {
+		if cli := pipelinepkg.CronCLIInstructions(r.exePath, job.TargetChatID, int64(job.TargetThreadID), ownerNumeric, cwd); cli != "" {
+			opts.CronCLIPath = r.exePath
+			opts.SystemPrompt += "\n\n" + cli
+		}
+	}
 	if err := applyCronCapabilityGrant(&opts, job, r.mcpConfigPath); err != nil {
 		return bridge.Request{}, err
 	}
@@ -525,52 +528,27 @@ func buildMCPInstructions(job CronJob) string {
 		servers + "). Calls without a server, mutating gateway actions and MCP script tools are blocked."
 }
 
-// buildCronInstructions mirrors the text injected by the telegram pipeline so
-// agents triggered by cron can schedule follow-up jobs. Returns empty when no
-// target chat is set (the --chat-id flag is required).
-// ownerUserID is included in the CLI example when non-empty, so follow-up jobs
-// inherit the original job's owner.
-func (r *BridgeCronRuntime) buildCronInstructions(targetChatID int64, ownerUserID string, cwd string) string {
-	if targetChatID == 0 {
-		return ""
-	}
-	bin := "aurelia"
-	if r.exePath != "" {
-		bin = r.exePath
-	}
-	flags := fmt.Sprintf("--chat-id %d", targetChatID)
-	ownerSuffix := ""
-	if ownerUserID != "" {
-		flags = fmt.Sprintf("%s --owner-user-id %s", flags, ownerUserID)
-		ownerSuffix = " If scheduling for yourself, include --owner-user-id <your_user_id>."
-	}
-	// %q quoting escapes spaces and special chars for the LLM to read as
-	// instructional text (not a shell command). Paths with unusual characters
-	// (e.g. Windows backslashes) are rare on this deployment target.
-	if strings.TrimSpace(cwd) != "" {
-		flags = fmt.Sprintf("%s --cwd %q", flags, strings.TrimSpace(cwd))
-	}
-	return fmt.Sprintf(`## Scheduling Tasks
-
-Use the Aurelia cron CLI for ALL scheduling. Internal scheduling tools die with the session — only the CLI persists.
-
-- Recurring: `+"`%s cron add \"<cron-expr>\" \"<prompt>\" %s`"+`
-- One-time: `+"`%s cron once \"<ISO-timestamp>\" \"<prompt>\" %s`"+`
-- List: `+"`%s cron list %s`"+` | Delete: `+"`%s cron del <id>`"+`
-
-Follow-up jobs require the user's review before execution. They stay pending until the user approves them in a private Telegram chat with /cron review <id>. Always tell the user the full job ID and that /cron review is required.
-
-Cron prompts are ACTION instructions (not content). They run in isolated sessions with no history. Prefer --cwd for project jobs instead of encoding "Set cwd to ..." inside the prompt. The --chat-id flag is required.%s`,
-		bin, flags,
-		bin, flags,
-		bin, flags,
-		bin, ownerSuffix,
-	)
-}
-
 func parseInt64(s string) (int64, error) {
 	return strconv.ParseInt(s, 10, 64)
 }
 
 // DeliveryFunc is called after a job completes to deliver its output.
 type DeliveryFunc func(ctx context.Context, job CronJob, result *ExecutionResult, execErr error) error
+
+// validateCreateCwd rejects an explicit cwd at creation when it cannot name a
+// directory safely: relative, containing a dot-dot segment, or holding control
+// characters. Existence is still checked when the job runs (validateCronCwd).
+func validateCreateCwd(cwd string) error {
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("cwd %q must be an absolute path", cwd)
+	}
+	if slices.Contains(strings.Split(cwd, "/"), "..") {
+		return fmt.Errorf("cwd %q must not contain '..' segments", cwd)
+	}
+	for _, r := range cwd {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("cwd must not contain control characters")
+		}
+	}
+	return nil
+}
