@@ -590,11 +590,11 @@ On the Mac, client binaries and state live in
 `~/Library/Application Support/Aurelia` (with the `aurelia-tui` wrapper also
 installed to `~/bin`), logs in `~/Library/Logs/Aurelia`, the NAS tunnel socket
 in `~/Library/Application Support/Aurelia/nas.sock`, and tunnel settings in
-`~/aurelia/.env.nas` (mode 600; legacy `~/.aurelia/nas-tunnel.env` is only a
+`~/Workspaces/aurelia/.env.nas` (mode 600; legacy `~/.aurelia/nas-tunnel.env` is only a
 validated transition fallback). The NAS daemon keeps its state under
 `/home/<nas-user>/.aurelia`.
 
-Host/user on the Mac come from `~/aurelia/.env.nas` through the validated
+Host/user on the Mac come from `~/Workspaces/aurelia/.env.nas` through the validated
 `scripts/macos/env-nas.sh` helper (override with
 `NASH=<host> NAS_USER=<user>`). Verify with
 `ssh <nas-host> 'systemctl --user is-active aurelia.service'`.

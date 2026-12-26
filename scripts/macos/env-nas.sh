@@ -1,5 +1,5 @@
 #!/bin/sh
-# Safe reader for ~/aurelia/.env.nas (or AURELIA_ENV_FILE).
+# Safe reader for ~/Workspaces/aurelia/.env.nas (or AURELIA_ENV_FILE).
 #
 # The file may live in a checkout, so it is untrusted content: this helper
 # never sources or evals it. It must be a regular file owned by the current
@@ -25,7 +25,7 @@ die() {
     exit 2
 }
 
-FILE="${AURELIA_ENV_FILE:-${HOME:?HOME is not set}/aurelia/.env.nas}"
+FILE="${AURELIA_ENV_FILE:-${HOME:?HOME is not set}/Workspaces/aurelia/.env.nas}"
 ACTION=""
 KEY=""
 LEGACY_FALLBACK=0

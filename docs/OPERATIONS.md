@@ -10,7 +10,7 @@ local daemon.
 On the Mac, client binaries and state live in
 `~/Library/Application Support/Aurelia`, logs in `~/Library/Logs/Aurelia`,
 the NAS tunnel socket in `~/Library/Application Support/Aurelia/nas.sock`, and
-tunnel settings in `~/aurelia/.env.nas`. The NAS daemon keeps its state under
+tunnel settings in `~/Workspaces/aurelia/.env.nas`. The NAS daemon keeps its state under
 `/home/<nas-user>/.aurelia` (`~/.aurelia` on the NAS).
 
 The authoritative runbook is [NAS_OPERATIONS.md](NAS_OPERATIONS.md). See also
@@ -28,7 +28,7 @@ It cross-compiles the Linux amd64 binary, uploads it to the NAS over SSH,
 replaces `/home/<nas-user>/.aurelia/bin/aurelia` atomically (`.new` → `mv`,
 keeping a timestamped backup of the previous binary) and runs
 `systemctl --user restart aurelia.service`. On the Mac the SSH host and user
-come from `~/aurelia/.env.nas` through the validated
+come from `~/Workspaces/aurelia/.env.nas` through the validated
 `scripts/macos/env-nas.sh` helper (legacy `~/.aurelia/nas-tunnel.env` only as
 a transition fallback when the new file is absent); override with
 `NASH=<host> NAS_USER=<user> make deploy`.

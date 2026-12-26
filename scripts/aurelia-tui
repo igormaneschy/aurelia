@@ -10,7 +10,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 else
 	BINARY="${AURELIA_TUI_BIN:-${HOME}/.aurelia/bin/aurelia-tui}"
 fi
-AURELIA_PROJECT="${AURELIA_PROJECT:-${HOME}/aurelia}"
+AURELIA_PROJECT="${AURELIA_PROJECT:-${HOME}/Workspaces/aurelia}"
 
 if [[ ! -x "${BINARY}" ]]; then
 	printf 'aurelia-tui binary not found: %s\n' "${BINARY}" >&2
