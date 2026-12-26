@@ -119,7 +119,7 @@ Mac client paths differ from NAS daemon state: Mac binaries and client state
 live under `~/Library/Application Support/Aurelia` (the `aurelia-tui` wrapper
 also in `~/bin`), logs under `~/Library/Logs/Aurelia`, the NAS tunnel socket
 is `~/Library/Application Support/Aurelia/nas.sock`, and tunnel settings are in
-`~/aurelia/.env.nas` (mode 600). The NAS daemon keeps its state in
+`~/Workspaces/aurelia/.env.nas` (mode 600). The NAS daemon keeps its state in
 `/home/<nas-user>/.aurelia`; `~/.aurelia` daemon paths refer to that NAS account.
 
 After every commit that changes Go or Bridge code:
@@ -131,7 +131,7 @@ make deploy
 `make deploy` builds the Linux amd64 binary, uploads it to the NAS over SSH,
 swaps it atomically (`.new` → `mv`, with a timestamped backup of the previous
 binary) and restarts `aurelia.service` via `systemctl --user`. On the Mac it
-reads the host and user from `~/aurelia/.env.nas` through the validated
+reads the host and user from `~/Workspaces/aurelia/.env.nas` through the validated
 `scripts/macos/env-nas.sh` helper (legacy `~/.aurelia/nas-tunnel.env` only as a
 transition fallback when the new file is absent); override with
 `NASH=<host> NAS_USER=<user> make deploy`. If you edited `bridge/index.ts`,

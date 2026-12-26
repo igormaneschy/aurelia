@@ -31,13 +31,13 @@ PKG           := ./cmd/aurelia
 TUI_PKG       := ./cmd/aurelia-tui
 TUI_TMP       := $(TUI_BINARY).new
 
-# NAS connection settings. On macOS values are parsed from ~/aurelia/.env.nas
+# NAS connection settings. On macOS values are parsed from ~/Workspaces/aurelia/.env.nas
 # (or AURELIA_ENV_FILE) by a validated helper, never included/executed by make;
 # when the new file is absent, a validated legacy ~/.aurelia/nas-tunnel.env
 # is used only for the transition. Explicit environment/command-line values
 # take precedence.
 ifeq ($(UNAME_S),Darwin)
-ENV_NAS_FILE ?= $(if $(AURELIA_ENV_FILE),$(AURELIA_ENV_FILE),$(HOME)/aurelia/.env.nas)
+ENV_NAS_FILE ?= $(if $(AURELIA_ENV_FILE),$(AURELIA_ENV_FILE),$(HOME)/Workspaces/aurelia/.env.nas)
 ENV_NAS_HELPER := $(CURDIR)/scripts/macos/env-nas.sh
 ENV_NAS_ERROR := $(shell sh "$(ENV_NAS_HELPER)" --file "$(ENV_NAS_FILE)" --legacy-fallback --check 2>&1)
 ifneq ($(strip $(ENV_NAS_ERROR)),)

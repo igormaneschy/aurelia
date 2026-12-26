@@ -19,7 +19,7 @@ if [ -z "$ENV_HELPER" ]; then
     exit 1
 fi
 
-ENV_FILE="${AURELIA_ENV_FILE:-$HOME/aurelia/.env.nas}"
+ENV_FILE="${AURELIA_ENV_FILE:-$HOME/Workspaces/aurelia/.env.nas}"
 env_nas_get() {
     /bin/sh "$ENV_HELPER" --file "$ENV_FILE" --legacy-fallback --get "$1"
 }

@@ -28,7 +28,7 @@ binary by hand:
 make deploy              # Linux build -> SSH -> atomic swap -> systemctl --user restart
 ```
 
-It reads the NAS host/user on the Mac from `~/aurelia/.env.nas` through the
+It reads the NAS host/user on the Mac from `~/Workspaces/aurelia/.env.nas` through the
 validated helper (legacy `~/.aurelia/nas-tunnel.env` fallback only during
 transition; override with `NASH=<host> NAS_USER=<user>`). Mac client binaries
 and state live under `~/Library/Application Support/Aurelia`, logs under

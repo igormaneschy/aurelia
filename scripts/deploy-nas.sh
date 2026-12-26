@@ -14,7 +14,7 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 file_host=""
 file_user=""
 if [ "$(uname -s)" = "Darwin" ] && [ -f "${SCRIPT_DIR}/macos/env-nas.sh" ]; then
-    ENV_NAS_FILE="${AURELIA_ENV_FILE:-${HOME}/aurelia/.env.nas}"
+    ENV_NAS_FILE="${AURELIA_ENV_FILE:-${HOME}/Workspaces/aurelia/.env.nas}"
     sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --check
     file_host="$(sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --get AURELIA_NAS_HOST)"
     file_user="$(sh "${SCRIPT_DIR}/macos/env-nas.sh" --file "$ENV_NAS_FILE" --legacy-fallback --get AURELIA_NAS_USER)"
