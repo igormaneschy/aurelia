@@ -19,7 +19,7 @@ runbook. Section 19 is a post-cutover resolved configuration gap
 Private identifiers (Telegram IDs, hostnames, Tailscale addresses and
 personal paths) are intentionally placeholders in this public repository; the
 real values live in `~/.aurelia/config/app.json` on the NAS and
-`~/aurelia/.env.nas` on the Mac (legacy `~/.aurelia/nas-tunnel.env` is only a
+`~/Workspaces/aurelia/.env.nas` on the Mac (legacy `~/.aurelia/nas-tunnel.env` is only a
 transition fallback).
 
 Related change: `openspec/changes/nas-personal-assistant/`.
@@ -299,7 +299,7 @@ excluded from agent file access wherever the runtime allows it.
 > Library layout described in sections 15.2/16.2:
 > `~/Library/Application Support/Aurelia` (binaries/state and the persistent
 > `nas.sock` NAS tunnel socket), `~/Library/Logs/Aurelia` (logs), and
-> `~/aurelia/.env.nas` (tunnel settings; stored v0.70.3 Caches defaults and
+> `~/Workspaces/aurelia/.env.nas` (tunnel settings; stored v0.70.3 Caches defaults and
 > legacy `~/.aurelia` defaults migrate to the persistent socket, custom paths
 > are preserved). The Mac rows above record the 2026-12-09 snapshot; NAS
 > daemon state remains under `/home/<nas-user>/.aurelia`.
@@ -624,7 +624,7 @@ This installs:
 - `~/Library/LaunchAgents/com.aurelia.nas-tunnel.plist` — launchd agent;
 - `~/Library/Application Support/Aurelia/bin/aurelia-nas-tunnel` — wrapper;
 - `~/Library/Application Support/Aurelia/bin/aurelia-env-nas` — validated env helper;
-- `~/aurelia/.env.nas` — host/socket settings (`0600`, git-ignored);
+- `~/Workspaces/aurelia/.env.nas` — host/socket settings (`0600`, git-ignored);
 - `~/Library/Logs/Aurelia/nas-tunnel.log` — wrapper log
   (`nas-tunnel.launchd.log` holds launchd stdout/stderr);
 - `~/Library/Application Support/Aurelia/nas.sock` — persistent local end of
@@ -648,7 +648,7 @@ AURELIA_NAS_HOST=<nas-host> AURELIA_NAS_USER=<nas-user> \
   make install-macos-nas-tunnel
 ```
 
-The installer writes the selected values to `~/aurelia/.env.nas`; the wrapper
+The installer writes the selected values to `~/Workspaces/aurelia/.env.nas`; the wrapper
 reads them through the validated helper at every launch. The real values never
 need to be committed to the repository. `--uninstall` removes the plist and
 wrappers and removes only user-owned sockets, preserving configuration files.
@@ -898,7 +898,7 @@ merge:
      systemctl --user is-active aurelia.service'
    ```
 
-   `make deploy` takes the SSH host/user on the Mac from `~/aurelia/.env.nas`
+   `make deploy` takes the SSH host/user on the Mac from `~/Workspaces/aurelia/.env.nas`
    (legacy `~/.aurelia/nas-tunnel.env` transition fallback); override with
    `NASH=<host> NAS_USER=<user> make deploy`. Do not copy a macOS (Mach-O)
    binary to the NAS — the unit runs the Linux ELF binary under ai-jail.
@@ -935,7 +935,7 @@ ai-memory release and the GitHub release tarball for ai-jail (section 20).
   writable by same-UID code; see section 10.
 - **Public documentation:** this public runbook uses placeholders for Telegram
   IDs, hostnames, Tailscale addresses and personal paths. Real values live in
-  `~/.aurelia/config/app.json` on the NAS and `~/aurelia/.env.nas` on the Mac.
+  `~/.aurelia/config/app.json` on the NAS and `~/Workspaces/aurelia/.env.nas` on the Mac.
 - **TUI:** the client is disabled in this deployment, but the desktop uses the
   TUI session namespace. Do not remove `tui_sessions.db` or the session files
   referenced by `-9000001…`.

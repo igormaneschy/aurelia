@@ -6,7 +6,7 @@ set -eu
 LABEL="com.aurelia.nas-tunnel"
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 ENV_HELPER="$REPO_ROOT/scripts/macos/env-nas.sh"
-ENV_FILE="${AURELIA_ENV_FILE:-$HOME/aurelia/.env.nas}"
+ENV_FILE="${AURELIA_ENV_FILE:-$HOME/Workspaces/aurelia/.env.nas}"
 APP_SUPPORT="$HOME/Library/Application Support/Aurelia"
 TARGET_DIR="$APP_SUPPORT/bin"
 TARGET="$TARGET_DIR/aurelia-nas-tunnel"
