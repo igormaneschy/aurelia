@@ -55,12 +55,6 @@ func redactAttrAt(a slog.Attr, depth int) slog.Attr {
 	return a
 }
 
-// redactValue returns v with any bot token removed from its text. A value without a
-// token is returned unchanged, so its own formatting (such as a time) is kept.
-func redactValue(v slog.Value) slog.Value {
-	return redactValueAt(v, 0)
-}
-
 // redactValueAt redacts v at the given nesting depth. Past maxLogDepth it stops, so a chain
 // of LogValuers or groups that keeps nesting cannot recurse without bound.
 func redactValueAt(v slog.Value, depth int) slog.Value {
