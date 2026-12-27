@@ -41,5 +41,5 @@
 - [x] Load `self-review` and run its diff comparison; resolve regressions.
 - [x] Igor-approval gate: live NAS validation (`make deploy`, topic creation, restart scenario).
 - [ ] Igor-approval gate: promotion to `stable/*`, then `main`.
-- [ ] Igor-approval gate: version bump and `CHANGELOG.md` entry.
+- [x] Igor-approval gate: version bump and `CHANGELOG.md` entry.
 - [ ] Igor-requested gate: update `decisions/cron-autorizacao-humana-vinculada.md` wiki page.
