@@ -40,6 +40,6 @@
 - [x] Run `openspec validate cron-in-topic-activation --strict` and confirm `openspec status --change cron-in-topic-activation --json` reports `isPlanningComplete: true`.
 - [x] Load `self-review` and run its diff comparison; resolve regressions.
 - [x] Igor-approval gate: live NAS validation (`make deploy`, topic creation, restart scenario).
-- [ ] Igor-approval gate: promotion to `stable/*`, then `main`.
+- [x] Igor-approval gate: promotion to `stable/*`, then `main`. Evidência: `feature/cron-in-topic-activation` (`b441002`) é ancestral de `main` pelo merge de `stable/tool-policy-enforcement` (PR #137, `ea20b78`, tag `v0.72.0`); não há branch `stable/cron-in-topic-activation` próprio.
 - [x] Igor-approval gate: version bump and `CHANGELOG.md` entry.
-- [ ] Igor-requested gate: update `decisions/cron-autorizacao-humana-vinculada.md` wiki page.
+- [x] Igor-requested gate: update `decisions/cron-autorizacao-humana-vinculada.md` wiki page. Revisada em 27/12/2026 contra `ea20b78` (page_id `01a2b959-8527-729a-b197-90b5607b440b`).
