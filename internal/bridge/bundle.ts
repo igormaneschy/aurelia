@@ -484,6 +484,78 @@ function auditProgram(command) {
   return known[0];
 }
 
+// bash-composition.ts
+var SUBSHELL_CHARS = /* @__PURE__ */ new Set(["(", ")", "`"]);
+var SEQUENCE_CHARS = /* @__PURE__ */ new Set([";", "\n", "\r"]);
+function compositionShape(command) {
+  const found = /* @__PURE__ */ new Set();
+  let quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'") {
+      i++;
+      continue;
+    }
+    if (quote !== null) {
+      const state = inQuote(command, i, quote);
+      if (state === "unknown") return "unknown";
+      quote = state;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    const last = scanOperator(command, i, found);
+    if (last === void 0) return "unknown";
+    i = last;
+  }
+  return quote === null ? summarize(found) : "unknown";
+}
+function inQuote(command, i, quote) {
+  const ch = command[i];
+  if (quote === "'") return ch === "'" ? null : quote;
+  if (ch === '"') return null;
+  if (ch === "`" || ch === "$" && command[i + 1] === "(") return "unknown";
+  return quote;
+}
+function scanOperator(cmd, i, found) {
+  const ch = cmd[i];
+  if (SUBSHELL_CHARS.has(ch)) return void 0;
+  if (ch === "$") return cmd[i + 1] === "(" ? void 0 : i;
+  if (ch === "<" || ch === ">") return redirect(cmd, i, found);
+  if (ch === "&") return ampersand(cmd, i, found);
+  if (ch === "|") return pipeOrOr(cmd, i, found);
+  if (SEQUENCE_CHARS.has(ch)) found.add("sequence");
+  return i;
+}
+function ampersand(cmd, i, found) {
+  if (cmd[i + 1] === "&") {
+    found.add("conditional");
+    return i + 1;
+  }
+  if (cmd[i + 1] === ">") return redirect(cmd, i + 1, found);
+  found.add("sequence");
+  return i;
+}
+function pipeOrOr(cmd, i, found) {
+  if (cmd[i + 1] === "|") {
+    found.add("conditional");
+    return i + 1;
+  }
+  found.add("pipe");
+  return i;
+}
+function redirect(cmd, i, found) {
+  found.add("redirect");
+  return "<>&|".includes(cmd[i + 1] ?? "") ? i + 1 : i;
+}
+function summarize(found) {
+  if (found.size === 0) return "simple";
+  if (found.size > 1) return "mixed";
+  return [...found][0];
+}
+
 // loopback-exemption.ts
 var NETWORK_HEADS = /* @__PURE__ */ new Set(["curl", "wget"]);
 var ALLOWED_HEADS = /* @__PURE__ */ new Set(["jq", "grep", "head", "tail", "tr", "wc", "cut", "cat", "echo", "printf", "cd", "true", "test"]);
@@ -2917,6 +2989,7 @@ function logAudit(entry) {
       rule: entry.rule,
       enforcement: entry.enforcement,
       program: entry.program,
+      composition: entry.composition,
       redacted: true,
       audit_truncated: true
     });
@@ -2946,6 +3019,7 @@ function installSecurityHook(agent, security, audit = logAudit, cronCLIPath, sof
         rule: decision.rule || "",
         enforcement: enforcementOf(decision.decision),
         program: ctx.toolCall.name === "bash" ? auditProgram(commandOf(ctx.args)) : void 0,
+        composition: ctx.toolCall.name === "bash" ? compositionShape(commandOf(ctx.args)) : void 0,
         chat_id,
         agent_name,
         profile,

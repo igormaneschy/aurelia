@@ -2,6 +2,7 @@ import { inPiAgentFolder, piReadableRelative } from "./pi-agent-paths";
 import { enforcementOf, hardDecision, isSoftRule, softDecision, softEnforced, type PolicyDecision } from "./tool-policy-stage";
 import { classOf, canonicalToolName } from "./tool-policy-map";
 import { auditProgram, bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
+import { compositionShape } from "./bash-composition";
 import type { BashToken } from "./bash-policy";
 import { exfiltrationStage } from "./exfiltration";
 import { isLoopbackOnlyNetwork } from "./loopback-exemption";
@@ -1305,6 +1306,7 @@ export interface AuditEntry {
   redacted: boolean;
   enforcement?: "enforced" | "recorded";
   program?: string;
+  composition?: string;
 }
 
 export const DEFAULT_SENSITIVE_PATTERNS = [
@@ -2337,6 +2339,7 @@ function logAudit(entry: AuditEntry): void {
       rule: entry.rule,
       enforcement: entry.enforcement,
       program: entry.program,
+      composition: entry.composition,
       redacted: true,
       audit_truncated: true,
     });
@@ -2384,6 +2387,7 @@ export function installSecurityHook(
         rule: decision.rule || "",
         enforcement: enforcementOf(decision.decision),
         program: ctx.toolCall.name === "bash" ? auditProgram(commandOf(ctx.args)) : undefined,
+        composition: ctx.toolCall.name === "bash" ? compositionShape(commandOf(ctx.args)) : undefined,
         chat_id,
         agent_name,
         profile,

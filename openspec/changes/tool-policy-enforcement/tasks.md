@@ -30,6 +30,7 @@
 
 - [x] 3.1 Enforcement log file (`audit-enforcement.log`), `program` field from the fixed list `AUDIT_PROGRAMS`, soft entries without command text (design D4). Done: `bridge/audit-enforcement.test.ts` (11 tests, each with a temp `AURELIA_HOME`) green in `npm test`. Verify: `npm test`.
 - [x] 3.2 Create `scripts/audit-summary.sh` (read-only, POSIX sh and awk, no jq) and the fixture `bridge/testdata/audit-sample.log` with its hand-counted `bridge/testdata/audit-sample.summary.txt`. Done: `scripts/audit-summary_test.sh` passes. Verify: `sh scripts/audit-summary_test.sh`.
+- [x] 3.3 Composition shape in the audit record and the summary (stage 1 input for the allowlist review): `compositionShape` (`bridge/bash-composition.ts`) scans the operators outside quotes; `composition` in `logAudit` (`bridge/index.ts`); a `by composition` section in `scripts/audit-summary.sh`, printed only when the field is present. `AUDIT_PROGRAMS` is unchanged: the gap is not proven from a real log (design D4). Done: `bridge/bash-composition.test.ts` (30 tests), `bridge/testdata/audit-composition.log` and `scripts/audit-summary_test.sh` green; the historical sample's summary is unchanged. Verify: `cd bridge && npm test`; `sh scripts/audit-summary_test.sh`.
 
 ## 4. Validation and gates (lane D)
 

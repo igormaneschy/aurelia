@@ -78,6 +78,10 @@ Each bridge tool decision SHALL be written through the existing audit path with 
 - **WHEN** a soft rule records a `would_block` decision for a Bash command
 - **THEN** the audit line SHALL contain the rule code and the fixed-list program name or `other`, and SHALL NOT contain command text or an input digest
 
+#### Scenario: Bash composition shape
+- **WHEN** a Bash command is audited
+- **THEN** the audit line SHALL carry a `composition` value from the fixed enum (`simple`, `pipe`, `sequence`, `conditional`, `redirect`, `mixed`, `unknown`), and SHALL NOT carry arguments, text, names or counts
+
 #### Scenario: Enforcement log keeps violations
 - **WHEN** many allowed calls are written after a violation
 - **THEN** the violation SHALL remain in the enforcement log until its rotation limit is reached
