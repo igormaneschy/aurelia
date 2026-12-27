@@ -1,6 +1,6 @@
 # Roadmap da Aurelia
 
-**22/12/2026 · base v0.71.0 (`a15eaff`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
+**27/12/2026 · base v0.72.0 (`ea20b78`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
 
 ## Prioridades e critérios de conclusão
 
@@ -23,6 +23,11 @@ O ciclo anterior (v0.65.3–v0.69.0) foi encerrado e arquivado. A tabela define 
 **Execução:** após as entregas 1–4 (linhas 1–3 em v0.70.0 e linha 4 concluída/arquivada em 17/12/2026, sem release), a linha 5 e o follow-up `bridge-cancel-and-telegram-feedback` foram concluídos e arquivados em 17/12/2026 na base v0.70.1 (`9cbdfcb`), com a ressalva de que o cancelamento de stats da AUR-103 não foi diretamente provado live e sem deploy do bump/CI (CI ausente); a prioridade [ci-workflow-optimization](../../openspec/changes/archive/2026-12-20-ci-workflow-optimization/tasks.md) (linha 5.1) foi implementada e arquivada em 20/12/2026 e as linhas 6–9 foram concluídas e arquivadas entre 20/12/2026 e 22/12/2026, sem renumerar nem reordenar, todas contidas em v0.70.9; a revisão final de gatilhos ([desktop-rune-distribution-gate](../../openspec/changes/archive/2026-12-22-desktop-rune-distribution-gate/tasks.md)) entrou pós-release via PR #125 (`f299113`), com a nova superfície de gatilhos verificada no push da tag v0.71.0 (ci com desktop-rune de distribuição selecionado e gitleaks; sem release.published). As extrações 7–9 são estruturais e preservam os contratos estabilizados por continuity-correctness (AUR-106/107, v0.70.0). A linha 4 (AUR-005) verificou os limites estruturais contra a base v0.70.0 (`33234ff`), tem 8/8 tarefas com medição concluída e foi arquivada em 17/12/2026; a base `33234ff` aplica-se somente a AUR-005. As changes das linhas 5.1 e 6–9 foram concluídas segundo os critérios próprios registrados em seus `tasks.md`/`design.md` (testes de regressão, `openspec validate <name> --strict` e limites estruturais medidos contra `9c017f0` quando assim definidos), com tarefas marcadas e specs sincronizadas. Para Go/bridge, cumprir a validação do daemon no NAS e a promoção descritas em `AGENTS.md`; para o cliente, testar no Mac contra esse daemon. Não promover com falhas de validação.
 
 **Ciclo encerrado e pendências externas:** `desktop-improvements` permanece ativo apenas para as pendências externas **5.5** e **7.5** (validação Gatekeeper em Mac limpo e distribuição externa do Rune quando houver Developer ID); o aceite funcional 7.1–7.4 foi concluído. Arquivar apenas após fechar ou transferir formalmente essas pendências; não bloquear o uso pessoal.
+
+**Estado pós-v0.72.0 (27/12/2026):** `cron-in-topic-activation` e `tool-policy-enforcement` entraram em `main` via PR #137 (`ea20b78`, tag `v0.72.0`); `cron-in-topic-activation` foi sincronizado e arquivado em 27/12/2026 (`openspec/changes/archive/2026-12-27-cron-in-topic-activation/`); `tool-policy-enforcement` permanece ativo. Prioridades vigentes, nesta ordem, sem prazo nem aprovação registrados:
+1. **Revisão da allowlist do stage 1** de `tool-policy-enforcement` (precondição da task 4.5): revisar uma amostra representativa dos `would_block` registrados em observação e classificar as composições encontradas. O resultado é insumo para a decisão da etapa 2, não aprovação dela.
+2. **Enforcement stage 2** (`soft_rules_enforced: true`, task 4.5 de `tool-policy-enforcement`): só depois da revisão do item 1 e com OK explícito de Igor. Nenhuma aprovação da etapa 2 foi registrada. Rollback: `false` e restart.
+3. **Pendências externas de `desktop-improvements` (5.5/7.5)**: validação Gatekeeper em Mac limpo e distribuição externa do Rune, dependentes de Developer ID. Não bloqueiam o uso pessoal nem os itens 1–2.
 
 **Fase 4 — somente backlog, sem implementação agendada:** Long-flow UX v2, favoritos/histórico de `/cwd` e Multi-SDK condicionado à necessidade demonstrada de outro motor. Fases B–D de Multi-SDK permanecem adiadas; a fase A foi removida em 08/11/2026. Nenhuma otimização de runtime é agendada antes da medição AUR-108 e de evidência posterior à baseline AUR-005.
 
@@ -62,6 +67,9 @@ Lote planejado na base `f299113` (main); itens 1–3 implementados, validados e 
   - [rune-state-decomposition](../../openspec/changes/archive/2026-12-21-rune-state-decomposition/tasks.md) — linha 7: decomposição do `apply_bridge` em estado/sessões/fila/eventos (v0.70.8).
   - [bridge-responsibility-split](../../openspec/changes/archive/2026-12-22-bridge-responsibility-split/tasks.md) e [telegram-command-boundaries](../../openspec/changes/archive/2026-12-22-telegram-command-boundaries/tasks.md) — linhas 8–9: separação de `handleQuery` e de `commands.go` por domínio (v0.70.9).
   - [desktop-rune-distribution-gate](../../openspec/changes/archive/2026-12-22-desktop-rune-distribution-gate/tasks.md) — revisão final do CI: macOS só em eventos de distribuição e aposentadoria do gatilho `release.published` (PR #125, mergeada pós-v0.70.9; superfície verificada na v0.71.0).
+- v0.72.0 — agendamento de cron por tópico com card de Ativar (dono confirma) e criação pelo agente via CLI sob política de caminho; hard rules de ferramenta enforced, soft rules em observação (stage 1). Release via PR #137 (`ea20b78`); CHANGELOG 0.72.0.
+  - [cron-in-topic-activation](../../openspec/changes/archive/2026-12-27-cron-in-topic-activation/tasks.md) — activation cards, Ativar com digest, roteamento para tópico ou chat privado do dono; specs sincronizadas e change arquivada em 27/12/2026.
+  - [tool-policy-enforcement](../../openspec/changes/tool-policy-enforcement/tasks.md) — política de ferramentas no bridge; task 4.5 (stage 2) pendente de revisão da allowlist e de OK de Igor.
 
 ## Arquitetura e histórico
 
