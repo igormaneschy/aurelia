@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,79 @@ func TestRenderCronConfirmation_GroupWithholdsUnsafeTask(t *testing.T) {
 	active := renderCronConfirmation(v, cronConfirmCreatedActive)
 	if !strings.Contains(active, "criado e ativo") || strings.Contains(active, "sk-live") {
 		t.Errorf("active job stays active with withheld task: %q", active)
+	}
+}
+
+func TestUnsafeGroupTaskAcrossSurfaces(t *testing.T) {
+	t.Parallel()
+	for name, prompt := range map[string]string{
+		"zero-width": "privateMarker\u200btask",
+		"bidi":       "privateMarker\u202etask",
+		"oversized":  "privateMarker" + strings.Repeat("x", cronTaskDisplayLimit),
+		"secret":     "privateMarker token = sk-live-1234567890abcdef",
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := activationTestJob("unsafe-group")
+			job.TargetChatID = -1001
+			job.Prompt = prompt
+			review := activationTestReview(job, "abababababababab", "tok", "execute_safe")
+			v := cronViewData{Job: job, InGroup: true, Review: review, Now: time.Now(), Loc: time.UTC,
+				HereChatID: job.TargetChatID, HereThreadID: job.TargetThreadID}
+			if cronActivationOffered(job, v) {
+				t.Error("unsafe group task offered activation")
+			}
+			for _, state := range []cronConfirmationState{cronConfirmCreatedPending, cronConfirmCreatedActive} {
+				assertGroupTaskHidden(t, renderCronConfirmation(v, state))
+			}
+			checkUnsafeGroupCard(t, job, review)
+			checkUnsafeGroupDetail(t, job)
+			job.Active, job.ApprovalRecorded = true, true
+			checkUnsafeGroupDetail(t, job)
+		})
+	}
+}
+
+func checkUnsafeGroupCard(t *testing.T, job cron.CronJob, review *cron.ApprovalReview) {
+	t.Helper()
+	rec := &recordingSend{}
+	sender := cronCardSender{bc: testCronMenuController(&fakeCronCommandService{}), send: rec}
+	err := sender.SendCard(context.Background(), cron.CardMessage{
+		Job: job, Review: review, OwnerID: 100, ChatID: job.TargetChatID, ThreadID: job.TargetThreadID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.texts) != 1 || len(rec.markups) != 1 {
+		t.Fatal("expected one activation card with controls")
+	}
+	assertGroupTaskHidden(t, rec.texts[0])
+	if strings.Contains(strings.Join(cronMarkupButtonData(rec.markups[0]), "|"), "activate") {
+		t.Error("unsafe group card offered activation")
+	}
+}
+
+func assertGroupTaskHidden(t *testing.T, text string) {
+	t.Helper()
+	if strings.Contains(text, "privateMarker") || !strings.Contains(text, cronGroupUnsafeTask) {
+		t.Error("group must replace the entire unsafe task with the privacy notice")
+	}
+}
+
+func checkUnsafeGroupDetail(t *testing.T, job cron.CronJob) {
+	t.Helper()
+	svc := &fakeCronCommandService{jobs: []cron.CronJob{job}}
+	act := &fakeCronActivation{review: activationTestReview(job, "abababababababab", "tok", "execute_safe")}
+	bc := testActivationController(svc, act)
+	group := newTestTelegramContext(job.TargetChatID, job.TargetThreadID, 100, "")
+	group.chat.Type = telebot.ChatSuperGroup
+	if err := bc.sendCronJobMenuMessage(group, cronMenuToken(job.ID), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertGroupTaskHidden(t, group.editedText)
+	buttons := strings.Join(cronMarkupButtonData(firstCronMarkup(group.editedOpts)), "|")
+	if strings.Contains(buttons, "Ativar") || !strings.Contains(buttons, "Excluir") ||
+		strings.Contains(buttons, "Pausar") != job.Active {
+		t.Errorf("unexpected group controls for active=%t: %s", job.Active, buttons)
 	}
 }
 

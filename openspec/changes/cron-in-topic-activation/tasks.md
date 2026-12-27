@@ -5,7 +5,7 @@
 - [x] Add CLI `--thread-id` flag in `cmd/aurelia/cron_cli.go` and pass it through `AddRecurringJob`/`AddOnceJob` (`internal/cron/service.go`).
 - [x] Validate placement against the owner's authorization in the daemon service; fall back to the owner's private chat when unauthorized, updating the delivery target before card presentation; if no authorized destination exists, send no card and log the failure.
 - [x] Enforce expired one-shot rejection inside `saveApprovalAtRevision` (`internal/cron/approval_store.go`) by having `ApprovalReviews` pass its injected clock's `now` into it (the store has no clock), for every approval including private review (handler check is friendly-message only); replace the private-review warning that an overdue job may run immediately with a cannot-be-approved warning.
-- [ ] Tests: forged CLI origin (no authority granted), unauthorized thread falls back to private chat, no authorized destination sends no card and logs, outbox row written atomically with job creation, existing approvals survive upgrade, approval rejected at and after `RunAt` and allowed before it.
+- [x] Tests: forged CLI origin (no authority granted), unauthorized thread falls back to private chat, no authorized destination sends no card and logs, outbox row written atomically with job creation, existing approvals survive upgrade, approval rejected at and after `RunAt` and allowed before it.
 
 ## 2. Parser fidelity and schedule validation
 
@@ -25,7 +25,7 @@
 ## 4. Card dispatcher wiring
 
 - [x] Daemon poll of only the outbox table on the existing 15s cycle (`cmd/aurelia/app.go`); mark sent only after successful Telegram send, bounded retries, per-poll cap, harmless duplicates.
-- [ ] Tests: legacy pending job gets no card, Telegram-created pending job uses creation reply only, duplicate card is harmless, an unauthorized originating thread never receives the card; it falls back to the owner's private chat, no authorized destination sends no card and logs the failure, group unsafe content (over display limit, hidden/control characters, secret/sensitive-path prompt) withholds task text in every group confirmation, card and detail, active or pending, omits Ativar when pending, and leaves an active job active.
+- [x] Tests: legacy pending job gets no card, Telegram-created pending job uses creation reply only, duplicate card is harmless, an unauthorized originating thread never receives the card; it falls back to the owner's private chat, no authorized destination sends no card and logs the failure, group unsafe content (over display limit, hidden/control characters, secret/sensitive-path prompt) withholds task text in every group confirmation, card and detail, active or pending, omits Ativar when pending, and leaves an active job active.
 
 ## 5. Bridge policy and prompts
 
@@ -35,10 +35,10 @@
 
 ## 6. Final checks and gates
 
-- [ ] Run `go test ./... -short`, `go vet ./...`, `go build ./...`.
-- [ ] Run `cd bridge && npm run typecheck && npm test`.
-- [ ] Run `openspec validate cron-in-topic-activation --strict` and confirm `openspec status --change cron-in-topic-activation --json` reports `isPlanningComplete: true`.
-- [ ] Load `self-review` and run its diff comparison; resolve regressions.
+- [x] Run `go test ./... -short`, `go vet ./...`, `go build ./...`.
+- [x] Run `cd bridge && npm run typecheck && npm test`.
+- [x] Run `openspec validate cron-in-topic-activation --strict` and confirm `openspec status --change cron-in-topic-activation --json` reports `isPlanningComplete: true`.
+- [x] Load `self-review` and run its diff comparison; resolve regressions.
 - [ ] Igor-approval gate: live NAS validation (`make deploy`, topic creation, restart scenario).
 - [ ] Igor-approval gate: promotion to `stable/*`, then `main`.
 - [ ] Igor-approval gate: version bump and `CHANGELOG.md` entry.
