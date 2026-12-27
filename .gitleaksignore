@@ -1,0 +1,6 @@
+# Synthetic token used to verify redaction of unsafe Telegram cron tasks (PR #137).
+# Match only these four historical lines; future commits remain subject to scanning.
+651e65372133941589921d85a3210ecf9c05f593:internal/telegram/cron_presenter_test.go:generic-api-key:112
+c950023133f8a9768cda540764cb04fffb4be809:internal/telegram/cron_menu_test.go:generic-api-key:421
+c950023133f8a9768cda540764cb04fffb4be809:internal/telegram/cron_presenter_test.go:generic-api-key:72
+c950023133f8a9768cda540764cb04fffb4be809:internal/telegram/cron_presenter_test.go:generic-api-key:87
