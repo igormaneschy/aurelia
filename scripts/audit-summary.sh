@@ -2,7 +2,7 @@
 # audit-summary.sh: read-only summary of Aurelia's audit files.
 # Usage: audit-summary.sh FILE [FILE...]
 # Pass audit-enforcement.log and any rotated copies (audit-enforcement.log.1, ...). Prints the
-# blocked and would-block counts by rule, tool and program, the period covered and the number
+# blocked and would-block counts by rule, tool, program and composition shape, the period covered and the number
 # of malformed lines skipped. Uses only POSIX sh, awk and sort; it changes nothing.
 set -eu
 
@@ -47,13 +47,17 @@ function field(key,   m) {
     print "K\t" enforcement "\trule\t" rule
     print "K\t" enforcement "\ttool\t" tool
     print "K\t" enforcement "\tprogram\t" program
+    composition = field("composition")
+    if (composition == "") composition = "-"
+    else if (composition !~ /^(simple|pipe|sequence|conditional|redirect|mixed|unknown)$/) composition = "(invalid)"
+    print "K\t" enforcement "\tcomposition\t" composition
   }
 }' "$@" | LC_ALL=C sort)
 
 printf '%s\n' "$records" | awk -v files="$#" '
 BEGIN {
   FS = "\t"
-  kinds[1] = "rule"; kinds[2] = "tool"; kinds[3] = "program"
+  kinds[1] = "rule"; kinds[2] = "tool"; kinds[3] = "program"; kinds[4] = "composition"
 }
 $1 == "M" { malformed++; next }
 $1 == "P" { parsed++; next }
@@ -67,6 +71,7 @@ $1 == "K" {
   key = $2 "\t" $3 "\t" $4
   if (!(key in count)) order[++n] = key
   count[key]++
+  if ($3 == "composition" && $4 != "-") comp_seen = 1
   next
 }
 END {
@@ -82,7 +87,7 @@ END {
     sec = (s == 1) ? "enforced" : "recorded"
     if (s == 2) print ""
     print title[sec] ": " total[sec] + 0
-    for (k = 1; k <= 3; k++) {
+    for (k = 1; k <= (comp_seen ? 4 : 3); k++) {
       print "  by " kinds[k]
       for (i = 1; i <= n; i++) {
         split(order[i], part, "\t")

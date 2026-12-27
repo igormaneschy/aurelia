@@ -39,4 +39,20 @@ if "$summary" >/dev/null 2>&1; then
   echo "audit-summary_test: no arguments must fail" >&2
   exit 1
 fi
+# Composition shapes are counted per section; a value outside the fixed enum shows as (invalid),
+# and a record without the field shows as "-".
+comp_fixture="$root/bridge/testdata/audit-composition.log"
+comp_out=$("$summary" "$comp_fixture")
+expect_line "composition counts" "Blocked (enforced): 1" "$comp_out"
+expect_line "composition counts" "Would block (recorded): 3" "$comp_out"
+expect_line "composition header" "  by composition" "$comp_out"
+expect_line "composition pipe" "$(printf '    %-18s %3d' pipe 1)" "$comp_out"
+expect_line "composition sequence" "$(printf '    %-18s %3d' sequence 1)" "$comp_out"
+expect_line "composition invalid" "$(printf '    %-18s %3d' '(invalid)' 1)" "$comp_out"
+expect_line "composition missing" "$(printf '    %-18s %3d' - 1)" "$comp_out"
+if printf '%s\n' "$comp_out" | grep -q 'rm -rf'; then
+  echo "audit-summary_test: a composition value outside the enum must not be printed" >&2
+  exit 1
+fi
+
 echo "audit-summary_test: ok"
