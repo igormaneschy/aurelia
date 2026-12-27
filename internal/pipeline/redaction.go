@@ -3,6 +3,8 @@ package pipeline
 import (
 	"regexp"
 	"strings"
+
+	"github.com/igormaneschy/aurelia/internal/redact"
 )
 
 // summarizeToolResult produces a truncated, redacted summary of a tool result.
@@ -100,7 +102,7 @@ func RedactSecrets(s string) string { return redactSecrets(s) }
 // redactSecrets replaces common credential patterns with [REDACTED].
 // All regexes are pre-compiled at init for performance.
 func redactSecrets(s string) string {
-	result := s
+	result := redact.BotTokens(s)
 	for i, re := range prefixREs {
 		result = re.ReplaceAllString(result, prefixLabels[i])
 	}

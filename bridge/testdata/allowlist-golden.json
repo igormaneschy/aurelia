@@ -1,0 +1,51 @@
+{
+  "allowReadOnly": [
+    "read",
+    "grep",
+    "find",
+    "ls",
+    "mcp",
+    "code_search",
+    "fetch_content",
+    "get_search_content"
+  ],
+  "allowMixed": [
+    "read",
+    "write",
+    "edit",
+    "web_search",
+    "find",
+    "mcp",
+    "code_search",
+    "fetch_content",
+    "get_search_content"
+  ],
+  "denyOnlyWebSearch": [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "grep",
+    "find",
+    "ls",
+    "web_search_premium",
+    "mcp",
+    "code_search",
+    "fetch_content",
+    "get_search_content"
+  ],
+  "denyAllBuiltins": [
+    "web_search_premium",
+    "mcp",
+    "code_search",
+    "fetch_content",
+    "get_search_content"
+  ],
+  "allowCronMCP": [
+    "mcp",
+    "read",
+    "code_search",
+    "fetch_content",
+    "get_search_content"
+  ]
+}

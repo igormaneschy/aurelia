@@ -31,7 +31,7 @@ func (bc *BotController) NotifyRecentInterruptedSessions(maxAge time.Duration) {
 			"Posso retomar a sessão anterior com segurança em modo frio. " +
 			"Envie `continuar` para retomar, ou mande uma nova instrução."
 		if _, err := bc.bot.Send(&telebot.Chat{ID: info.ChatID}, text, &telebot.SendOptions{ThreadID: info.ThreadID}); err != nil {
-			log.Printf("resume notice: failed to notify chat=%d thread=%d user=%d: %v", info.ChatID, info.ThreadID, info.UserID, err)
+			log.Printf("resume notice: failed to notify chat=%d thread=%d user=%d: %v", info.ChatID, info.ThreadID, info.UserID, SafeError(bc.bot.Token, err))
 		}
 	}
 }

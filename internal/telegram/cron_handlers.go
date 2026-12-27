@@ -2,9 +2,9 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/igormaneschy/aurelia/internal/cron"
 )
@@ -39,40 +39,9 @@ func (h *CronCommandHandler) HandleText(ctx context.Context, userID string, chat
 	}
 
 	switch {
-	case rest == "list":
-		jobs, err := h.service.ListJobsByOwner(ctx, userID)
-		if err != nil {
-			return "", err
-		}
-		return formatCronJobs(jobs), nil
-	case strings.HasPrefix(rest, "add "):
-		args := splitCronArgs(strings.TrimSpace(strings.TrimPrefix(rest, "add")))
-		if len(args) < 2 {
-			return cronUsage(), nil
-		}
-		grant, err := parseCronGrantFlags(args[2:])
-		if err != nil {
-			return "", err
-		}
-		jobID, err := h.service.AddRecurringJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), tzName, grant)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Job cron criado: `%s`. Revise em conversa privada com /cron review %s antes da execução.", jobID, jobID), nil
-	case strings.HasPrefix(rest, "once "):
-		args := splitCronArgs(strings.TrimSpace(strings.TrimPrefix(rest, "once")))
-		if len(args) < 2 {
-			return cronUsage(), nil
-		}
-		grant, err := parseCronGrantFlags(args[2:])
-		if err != nil {
-			return "", err
-		}
-		jobID, err := h.service.AddOnceJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), grant)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Job pontual criado: `%s`. Revise em conversa privada com /cron review %s antes da execução.", jobID, jobID), nil
+	// add/once are served by CreateCronJobFromCommand through the shared
+	// confirmation flow (handleCronCreateCommand); HandleText never sees
+	// them from the bot.
 	case strings.HasPrefix(rest, "pause "):
 		jobID := strings.TrimSpace(strings.TrimPrefix(rest, "pause"))
 		if jobID == "" {
@@ -173,33 +142,46 @@ func parseCronGrantFlags(args []string) (cron.CapabilityGrant, error) {
 	return grant, nil
 }
 
-func formatCronJobs(jobs []cron.CronJob) string {
-	if len(jobs) == 0 {
-		return "Nenhum job cron cadastrado neste chat."
+// createCommand creates a recurring or one-shot job from split arguments
+// (schedule, prompt, then flags). HandleText and the bot's structured
+// creation path share it so both persist identically.
+func (h *CronCommandHandler) createCommand(ctx context.Context, kind string, args []string, userID string, chatID int64, threadID int, tzName string) (string, error) {
+	grant, err := parseCronGrantFlags(args[2:])
+	if err != nil {
+		return "", err
 	}
+	if kind == "cron" {
+		return h.service.AddRecurringJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), tzName, grant)
+	}
+	return h.service.AddOnceJob(ctx, userID, chatID, threadID, args[0], args[1], parseFlagValue(args[2:], "--cwd"), grant)
+}
 
-	var lines []string
-	for _, job := range jobs {
-		schedule := job.CronExpr
-		if job.ScheduleType == "once" && job.RunAt != nil {
-			schedule = job.RunAt.Format(time.RFC3339)
-		}
-		cwd := ""
-		if job.Cwd != "" {
-			cwd = fmt.Sprintf(" cwd=%s", job.Cwd)
-		}
-		review := "revisão pendente"
-		if job.ApprovalRecorded {
-			review = "revisão registrada; sujeita à validação ao executar"
-		}
-		grant := ""
-		if len(job.MCPServers) > 0 {
-			grant = fmt.Sprintf(" mcp=%s", strings.Join(job.MCPServers, ","))
-		}
-		if job.AllowMemoryAdmin {
-			grant += " memory-admin=on"
-		}
-		lines = append(lines, fmt.Sprintf("- `%s` [%s] active=%t status=%s (%s) schedule=%s%s%s prompt=%s", job.ID, job.ScheduleType, job.Active, job.LastStatus, review, schedule, cwd, grant, job.Prompt))
+// CreateCronJobFromCommand creates a job from an "/cron add|once" payload
+// (the text after "/cron "). It reports the created job ID so the bot can
+// run the shared confirmation flow — direct approval and the buttoned
+// reply in the originating thread — instead of the legacy plain-text reply.
+// usage is non-empty when the payload was a usage error; job ID and usage
+// are mutually exclusive.
+func (h *CronCommandHandler) CreateCronJobFromCommand(ctx context.Context, payload, userID string, chatID int64, threadID int, tzName string) (string, string, error) {
+	var kind, rest string
+	switch {
+	case strings.HasPrefix(payload, "add "):
+		kind, rest = "cron", strings.TrimPrefix(payload, "add ")
+	case strings.HasPrefix(payload, "once "):
+		kind, rest = "once", strings.TrimPrefix(payload, "once ")
+	default:
+		return "", cronUsage(), nil
 	}
-	return strings.Join(lines, "\n")
+	args := splitCronArgs(strings.TrimSpace(rest))
+	if len(args) < 2 {
+		return "", cronUsage(), nil
+	}
+	jobID, err := h.createCommand(ctx, kind, args, userID, chatID, threadID, tzName)
+	if err != nil {
+		if errors.Is(err, cron.ErrOneShotRunAtInPast) {
+			return "", cronPastScheduleMessage, nil
+		}
+		return "", "", err
+	}
+	return jobID, "", nil
 }

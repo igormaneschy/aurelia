@@ -28,11 +28,11 @@ func SendContextText(c contextSender, text string, opts ...interface{}) error {
 		opts = append([]interface{}{sendOpts}, opts...)
 	}
 
-	if err := c.Send(html, opts...); err == nil {
-		return nil
+	if err := c.Send(html, opts...); err == nil || !isFormattingRejected(err) {
+		return err
 	}
 
-	// Fallback: retry without HTML formatting
+	// Fallback: retry without HTML formatting, only when Telegram rejected the markup.
 	sendOpts.ParseMode = ""
 	return c.Send(text, opts...)
 }

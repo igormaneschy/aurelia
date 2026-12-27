@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -14,30 +15,6 @@ import (
 	"github.com/igormaneschy/aurelia/internal/bridge"
 	"github.com/igormaneschy/aurelia/internal/cron"
 )
-
-func (bc *BotController) cmdCronList(chatID int64, threadID int, userID int64) (string, error) {
-	if bc.cronHandler == nil {
-		return "Sistema de agendamentos não disponível.", nil
-	}
-	ctx := context.Background()
-	userIDStr := fmt.Sprintf("%d", userID)
-	jobs, err := bc.cronHandler.service.ListJobsByOwner(ctx, userIDStr)
-	if err != nil {
-		return "", fmt.Errorf("falha ao listar agendamentos: %w", err)
-	}
-	// Filter by current chat and thread so jobs from other groups/topics
-	// or different threads are not exposed.
-	var filtered []cron.CronJob
-	for _, j := range jobs {
-		if j.TargetChatID == chatID && j.TargetThreadID == threadID {
-			filtered = append(filtered, j)
-		}
-	}
-	if len(filtered) == 0 {
-		return "Nenhum agendamento encontrado neste chat.", nil
-	}
-	return formatCronJobs(filtered), nil
-}
 
 func (bc *BotController) cmdCronCancel(chatID int64, threadID int, userID int64, text string) (string, error) {
 	if bc.cronHandler == nil {
@@ -109,7 +86,19 @@ type cronCreateParsed struct {
 	CronExpr string `json:"cron_expr,omitempty"`
 	RunAt    string `json:"run_at,omitempty"`
 	Prompt   string `json:"prompt"`
+
+	// NeedsActivation marks a parse whose message held content beyond the
+	// scheduling vocabulary (a dropped negation, a second clause): the task
+	// may be incomplete, so the job must stay pending with Ativar and never
+	// be auto-approved. Set only by validateCronLLMParse; never accepted
+	// from LLM JSON.
+	NeedsActivation bool `json:"-"`
 }
+
+// cronTypeReject is the LLM's explicit signal that a schedule is ambiguous,
+// unparseable or in the past: the system creates no job and asks the user
+// to rephrase.
+const cronTypeReject = "reject"
 
 // fenceRe strips markdown code fences (with optional "json" language tag)
 // from LLM responses before JSON parsing.
@@ -126,6 +115,13 @@ func parseCronCreateResponse(raw string) (*cronCreateParsed, error) {
 	var parsed cronCreateParsed
 	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
 		return nil, fmt.Errorf("JSON parse error: %w", err)
+	}
+
+	// An explicit refusal (ambiguous, unparseable or past schedule) is a
+	// valid response shape, not a parse error; validateCronLLMParse turns
+	// it into the rephrase request.
+	if parsed.Type == cronTypeReject {
+		return &parsed, nil
 	}
 
 	if parsed.Prompt == "" {
@@ -148,7 +144,7 @@ func parseCronCreateResponse(raw string) (*cronCreateParsed, error) {
 	return &parsed, nil
 }
 
-func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, error) {
+func (bc *BotController) cmdCronCreate(c telebot.Context, text string, direct bool) (string, error) {
 	if bc.cronHandler == nil {
 		return "Sistema de agendamentos não disponível.", nil
 	}
@@ -159,7 +155,14 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 
 	// Fast path: try local regex parser before paying the LLM round-trip.
 	// Pass location-aware now so "tomorrow" and "today" use user-local days.
-	parsed := cronFastParse(text, now)
+	outcome := cronFastParse(text, now)
+	if outcome.rejected != "" {
+		// A recognized pattern with an unusable schedule (invalid or past):
+		// never fall back to the LLM and guess — the spec requires asking
+		// the user to rephrase instead.
+		return outcome.rejected, nil
+	}
+	parsed := outcome.parsed
 	if parsed == nil {
 		if bc.bridge == nil {
 			return "Processador não disponível para interpretar o agendamento.", nil
@@ -168,8 +171,8 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 		if err != nil {
 			return "Não consegui interpretar o agendamento. Tente algo como: \"agenda todo dia às 9h revisar emails\"", nil
 		}
-		if llmParsed == nil {
-			return "Não entendi o agendamento. Tente algo como: \"agenda todo dia às 9h revisar emails\"", nil
+		if msg := validateCronLLMParse(text, llmParsed, now, tzName); msg != "" {
+			return msg, nil
 		}
 		parsed = llmParsed
 	} else {
@@ -182,16 +185,28 @@ func (bc *BotController) cmdCronCreate(c telebot.Context, text string) (string, 
 	isPrivateChat := c.Chat().Type == telebot.ChatPrivate
 	cwd := bc.currentCwdForContext(c.Chat().ID, c.Message().ThreadID, userID, isPrivateChat)
 
-	return bc.createCronJob(c, parsed, userID, cwd, tzName)
+	return bc.createCronJob(c, parsed, cronCreateContext{userID: userID, cwd: cwd, tzName: tzName, loc: loc, direct: direct})
 }
 
-// createCronJob persists the parsed schedule (recurring or once) and renders
-// the confirmation reply.
-func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreateParsed, userID int64, cwd string, tzName string) (string, error) {
+// cronCreateContext carries the per-request context the creation flow needs
+// beyond the parsed schedule: owner, working directory, profile timezone
+// and directness (computed by BotController from the live message, stored
+// nowhere).
+type cronCreateContext struct {
+	userID int64
+	cwd    string
+	tzName string
+	loc    *time.Location
+	direct bool
+}
+
+// createCronJob persists the parsed schedule (recurring or once) and runs
+// the shared confirmation flow.
+func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreateParsed, cc cronCreateContext) (string, error) {
 	ctx := context.Background()
 	chatID := c.Chat().ID
 	threadID := c.Message().ThreadID
-	userIDStr := fmt.Sprintf("%d", userID)
+	userIDStr := fmt.Sprintf("%d", cc.userID)
 
 	var (
 		jobID string
@@ -199,23 +214,29 @@ func (bc *BotController) createCronJob(c telebot.Context, parsed *cronCreatePars
 	)
 	switch parsed.Type {
 	case "cron":
-		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cwd, tzName, cron.CapabilityGrant{})
+		jobID, err = bc.cronHandler.service.AddRecurringJob(ctx, userIDStr, chatID, threadID, parsed.CronExpr, parsed.Prompt, cc.cwd, cc.tzName, cron.CapabilityGrant{})
 	case "once":
-		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cwd, cron.CapabilityGrant{})
+		jobID, err = bc.cronHandler.service.AddOnceJob(ctx, userIDStr, chatID, threadID, parsed.RunAt, parsed.Prompt, cc.cwd, cron.CapabilityGrant{})
 	default:
 		return "Não consegui determinar o tipo de agendamento.", nil
 	}
 
 	if err != nil {
+		if errors.Is(err, cron.ErrOneShotRunAtInPast) {
+			// Defense in depth: the parsers reject past one-shots, but an
+			// LLM-produced run_at that slipped through must not create a
+			// dead job either.
+			return cronPastScheduleMessage, nil
+		}
 		return "", fmt.Errorf("falha ao criar agendamento: %w", err)
 	}
 
-	switch parsed.Type {
-	case "cron":
-		return fmt.Sprintf("Agendamento recorrente criado (`%s`)\nSchedule: `%s`\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.CronExpr, parsed.Prompt, jobID), nil
-	default:
-		return fmt.Sprintf("Agendamento pontual criado (`%s`)\nQuando: %s\nPrompt: %s\nRevise em conversa privada: /cron review %s", jobID, parsed.RunAt, parsed.Prompt, jobID), nil
+	// The confirmation flow sends the single reply with buttons in this
+	// thread; the empty return keeps dispatch from sending a second one.
+	if err := bc.confirmCronCreation(c, jobID, userIDStr, cc.direct, parsed.NeedsActivation, cc.tzName, cc.loc); err != nil {
+		return "", err
 	}
+	return "", nil
 }
 
 // --- Timezone-aware cron parsing ---
@@ -244,8 +265,9 @@ Rules:
 - cron_expr uses standard 5-field cron in the user's local timezone: minute hour day month weekday
 - run_at must be ISO 8601 with timezone offset %s unless the user explicitly specifies another timezone
 - prompt is the ACTION to perform, not the scheduling part
+- prompt MUST be copied verbatim from the user's message: the exact task words after the scheduling phrase, preserving case, accents, paths and URLs
 - If the user says "amanhã" or relative dates, calculate from current user-local time
-- If no time specified, default to 09:00 user-local time
+- If the schedule is ambiguous, unparseable, or in the past, respond with {"type":"reject"} — never guess a default time
 
 Examples:
 "agenda todo dia às 9h revisar emails" → {"type":"cron","cron_expr":"0 9 * * *","prompt":"revisar emails"}

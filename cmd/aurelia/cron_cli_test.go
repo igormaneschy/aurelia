@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igormaneschy/aurelia/internal/cron"
 	"github.com/igormaneschy/aurelia/internal/runtime"
@@ -147,6 +149,174 @@ func TestRunCronCLI_CannotApproveJobs(t *testing.T) {
 	}
 }
 
+func TestRunCronCLI_ThreadIDIsPlacementOnly(t *testing.T) {
+	t.Setenv("AURELIA_HOME", t.TempDir())
+
+	// The service rejects past one-shots (ErrOneShotRunAtInPast), so the job
+	// is created in the future; placement itself confers no approval.
+	future := time.Now().UTC().Add(time.Hour)
+	if err := runCronCLI([]string{"once", future.Format(time.RFC3339), "report", "--chat-id", "-700", "--thread-id", "12", "--owner-user-id", "42"}); err != nil {
+		t.Fatalf("cron once: %v", err)
+	}
+	resolver, err := runtime.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := cron.NewSQLiteCronStore(resolver.DBPath("cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	jobs, err := store.ListJobsByOwner(context.Background(), "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(jobs))
+	}
+	job := jobs[0]
+	if job.TargetChatID != -700 || job.TargetThreadID != 12 {
+		t.Fatalf("unexpected CLI placement: %d/%d", job.TargetChatID, job.TargetThreadID)
+	}
+	if job.ApprovalRecorded {
+		t.Fatal("CLI job started approved")
+	}
+	checkCLIApprovalGate(t, store, job)
+	checkCLIPrivateFallback(t, store)
+}
+
+func checkCLIApprovalGate(t *testing.T, store *cron.SQLiteCronStore, job cron.CronJob) {
+	t.Helper()
+	// Backdate next_run_at through the store so the job is due by time:
+	// staying out of ListDueJobs then proves the approval gate, not the
+	// schedule.
+	past := time.Now().UTC().Add(-time.Hour)
+	job.NextRunAt = &past
+	if err := store.UpdateJob(context.Background(), job); err != nil {
+		t.Fatalf("backdate next_run_at: %v", err)
+	}
+	due, err := store.ListDueJobs(context.Background(), time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range due {
+		if j.ID == job.ID {
+			t.Fatal("unapproved CLI job entered the due queue")
+		}
+	}
+	cards, err := store.ListDueActivationCards(context.Background(), time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].JobID != job.ID {
+		t.Fatalf("due cards = %v, want exactly one for %s", cards, job.ID)
+	}
+}
+
+func checkCLIPrivateFallback(t *testing.T, store *cron.SQLiteCronStore) {
+	t.Helper()
+	probe := &cliCardProbe{store: store}
+	dispatch := cron.NewActivationCardDispatcher(cron.CardPorts{
+		Store: store, Sender: probe, Reviews: probe, Policy: probe, Clock: probe,
+	})
+	if err := dispatch.PollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(probe.sent) != 1 {
+		t.Fatalf("sent %d cards, want exactly one", len(probe.sent))
+	}
+	msg := probe.sent[0]
+	if !msg.Fallback || msg.ChatID != 42 || msg.ThreadID != 0 {
+		t.Fatal("forged group placement must fall back to the owner's private chat")
+	}
+	if msg.Review == nil {
+		t.Fatal("missing card review")
+	}
+	if reviewed := msg.Review.Job; reviewed.TargetChatID != 42 || reviewed.TargetThreadID != 0 || reviewed.ApprovalRecorded {
+		t.Fatal("the stored job must be pending and moved before review")
+	}
+}
+
+type cliCardProbe struct {
+	store *cron.SQLiteCronStore
+	sent  []cron.CardMessage
+}
+
+func (*cliCardProbe) Now() time.Time             { return time.Now() }
+func (*cliCardProbe) OwnerAllowed(id int64) bool { return id == 42 }
+func (*cliCardProbe) GroupAllowed(int64) bool    { return false }
+
+func (p *cliCardProbe) ReviewDigest(ctx context.Context, id, owner string) (*cron.ApprovalReview, error) {
+	job, err := p.store.GetJobByOwnerAndID(ctx, owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, errors.New("owner has no matching job")
+	}
+	return &cron.ApprovalReview{Job: *job}, nil
+}
+
+func (p *cliCardProbe) SendCard(_ context.Context, msg cron.CardMessage) error {
+	p.sent = append(p.sent, msg)
+	return nil
+}
+
+func TestRunCronCLI_RejectsInvalidThreadID(t *testing.T) {
+	t.Setenv("AURELIA_HOME", t.TempDir())
+
+	for _, value := range []string{"0", "-3", "abc", "1.5"} {
+		err := runCronCLI([]string{"add", "0 9 * * *", "report", "--chat-id", "7", "--owner-user-id", "42", "--thread-id", value})
+		if err == nil {
+			t.Fatalf("--thread-id %q was accepted", value)
+		}
+	}
+	// A missing value is rejected too, and no job was created along the way.
+	if err := runCronCLI([]string{"add", "0 9 * * *", "report", "--owner-user-id", "42", "--thread-id"}); err == nil {
+		t.Fatal("--thread-id without a value was accepted")
+	}
+	resolver, err := runtime.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := cron.NewSQLiteCronStore(resolver.DBPath("cron.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	jobs, err := store.ListJobsByOwner(context.Background(), "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("invalid --thread-id created %d jobs", len(jobs))
+	}
+}
+
+func TestParseThreadIDFlag(t *testing.T) {
+	t.Parallel()
+
+	v, err := parseThreadIDFlag([]string{"--chat-id", "7", "--thread-id", "12"})
+	if err != nil || v != 12 {
+		t.Fatalf("parseThreadIDFlag = (%d, %v), want (12, nil)", v, err)
+	}
+	v, err = parseThreadIDFlag([]string{"--chat-id", "7"})
+	if err != nil || v != 0 {
+		t.Fatalf("parseThreadIDFlag without the flag = (%d, %v), want (0, nil)", v, err)
+	}
+	for _, args := range [][]string{
+		{"--thread-id"},
+		{"--thread-id", "abc"},
+		{"--thread-id", "0"},
+		{"--thread-id", "-1"},
+		{"--thread-id", "2.5"},
+	} {
+		if _, err := parseThreadIDFlag(args); err == nil {
+			t.Fatalf("parseThreadIDFlag(%v) succeeded", args)
+		}
+	}
+}
 func TestParseCapabilityGrantFlags(t *testing.T) {
 	t.Parallel()
 

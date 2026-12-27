@@ -13,7 +13,13 @@ type SQLiteCronStore struct {
 }
 
 func NewSQLiteCronStore(dbPath string) (*SQLiteCronStore, error) {
-	dsn := dbPath + "?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_foreign_keys=ON"
+	// modernc.org/sqlite v1.46.1 ignores the legacy pragma shorthand keys
+	// (?_busy_timeout=... etc.) in the DSN but honours the _pragma form.
+	// Only busy_timeout is applied: without it, two processes opening the
+	// same database at once fail with an immediate SQLITE_BUSY during
+	// initialize. WAL, synchronous and foreign_keys stay at driver
+	// defaults — enabling them is a separate operational follow-up.
+	dsn := dbPath + "?_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open cron sqlite store: %w", err)

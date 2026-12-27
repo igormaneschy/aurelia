@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"github.com/igormaneschy/aurelia/internal/redact"
 	stdhtml "html"
 	"log"
 	"strings"
@@ -31,6 +32,7 @@ func SendTextWithThread(bot *telebot.Bot, chat *telebot.Chat, text string, threa
 }
 
 func sendTextWithSender(sender messageSender, chat *telebot.Chat, text string, limit int, threadID int) (int64, error) {
+	text = redact.BotTokens(text)
 	// Convert to HTML first, then split — HTML is larger than markdown due to tags
 	htmlText := MarkdownToHTML(text)
 	chunks := splitHTML(htmlText, limit)
@@ -41,34 +43,13 @@ func sendTextWithSender(sender messageSender, chat *telebot.Chat, text string, l
 			ParseMode: telebot.ModeHTML,
 			ThreadID:  threadID,
 		}
-		msg, err := sender.Send(chat, chunk, opts)
-		if err == nil {
-			if msg != nil {
-				lastMsgID = int64(msg.ID)
-			}
-			if !isLast {
-				time.Sleep(interChunkDelay)
-			}
-			continue
+		msg, err := sendChunk(sender, chat, chunk, opts)
+		if err != nil && isFormattingRejected(err) {
+			log.Printf("Send chunk with HTML failed (%v). Retrying as plain text...", err)
+			opts = &telebot.SendOptions{ThreadID: threadID}
+			msg, err = sendChunk(sender, chat, htmlChunkToPlainText(chunk), opts)
 		}
-
-		log.Printf("Send chunk with HTML failed (%v). Retrying as plain text...", err)
-		opts = &telebot.SendOptions{ThreadID: threadID}
-		msg, err = sender.Send(chat, chunk, opts)
 		if err != nil {
-			if floodErr, ok := err.(*telebot.FloodError); ok {
-				log.Printf("Hit rate limit in chunk sending. Retrying in %v...", floodErr.RetryAfter)
-				time.Sleep(time.Duration(floodErr.RetryAfter) * time.Second)
-				if msg, retryErr := sender.Send(chat, chunk, opts); retryErr == nil {
-					if msg != nil {
-						lastMsgID = int64(msg.ID)
-					}
-					if !isLast {
-						time.Sleep(interChunkDelay)
-					}
-					continue
-				}
-			}
 			// Unrecoverable chunk error: return 0 so caller knows outbound ID is unreliable.
 			return 0, err
 		}
@@ -166,6 +147,7 @@ func SendTextReplyWithThread(bot *telebot.Bot, chat *telebot.Chat, text string, 
 }
 
 func sendTextReplyWithSender(sender messageSender, chat *telebot.Chat, text string, limit int, threadID int) (int64, error) {
+	text = redact.BotTokens(text)
 	// Convert to HTML first, then split — HTML is larger than markdown due to tags
 	htmlText := MarkdownToHTML(text)
 	chunks := splitHTML(htmlText, limit)
@@ -178,7 +160,7 @@ func sendTextReplyWithSender(sender messageSender, chat *telebot.Chat, text stri
 			ThreadID:  threadID,
 		}
 
-		msg, err := sender.Send(chat, chunk, opts)
+		msg, err := safeSend(sender, chat, chunk, opts)
 		if err == nil {
 			if msg != nil {
 				lastMsgID = int64(msg.ID)
@@ -191,7 +173,7 @@ func sendTextReplyWithSender(sender messageSender, chat *telebot.Chat, text stri
 
 		log.Printf("Send chunk with HTML failed (%v). Retrying as plain text...", err)
 		opts = &telebot.SendOptions{ThreadID: threadID}
-		msg, err = sender.Send(chat, chunk, opts)
+		msg, err = safeSend(sender, chat, chunk, opts)
 		if err != nil {
 			return lastMsgID, err
 		}
@@ -221,18 +203,22 @@ func SendErrorWithThread(bot *telebot.Bot, chat *telebot.Chat, errMsg string, th
 }
 
 func sendErrorWithSender(sender messageSender, chat *telebot.Chat, title, errMsg string, threadID int) error {
+	errMsg = redact.BotTokens(errMsg)
 	formatted := ErrorMessage(title, errMsg)
 	opts := &telebot.SendOptions{
 		ParseMode: telebot.ModeHTML,
 		ThreadID:  threadID,
 	}
-	_, err := sender.Send(chat, formatted, opts)
+	_, err := safeSend(sender, chat, formatted, opts)
 	if err == nil {
 		return nil
 	}
 
+	if !isFormattingRejected(err) {
+		return err
+	}
 	log.Printf("Send error with HTML failed (%v). Retrying as plain text...", err)
-	_, err = sender.Send(chat, title+"\n\n"+errMsg, &telebot.SendOptions{ThreadID: threadID})
+	_, err = safeSend(sender, chat, title+"\n\n"+errMsg, &telebot.SendOptions{ThreadID: threadID})
 	return err
 }
 
@@ -295,7 +281,7 @@ func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pi
 		ctx,
 		sender,
 		&telebot.Chat{ID: req.ChatID},
-		req.Text,
+		redact.BotTokens(req.Text),
 		telegramMessageLimit,
 		req.ThreadID,
 		nil,
@@ -419,7 +405,7 @@ func sendChunkWithRetries(
 		if parseHTML {
 			opts.ParseMode = telebot.ModeHTML
 		}
-		msg, err := sender.Send(chat, payload, opts)
+		msg, err := safeSend(sender, chat, payload, opts)
 		if err == nil {
 			if msg != nil {
 				return int64(msg.ID), nil
@@ -516,6 +502,7 @@ func isFormattingErrorText(text string) bool {
 	for _, needle := range []string{
 		"can't parse entities",
 		"can't find end of entity",
+		"can't find end of the entity",
 		"unsupported start tag",
 		"can't parse inline",
 	} {
@@ -586,4 +573,26 @@ func htmlChunkToPlainText(chunk string) string {
 		i++
 	}
 	return strings.TrimSpace(stdhtml.UnescapeString(b.String()))
+}
+
+// maxFloodWait caps how long one chunk waits out a Telegram flood limit. A longer
+// wait is returned to the caller instead of holding the handler.
+const maxFloodWait = 30 * time.Second
+
+// sendChunk sends one chunk and retries once after a flood limit within maxFloodWait.
+// Every other error, timeouts included, is returned without a resend, so a message
+// that may already have been delivered is not duplicated.
+func sendChunk(sender messageSender, chat *telebot.Chat, chunk string, opts *telebot.SendOptions) (*telebot.Message, error) {
+	msg, err := safeSend(sender, chat, chunk, opts)
+	var flood telebot.FloodError
+	if !errors.As(err, &flood) {
+		return msg, err
+	}
+	wait := time.Duration(flood.RetryAfter) * time.Second
+	if wait > maxFloodWait {
+		return nil, err
+	}
+	log.Printf("Hit rate limit in chunk sending. Retrying in %v...", wait)
+	time.Sleep(wait)
+	return safeSend(sender, chat, chunk, opts)
 }

@@ -56,6 +56,9 @@ func (p botTopicProber) TopicExists(ctx context.Context, chatID int64, threadID 
 			"reaction":   []interface{}{},
 		}
 		_, err := p.bot.Raw("setMessageReaction", payload)
+		if err != nil {
+			err = SafeError(p.bot.Token, err)
+		}
 		resultCh <- probeResult{alive: err == nil, err: err}
 	}()
 	select {

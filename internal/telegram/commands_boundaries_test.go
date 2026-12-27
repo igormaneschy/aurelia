@@ -15,6 +15,8 @@ import (
 
 	"path/filepath"
 
+	telebot "gopkg.in/telebot.v3"
+
 	"github.com/igormaneschy/aurelia/internal/bridge"
 	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/cron"
@@ -232,23 +234,24 @@ func TestCommandDispatchContractOwnerGuard(t *testing.T) {
 func TestCommandDispatchContractErrorRedacted(t *testing.T) {
 	t.Parallel()
 
-	t.Run("handler error preserves wrapped cause", func(t *testing.T) {
+	t.Run("menu list failure stays friendly, hides internals", func(t *testing.T) {
 		t.Parallel()
 		service := &fakeCronCommandService{listErr: errors.New("boom interno")}
 		bc := &BotController{
 			config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
 			cronHandler: NewCronCommandHandler(service),
 		}
+		c := newTestTelegramContext(42, 0, 1001, "")
+		c.chat.Type = telebot.ChatPrivate
 
-		_, err := bc.cmdCronList(42, 0, 1001)
-		if err == nil {
-			t.Fatal("expected error from failing cron list")
+		if err := bc.sendCronMenu(c, 0, false); err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(err.Error(), "falha ao listar agendamentos") {
-			t.Fatalf("error lost the command wrapper: %v", err)
+		if len(c.sentTexts) == 0 || !strings.Contains(c.sentTexts[0], "Não foi possível listar") {
+			t.Fatalf("menu list failure reply = %v", c.sentTexts)
 		}
-		if !strings.Contains(err.Error(), "boom interno") {
-			t.Fatalf("error lost the wrapped cause: %v", err)
+		if strings.Contains(strings.Join(c.sentTexts, "|"), "boom interno") {
+			t.Fatal("internal error detail must not reach the user")
 		}
 	})
 
@@ -402,7 +405,11 @@ func TestCommandDomainResponsesContract(t *testing.T) {
 
 	t.Run("cron create fast path reply and effect", func(t *testing.T) {
 		t.Parallel()
-		service := &fakeCronCommandService{}
+		next := time.Now().Add(time.Hour)
+		service := &fakeCronCommandService{jobs: []cron.CronJob{{
+			ID: "job-recurring-1", OwnerUserID: "1001", TargetChatID: 42,
+			ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "revisar emails", NextRunAt: &next,
+		}}}
 		sessions := session.NewStore()
 		sessions.SetCwd(42, 0, "/repo/cron")
 		bc := &BotController{
@@ -412,16 +419,20 @@ func TestCommandDomainResponsesContract(t *testing.T) {
 		}
 		c := newTestTelegramContext(42, 0, 1001, "")
 
-		reply, err := bc.cmdCronCreate(c, "agenda todo dia às 9h revisar emails")
+		// The confirmation flow sends the single reply itself; the dispatch
+		// return stays empty so no second message is sent.
+		reply, err := bc.cmdCronCreate(c, "agenda todo dia às 9h revisar emails", false)
 		if err != nil {
 			t.Fatalf("cmdCronCreate() error = %v", err)
 		}
-		want := "Agendamento recorrente criado (`job-recurring-1`)\nSchedule: `0 9 * * *`\nPrompt: revisar emails\nRevise em conversa privada: /cron review job-recurring-1"
-		if reply != want {
-			t.Fatalf("cron create reply = %q, want %q", reply, want)
+		if reply != "" {
+			t.Fatalf("cron create reply = %q, want empty (confirmation flow sent it)", reply)
 		}
 		if len(service.addRecurringCalls) != 1 {
 			t.Fatalf("expected 1 AddRecurringJob call, got %d", len(service.addRecurringCalls))
+		}
+		if len(c.sentTexts) != 1 || !strings.Contains(c.sentTexts[0], "aguardando ativação") {
+			t.Fatalf("pending confirmation not sent exactly once: %#v", c.sentTexts)
 		}
 		call := service.addRecurringCalls[0]
 		if call.userID != "1001" || call.chatID != 42 || call.threadID != 0 {
@@ -435,16 +446,17 @@ func TestCommandDomainResponsesContract(t *testing.T) {
 		}
 	})
 
-	t.Run("cron list denied without handler", func(t *testing.T) {
+	t.Run("cron menu denied without handler", func(t *testing.T) {
 		t.Parallel()
 		bc := &BotController{config: &config.AppConfig{Providers: map[string]config.ProviderConfig{}}}
+		c := newTestTelegramContext(42, 0, 1001, "")
+		c.chat.Type = telebot.ChatPrivate
 
-		reply, err := bc.cmdCronList(42, 0, 1001)
-		if err != nil {
-			t.Fatalf("cmdCronList() error = %v", err)
+		if err := bc.sendCronMenu(c, 0, false); err != nil {
+			t.Fatalf("sendCronMenu() error = %v", err)
 		}
-		if reply != "Sistema de agendamentos não disponível." {
-			t.Fatalf("cron list denial = %q", reply)
+		if len(c.sentTexts) != 1 || c.sentTexts[0] != "Cron não está disponível." {
+			t.Fatalf("cron menu denial = %v", c.sentTexts)
 		}
 	})
 

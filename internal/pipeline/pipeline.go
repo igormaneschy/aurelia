@@ -16,7 +16,6 @@ import (
 	"github.com/igormaneschy/aurelia/internal/observability"
 	"github.com/igormaneschy/aurelia/internal/profiles"
 	"github.com/igormaneschy/aurelia/internal/runlog"
-	"github.com/igormaneschy/aurelia/internal/security"
 	"github.com/igormaneschy/aurelia/pkg/idgen"
 )
 
@@ -740,53 +739,17 @@ func (s *Service) buildBridgeRequest(userText, systemPrompt string, pp *profiles
 		}
 	}
 
-	cwd := s.effectiveCwdForContext(pp, chatID, threadID, userID, isPrivateChat)
-	if cwd != "" {
-		req.Options.Cwd = cwd
-	} else {
-		req.Options.Cwd = s.botCwd
-		req.Options.DisallowedTools = appendUniqueTools(req.Options.DisallowedTools, chatModeDisallowedTools...)
-
-		// Diagnostic: log why file tools are disabled — helps debug issues where
-		// the model cannot access files despite the user asking to read/analyze code.
-		sessionCwd := ""
-		if s.sessions != nil {
-			sessionCwd = s.sessions.GetCwd(chatID, threadID)
-		}
-		log.Printf("chat mode: file tools disabled for chat=%d thread=%d (bindings=%v session_cwd=%q effective_cwd=%q bot_cwd=%q)",
-			chatID, threadID, s.bindings != nil, sessionCwd, cwd, s.botCwd)
-	}
-
 	// ── Resolve and attach security context ──
-	cwd = req.Options.Cwd
-	capProfile := security.DefaultProfileForContext(cwd != "", false, needsWriteTools(pp))
-
-	// Allow agent-level capability_profile override
-	if pp != nil && pp.CapabilityProfile != "" {
-		capProfile = security.CapabilityProfile(pp.CapabilityProfile)
+	scope := s.chatScope(pp, chatID, threadID, userID, isPrivateChat)
+	if scope.EffectiveCwd == "" {
+		s.logChatModeDisabled(chatID, threadID, scope.EffectiveCwd)
 	}
-
-	secCfg := s.getSecurityConfig()
-	agentName := ""
-	if pp != nil {
-		agentName = pp.Name
-	}
-
-	_, effectiveTools, secCtx := bridge.BuildSecurityContext(
-		capProfile,
-		req.Options.AllowedTools,
-		req.Options.DisallowedTools,
-		cwd != "",
-		&secCfg,
-		cwd,
-		chatID,
-		threadID,
-		userID,
-		agentName,
-		req.RequestID,
-	)
-	req.Options.AllowedTools = effectiveTools
+	req.Options.Cwd = scope.Cwd
+	req.Options.DisallowedTools = scope.DisallowedTools
+	tools, secCtx := s.chatSecurity(pp, scope, chatID, threadID, userID)
+	req.Options.AllowedTools = tools
 	req.Options.Security = secCtx
+	req.Options.CronCLIPath = s.cliGrantPath(tools)
 
 	return req
 }

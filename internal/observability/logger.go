@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/igormaneschy/aurelia/internal/redact"
 )
 
 // LoggerConfig controls the structured logger behaviour.
@@ -39,7 +41,7 @@ func initLogger(cfg LoggerConfig, w io.Writer) {
 		handler = slog.NewTextHandler(w, opts)
 	}
 
-	logger := slog.New(handler)
+	logger := slog.New(redactingHandler{inner: handler})
 	slog.SetDefault(logger)
 	bridgeLegacyLog(logger)
 
@@ -60,7 +62,7 @@ type legacyLogWriter struct {
 }
 
 func (w *legacyLogWriter) Write(p []byte) (int, error) {
-	msg := strings.TrimSpace(string(p))
+	msg := redact.BotTokens(strings.TrimSpace(string(p)))
 	if msg != "" {
 		w.logger.Info(msg, "component", "legacy_log")
 	}

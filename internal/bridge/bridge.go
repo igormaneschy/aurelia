@@ -41,6 +41,9 @@ const MaxBridgeRequestBytes = maxBridgeRequestBytes
 type Bridge struct {
 	bridgeDir string // directory containing bridge/index.ts
 
+	// softRulesEnforced is sent with every request; see SetSoftRulesEnforced.
+	softRulesEnforced bool
+
 	// command and args override the default "npx tsx index.ts" for testing.
 	command string
 	args    []string
@@ -411,6 +414,7 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 	if err := validateBridgeRequest(req); err != nil {
 		return nil, err
 	}
+	req = withSoftRules(req, b.softRulesEnforced)
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("bridge: marshal request: %w", err)

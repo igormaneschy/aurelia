@@ -318,28 +318,7 @@ func handleTUISend(ctx context.Context, a *app, msg ipc.IPCMessage, emit func(ip
 		RunID:     runID,
 		EmitFiles: wantsFileDelivery(enrichedText),
 		Execute: func(_ context.Context, out *localrun.Output) (func(), error) {
-			pipeCfg := pipeline.Config{
-				AppConfig:      a.config,
-				Bridge:         a.bridge,
-				Agents:         a.agents,
-				Sessions:       a.sessions,
-				Resolver:       a.resolver,
-				ExePath:        a.resolver.Root(),
-				BotCwd:         a.resolver.Root(),
-				Output:         out,
-				Bindings:       a.bindings,
-				RunLog:         a.runLog,
-				MemoryProvider: a.memoryProvider,
-				EntryPoint:     observability.EntryPointTUI,
-				RunID:          runID,
-			}
-			if a.bot != nil {
-				pipeCfg.Profiles = a.bot.ProfileResolver()
-				pipeCfg.Persona = a.bot.PersonaService()
-				pipeCfg.UsersStore = a.bot.UserStore()
-				pipeCfg.UserResolver = a.bot.UserResolver()
-				pipeCfg.TokenGuard = a.bot.TokenGuard()
-			}
+			pipeCfg := tuiPipelineConfig(a, runID, out)
 			pipeSvc := pipeline.NewService(pipeCfg)
 
 			var attachments []bridge.ImageAttachment
@@ -899,4 +878,32 @@ func fillTUIProjectUsage(ctx context.Context, a *app, chatID int64, threadID int
 	if a.config != nil {
 		payload.CompactAfterTokens = a.config.SessionLifecycle.CompactAfterInputTokens
 	}
+}
+
+// tuiPipelineConfig builds the pipeline config for one TUI run. ExePath is the
+// daemon executable, which the agent's cron CLI grant is built from.
+func tuiPipelineConfig(a *app, runID string, out *localrun.Output) pipeline.Config {
+	pipeCfg := pipeline.Config{
+		AppConfig:      a.config,
+		Bridge:         a.bridge,
+		Agents:         a.agents,
+		Sessions:       a.sessions,
+		Resolver:       a.resolver,
+		ExePath:        a.exePath,
+		BotCwd:         a.resolver.Root(),
+		Output:         out,
+		Bindings:       a.bindings,
+		RunLog:         a.runLog,
+		MemoryProvider: a.memoryProvider,
+		EntryPoint:     observability.EntryPointTUI,
+		RunID:          runID,
+	}
+	if a.bot != nil {
+		pipeCfg.Profiles = a.bot.ProfileResolver()
+		pipeCfg.Persona = a.bot.PersonaService()
+		pipeCfg.UsersStore = a.bot.UserStore()
+		pipeCfg.UserResolver = a.bot.UserResolver()
+		pipeCfg.TokenGuard = a.bot.TokenGuard()
+	}
+	return pipeCfg
 }

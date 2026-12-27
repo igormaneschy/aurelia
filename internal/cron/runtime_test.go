@@ -123,7 +123,7 @@ func TestBridgeCronRuntime_InjectsCronInstructionsForTargetChat(t *testing.T) {
 		result: &bridge.Event{Type: "result", Content: "ok"},
 	}
 	registry := &fakeRegistry{agents: map[string]*agents.Agent{
-		"news": {Name: "news", Prompt: "news agent"},
+		"news": {Name: "news", Prompt: "news agent", CapabilityProfile: "execute_safe", Cwd: t.TempDir()},
 	}}
 	persona := &fakePersona{prompt: "I am Aurelia."}
 
@@ -148,11 +148,39 @@ func TestBridgeCronRuntime_InjectsCronInstructionsForTargetChat(t *testing.T) {
 	if !contains(sp, "--chat-id 4242") {
 		t.Fatalf("expected target chat in scheduling instructions:\n%s", sp)
 	}
-	if !contains(sp, "/opt/aurelia/bin/aurelia cron add") {
+	if !contains(sp, `"/opt/aurelia/bin/aurelia" cron add`) {
 		t.Fatalf("expected exePath in scheduling instructions:\n%s", sp)
 	}
-	if !contains(sp, "/cron review <id>") {
-		t.Fatalf("expected approval instructions in scheduling instructions:\n%s", sp)
+	if contains(sp, "/cron review") {
+		t.Fatalf("scheduling instructions must not advertise /cron review:\n%s", sp)
+	}
+	if executor.lastReq.Options.CronCLIPath != "/opt/aurelia/bin/aurelia" {
+		t.Fatalf("CronCLIPath = %q, want the daemon path for a Bash-capable job", executor.lastReq.Options.CronCLIPath)
+	}
+}
+
+func TestBridgeCronRuntime_ReadOnlyJobGetsNoSchedulingCLI(t *testing.T) {
+	t.Parallel()
+
+	executor := &fakeBridgeExecutor{
+		result: &bridge.Event{Type: "result", Content: "ok"},
+	}
+	registry := &fakeRegistry{agents: map[string]*agents.Agent{
+		"reader": {Name: "reader", Prompt: "reader agent", CapabilityProfile: "read_only"},
+	}}
+	runtime := testBridgeCronRuntime(executor, registry, &fakePersona{prompt: "I am Aurelia."}, "", "")
+	runtime.SetExePath("/opt/aurelia/bin/aurelia")
+
+	job := CronJob{ID: "job-ro", AgentName: "reader", TargetChatID: 4242, Prompt: "Resumo"}
+	if _, err := runtime.ExecuteJob(context.Background(), job); err != nil {
+		t.Fatalf("ExecuteJob() error = %v", err)
+	}
+
+	if contains(executor.lastReq.Options.SystemPrompt, "Scheduling Tasks") {
+		t.Fatalf("read-only job must not be offered the scheduling CLI:\n%s", executor.lastReq.Options.SystemPrompt)
+	}
+	if executor.lastReq.Options.CronCLIPath != "" {
+		t.Fatalf("read-only job must not receive a CLI grant, got %q", executor.lastReq.Options.CronCLIPath)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 )
 
 type fakeCronCommandService struct {
+	// mu guards the call log: parallel subtests share one fake.
+	mu                sync.Mutex
 	addRecurringCalls []struct {
 		userID   string
 		chatID   int64
@@ -92,6 +95,8 @@ func (f *fakeCronCommandService) ListJobs(ctx context.Context, chatID int64) ([]
 }
 
 func (f *fakeCronCommandService) ListJobsByOwner(ctx context.Context, ownerUserID string) ([]cron.CronJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listByOwnerCalls = append(f.listByOwnerCalls, ownerUserID)
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -139,15 +144,15 @@ func (f *fakeCronCommandService) DeleteJobByOwner(ctx context.Context, ownerUser
 	return nil
 }
 
-func TestCronCommandHandler_HandleText_AddRecurring(t *testing.T) {
+func TestCronCommandHandler_CreateCronJobFromCommand_AddRecurring(t *testing.T) {
 	t.Parallel()
 
 	service := &fakeCronCommandService{}
 	handler := NewCronCommandHandler(service)
 
-	reply, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron add "0 8 * * 1-5" "Me mande o resumo da manha"`, "")
+	jobID, usage, err := handler.CreateCronJobFromCommand(context.Background(), `add "0 8 * * 1-5" "Me mande o resumo da manha"`, "user-1", 12345, 0, "")
 	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
 	}
 	if len(service.addRecurringCalls) != 1 {
 		t.Fatalf("expected one recurring add call, got %d", len(service.addRecurringCalls))
@@ -156,20 +161,20 @@ func TestCronCommandHandler_HandleText_AddRecurring(t *testing.T) {
 	if call.expr != "0 8 * * 1-5" || call.prompt != "Me mande o resumo da manha" {
 		t.Fatalf("unexpected recurring add args: %#v", call)
 	}
-	if !strings.Contains(reply, "job-recurring-1") {
-		t.Fatalf("expected reply to include created job id, got %q", reply)
+	if jobID != "job-recurring-1" || usage != "" {
+		t.Fatalf("jobID = %q, usage = %q, want job-recurring-1 and no usage", jobID, usage)
 	}
 }
 
-func TestCronCommandHandler_HandleText_AddRecurringWithCwd(t *testing.T) {
+func TestCronCommandHandler_CreateCronJobFromCommand_AddRecurringWithCwd(t *testing.T) {
 	t.Parallel()
 
 	service := &fakeCronCommandService{}
 	handler := NewCronCommandHandler(service)
 
-	_, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron add "0 8 * * *" "Run report" --cwd "/Volumes/Dados/Workspaces/AutoTradersOMQS"`, "")
+	_, _, err := handler.CreateCronJobFromCommand(context.Background(), `add "0 8 * * *" "Run report" --cwd "/Volumes/Dados/Workspaces/AutoTradersOMQS"`, "user-1", 12345, 0, "")
 	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
 	}
 	if len(service.addRecurringCalls) != 1 {
 		t.Fatalf("expected one recurring add call, got %d", len(service.addRecurringCalls))
@@ -179,15 +184,15 @@ func TestCronCommandHandler_HandleText_AddRecurringWithCwd(t *testing.T) {
 	}
 }
 
-func TestCronCommandHandler_HandleText_AddRecurringWithTimezone(t *testing.T) {
+func TestCronCommandHandler_CreateCronJobFromCommand_AddRecurringWithTimezone(t *testing.T) {
 	t.Parallel()
 
 	service := &fakeCronCommandService{}
 	handler := NewCronCommandHandler(service)
 
-	_, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron add "0 9 * * *" "daily report"`, "America/Sao_Paulo")
+	_, _, err := handler.CreateCronJobFromCommand(context.Background(), `add "0 9 * * *" "daily report"`, "user-1", 12345, 0, "America/Sao_Paulo")
 	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
 	}
 	if len(service.addRecurringCalls) != 1 {
 		t.Fatalf("expected one recurring add call, got %d", len(service.addRecurringCalls))
@@ -197,15 +202,15 @@ func TestCronCommandHandler_HandleText_AddRecurringWithTimezone(t *testing.T) {
 	}
 }
 
-func TestCronCommandHandler_HandleText_AddOnce(t *testing.T) {
+func TestCronCommandHandler_CreateCronJobFromCommand_AddOnce(t *testing.T) {
 	t.Parallel()
 
 	service := &fakeCronCommandService{}
 	handler := NewCronCommandHandler(service)
 
-	reply, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron once "2026-03-12T09:00:00-03:00" "Lembre-me da daily"`, "")
+	jobID, usage, err := handler.CreateCronJobFromCommand(context.Background(), `once "2026-03-12T09:00:00-03:00" "Lembre-me da daily"`, "user-1", 12345, 0, "")
 	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
 	}
 	if len(service.addOnceCalls) != 1 {
 		t.Fatalf("expected one once add call, got %d", len(service.addOnceCalls))
@@ -214,31 +219,8 @@ func TestCronCommandHandler_HandleText_AddOnce(t *testing.T) {
 	if call.timestamp != "2026-03-12T09:00:00-03:00" || call.prompt != "Lembre-me da daily" {
 		t.Fatalf("unexpected once add args: %#v", call)
 	}
-	if !strings.Contains(reply, "job-once-1") {
-		t.Fatalf("expected reply to include created once job id, got %q", reply)
-	}
-}
-
-func TestCronCommandHandler_HandleText_ListJobs(t *testing.T) {
-	t.Parallel()
-
-	service := &fakeCronCommandService{
-		jobs: []cron.CronJob{
-			{ID: "job-a", ScheduleType: "cron", CronExpr: "0 8 * * *", Prompt: "job a", Active: true, LastStatus: "idle"},
-			{ID: "job-b", ScheduleType: "once", Prompt: "job b", Active: false, LastStatus: "success"},
-		},
-	}
-	handler := NewCronCommandHandler(service)
-
-	reply, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron list`, "")
-	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
-	}
-	if len(service.listByOwnerCalls) != 1 || service.listByOwnerCalls[0] != "user-1" {
-		t.Fatalf("expected one listByOwner call for user-1, got %#v", service.listByOwnerCalls)
-	}
-	if !strings.Contains(reply, "job-a") || !strings.Contains(reply, "job-b") {
-		t.Fatalf("expected listed jobs in reply, got %q", reply)
+	if jobID != "job-once-1" || usage != "" {
+		t.Fatalf("jobID = %q, usage = %q, want job-once-1 and no usage", jobID, usage)
 	}
 }
 
@@ -290,7 +272,7 @@ func TestCronCommandHandler_HandleText_PropagatesServiceError(t *testing.T) {
 	service := &fakeCronCommandService{addErr: expectedErr}
 	handler := NewCronCommandHandler(service)
 
-	_, err := handler.HandleText(context.Background(), "user-1", 12345, 0, `/cron add "bad expr" "prompt"`, "")
+	_, _, err := handler.CreateCronJobFromCommand(context.Background(), `add "bad expr" "prompt"`, "user-1", 12345, 0, "")
 	if !errors.Is(err, expectedErr) {
 		t.Fatalf("expected service error %v, got %v", expectedErr, err)
 	}
@@ -305,12 +287,12 @@ func TestCronCommandHandler_AddCreatesPendingJob(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	handler := NewCronCommandHandler(cron.NewService(store, nil))
 
-	reply, err := handler.HandleText(ctx, "42", 12345, 0, `/cron add "0 9 * * *" "prepare report" --cwd /tmp`, "")
+	jobID, usage, err := handler.CreateCronJobFromCommand(ctx, `add "0 9 * * *" "prepare report" --cwd /tmp`, "42", 12345, 0, "")
 	if err != nil {
-		t.Fatalf("HandleText() error = %v", err)
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
 	}
-	if !strings.Contains(reply, "/cron review") {
-		t.Fatalf("creation reply does not point to review: %q", reply)
+	if jobID == "" || usage != "" {
+		t.Fatalf("jobID = %q, usage = %q, want a created job without usage", jobID, usage)
 	}
 	jobs, err := store.ListJobsByOwner(ctx, "42")
 	if err != nil {
@@ -336,8 +318,8 @@ func TestCronCommandHandler_HandleText_AddRecurringWithCapabilityGrant(t *testin
 
 	service := &fakeCronCommandService{}
 	handler := NewCronCommandHandler(service)
-	_, err := handler.HandleText(context.Background(), "123", 42, 0,
-		`/cron add "0 9 * * *" "summarize" --mcp-server notebooklm --mcp-servers vault,other --allow-memory-admin`, "")
+	_, _, err := handler.CreateCronJobFromCommand(context.Background(),
+		`add "0 9 * * *" "summarize" --mcp-server notebooklm --mcp-servers vault,other --allow-memory-admin`, "123", 42, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,5 +338,19 @@ func TestCronCommandHandler_HandleText_AddRecurringWithCapabilityGrant(t *testin
 	}
 	if !grant.AllowMemoryAdmin {
 		t.Fatal("memory admin grant was not parsed")
+	}
+}
+
+func TestCronCommandHandler_HandleText_OncePastRunAt(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeCronCommandService{addErr: cron.ErrOneShotRunAtInPast}
+	handler := NewCronCommandHandler(svc)
+	jobID, usage, err := handler.CreateCronJobFromCommand(context.Background(), `once "2020-01-01T09:00:00Z" "report"`, "user-1", 12345, 0, "")
+	if err != nil {
+		t.Fatalf("CreateCronJobFromCommand() error = %v", err)
+	}
+	if jobID != "" || usage != cronPastScheduleMessage {
+		t.Fatalf("jobID = %q, usage = %q, want the past-schedule message", jobID, usage)
 	}
 }

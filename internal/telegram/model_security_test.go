@@ -591,17 +591,18 @@ func newOfflineTestBot(t *testing.T) *telebot.Bot {
 }
 
 type testTelegramContext struct {
-	bot        *telebot.Bot
-	message    *telebot.Message
-	callback   *telebot.Callback
-	sender     *telebot.User
-	chat       *telebot.Chat
-	data       string
-	editedText string
-	editedOpts []interface{}
-	sentTexts  []string
-	sentOpts   [][]interface{}
-	values     map[string]interface{}
+	bot               *telebot.Bot
+	message           *telebot.Message
+	callback          *telebot.Callback
+	sender            *telebot.User
+	chat              *telebot.Chat
+	data              string
+	editedText        string
+	editedOpts        []interface{}
+	sentTexts         []string
+	sentOpts          [][]interface{}
+	callbackResponses []string
+	values            map[string]interface{}
 }
 
 func newTestTelegramContext(chatID int64, threadID int, senderID int64, data string) *testTelegramContext {
@@ -662,14 +663,22 @@ func (c *testTelegramContext) EditOrSend(what interface{}, opts ...interface{}) 
 func (c *testTelegramContext) EditOrReply(what interface{}, opts ...interface{}) error {
 	return c.Edit(what, opts...)
 }
-func (c *testTelegramContext) Delete() error                                   { return nil }
-func (c *testTelegramContext) DeleteAfter(d time.Duration) *time.Timer         { return time.NewTimer(d) }
-func (c *testTelegramContext) Notify(action telebot.ChatAction) error          { return nil }
-func (c *testTelegramContext) Ship(what ...interface{}) error                  { return nil }
-func (c *testTelegramContext) Accept(errorMessage ...string) error             { return nil }
-func (c *testTelegramContext) Answer(resp *telebot.QueryResponse) error        { return nil }
-func (c *testTelegramContext) Respond(resp ...*telebot.CallbackResponse) error { return nil }
-func (c *testTelegramContext) RespondText(text string) error                   { return nil }
-func (c *testTelegramContext) RespondAlert(text string) error                  { return nil }
-func (c *testTelegramContext) Get(key string) interface{}                      { return c.values[key] }
-func (c *testTelegramContext) Set(key string, val interface{})                 { c.values[key] = val }
+func (c *testTelegramContext) Delete() error                            { return nil }
+func (c *testTelegramContext) DeleteAfter(d time.Duration) *time.Timer  { return time.NewTimer(d) }
+func (c *testTelegramContext) Notify(action telebot.ChatAction) error   { return nil }
+func (c *testTelegramContext) Ship(what ...interface{}) error           { return nil }
+func (c *testTelegramContext) Accept(errorMessage ...string) error      { return nil }
+func (c *testTelegramContext) Answer(resp *telebot.QueryResponse) error { return nil }
+func (c *testTelegramContext) Respond(resp ...*telebot.CallbackResponse) error {
+	for _, r := range resp {
+		c.callbackResponses = append(c.callbackResponses, r.Text)
+	}
+	return nil
+}
+func (c *testTelegramContext) RespondText(text string) error { return nil }
+func (c *testTelegramContext) RespondAlert(text string) error {
+	c.callbackResponses = append(c.callbackResponses, text)
+	return nil
+}
+func (c *testTelegramContext) Get(key string) interface{}      { return c.values[key] }
+func (c *testTelegramContext) Set(key string, val interface{}) { c.values[key] = val }

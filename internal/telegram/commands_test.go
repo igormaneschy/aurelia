@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -210,112 +211,94 @@ func TestCmdSessionReset_EmptySessionUsesSimpleMessage(t *testing.T) {
 
 // --- T5: cron_list tests ---
 
-func TestCmdCronList_WithJobs(t *testing.T) {
+// The "meus agendamentos" phrase and /cron list route to the menu now;
+// cmdCronList and formatCronJobs are gone, so these tests pin the menu
+// scoping: owner-scoped in private, chat+thread scoped in groups.
+
+func TestCronMenuList_PrivateShowsAllOwnerJobs(t *testing.T) {
 	t.Parallel()
 
 	service := &fakeCronCommandService{
 		jobs: []cron.CronJob{
-			{ID: "abc12345-full-uuid", TargetChatID: 42, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "bom dia", Active: true, LastStatus: "idle"},
-			{ID: "def67890-full-uuid", TargetChatID: 42, ScheduleType: "once", Prompt: "lembrete", Active: true, LastStatus: "pending"},
-		},
-	}
-
-	bc := &BotController{
-		config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
-		cronHandler: NewCronCommandHandler(service),
-	}
-
-	reply, err := bc.cmdCronList(42, 0, 1001)
-	if err != nil {
-		t.Fatalf("cmdCronList() error = %v", err)
-	}
-
-	if reply == "" {
-		t.Fatal("expected non-empty reply")
-	}
-	// Should contain job info
-	if !contains(reply, "abc12345") || !contains(reply, "bom dia") {
-		t.Fatalf("reply should contain job info, got %q", reply)
-	}
-	// Must use owner-scoped method, not unscoped ListJobs
-	if len(service.listByOwnerCalls) != 1 {
-		t.Fatalf("expected 1 ListJobsByOwner call, got %d", len(service.listByOwnerCalls))
-	}
-	if service.listByOwnerCalls[0] != "1001" {
-		t.Fatalf("expected ListJobsByOwner for user 1001, got %q", service.listByOwnerCalls[0])
-	}
-}
-
-func TestCmdCronList_Empty(t *testing.T) {
-	t.Parallel()
-
-	service := &fakeCronCommandService{jobs: nil}
-	bc := &BotController{
-		config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
-		cronHandler: NewCronCommandHandler(service),
-	}
-
-	reply, err := bc.cmdCronList(42, 0, 1001)
-	if err != nil {
-		t.Fatalf("cmdCronList() error = %v", err)
-	}
-	if reply == "" {
-		t.Fatal("expected non-empty reply even when no jobs")
-	}
-}
-
-func TestCmdCronList_FiltersByChat(t *testing.T) {
-	t.Parallel()
-
-	// Jobs from another chat should not appear.
-	service := &fakeCronCommandService{
-		jobs: []cron.CronJob{
-			{ID: "job-chat-42", TargetChatID: 42, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "chat 42 job", Active: true, LastStatus: "idle"},
-			{ID: "job-chat-99", TargetChatID: 99, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "chat 99 job", Active: true, LastStatus: "idle"},
+			{ID: "aaa-full-uuid", OwnerUserID: "1001", TargetChatID: 999, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "dm job", Active: true, LastStatus: "idle"},
+			{ID: "def-full-uuid", OwnerUserID: "1001", TargetChatID: 42, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "other chat job", Active: true, LastStatus: "pending"},
 		},
 	}
 	bc := &BotController{
 		config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
 		cronHandler: NewCronCommandHandler(service),
 	}
+	c := newTestTelegramContext(42, 0, 1001, "")
+	c.chat.Type = telebot.ChatPrivate
 
-	reply, err := bc.cmdCronList(42, 0, 1001)
-	if err != nil {
-		t.Fatalf("cmdCronList() error = %v", err)
+	if err := bc.sendCronMenu(c, 0, false); err != nil {
+		t.Fatal(err)
 	}
-	// Should only show the chat 42 job
-	if !contains(reply, "chat 42 job") {
-		t.Fatalf("expected chat 42 job in reply, got %q", reply)
+	buttons := strings.Join(cronMarkupButtonData(firstCronMarkup(c.sentOpts[0])), "|")
+	for _, want := range []string{"dm job", "other chat job"} {
+		if !strings.Contains(buttons, want) {
+			t.Fatalf("private menu must list %q, got %q", want, buttons)
+		}
 	}
-	if contains(reply, "chat 99 job") {
-		t.Fatal("expected chat 99 job to be filtered out")
+	if len(service.listByOwnerCalls) != 1 || service.listByOwnerCalls[0] != "1001" {
+		t.Fatalf("expected one owner-scoped list call for 1001, got %v", service.listByOwnerCalls)
 	}
 }
 
-func TestCmdCronList_FiltersByThread(t *testing.T) {
+func TestCronMenuList_GroupScopedToChatAndThread(t *testing.T) {
 	t.Parallel()
 
-	// Job in thread 1 should not appear when listing thread 0.
 	service := &fakeCronCommandService{
 		jobs: []cron.CronJob{
-			{ID: "aaa-thread-0", TargetChatID: 42, TargetThreadID: 0, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "thread 0 job", Active: true, LastStatus: "idle"},
-			{ID: "bbb-thread-1", TargetChatID: 42, TargetThreadID: 1, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "thread 1 job", Active: true, LastStatus: "idle"},
+			{ID: "job-this-topic", OwnerUserID: "1001", TargetChatID: 42, TargetThreadID: 7, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "this topic job", Active: true, LastStatus: "idle"},
+			{ID: "job-other-topic", OwnerUserID: "1001", TargetChatID: 42, TargetThreadID: 8, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "other topic job", Active: true, LastStatus: "idle"},
+			{ID: "job-dm", OwnerUserID: "1001", TargetChatID: 999, TargetThreadID: 0, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "dm job", Active: true, LastStatus: "idle"},
 		},
 	}
 	bc := &BotController{
 		config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
 		cronHandler: NewCronCommandHandler(service),
 	}
+	c := newTestTelegramContext(42, 7, 1001, "")
+	c.chat.Type = telebot.ChatSuperGroup
 
-	reply, err := bc.cmdCronList(42, 0, 1001)
-	if err != nil {
-		t.Fatalf("cmdCronList() error = %v", err)
+	if err := bc.sendCronMenu(c, 0, false); err != nil {
+		t.Fatal(err)
 	}
-	if !contains(reply, "thread 0 job") {
-		t.Fatalf("expected thread 0 job in reply, got %q", reply)
+	buttons := strings.Join(cronMarkupButtonData(firstCronMarkup(c.sentOpts[0])), "|")
+	text := strings.Join(c.sentTexts, "|")
+	if !strings.Contains(buttons, "this topic job") {
+		t.Fatalf("group menu must list this topic's job, got %q", buttons)
 	}
-	if contains(reply, "thread 1 job") {
-		t.Fatal("expected thread 1 job to be filtered out")
+	if strings.Contains(buttons, "other topic job") || strings.Contains(buttons, "dm job") {
+		t.Fatalf("jobs of other chats must never appear in the group list: %q", buttons)
+	}
+	if !strings.Contains(text, cronGroupPrivateListNote) {
+		t.Fatalf("group menu must point to the private chat: %q", text)
+	}
+}
+
+func TestCronMenuDetail_OtherChatJobNotOpenedFromGroup(t *testing.T) {
+	t.Parallel()
+
+	service := &fakeCronCommandService{
+		jobs: []cron.CronJob{
+			{ID: "job-other-topic", OwnerUserID: "1001", TargetChatID: 42, TargetThreadID: 8, ScheduleType: "cron", CronExpr: "0 9 * * *", Prompt: "other topic job", Active: true, LastStatus: "idle"},
+		},
+	}
+	bc := &BotController{
+		config:      &config.AppConfig{Providers: map[string]config.ProviderConfig{}},
+		cronHandler: NewCronCommandHandler(service),
+	}
+	c := newTestTelegramContext(42, 7, 1001, "")
+	c.chat.Type = telebot.ChatSuperGroup
+
+	err := bc.sendCronJobMenuMessage(c, cronMenuToken("job-other-topic"), true, "")
+	if !errors.Is(err, errCronMenuJobGone) {
+		t.Fatalf("other-chat job must behave as not found in the group, got err=%v", err)
+	}
+	if c.editedText != "" {
+		t.Fatalf("group must not edit with another chat's job: %q", c.editedText)
 	}
 }
 

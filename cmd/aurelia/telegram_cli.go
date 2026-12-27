@@ -7,6 +7,7 @@ import (
 
 	"github.com/igormaneschy/aurelia/internal/config"
 	"github.com/igormaneschy/aurelia/internal/runtime"
+	"github.com/igormaneschy/aurelia/internal/telegram"
 	"gopkg.in/telebot.v3"
 )
 
@@ -30,7 +31,7 @@ func runTelegramCLI(args []string) error {
 		Poller: &telebot.LongPoller{Timeout: 1 * time.Second},
 	})
 	if err != nil {
-		return fmt.Errorf("create bot: %w", err)
+		return fmt.Errorf("create bot: %w", telegram.SafeError(cfg.TelegramBotToken, err))
 	}
 
 	switch args[0] {
@@ -51,9 +52,10 @@ func runTelegramCLI(args []string) error {
 
 		chat := &telebot.Chat{ID: chatID}
 		msg := &telebot.Message{ID: msgID, Chat: chat}
-		return bot.React(chat, msg, telebot.ReactionOptions{
+		err = bot.React(chat, msg, telebot.ReactionOptions{
 			Reactions: []telebot.Reaction{{Type: "emoji", Emoji: emoji}},
 		})
+		return telegram.SafeError(cfg.TelegramBotToken, err)
 
 	case "send":
 		// aurelia telegram send <chat-id> <text>
@@ -67,7 +69,7 @@ func runTelegramCLI(args []string) error {
 		text := args[2]
 		chat := &telebot.Chat{ID: chatID}
 		_, err = bot.Send(chat, text)
-		return err
+		return telegram.SafeError(cfg.TelegramBotToken, err)
 
 	case "reply":
 		// aurelia telegram reply <chat-id> <message-id> <text>
@@ -87,7 +89,7 @@ func runTelegramCLI(args []string) error {
 		_, err = bot.Send(chat, text, &telebot.SendOptions{
 			ReplyTo: &telebot.Message{ID: msgID},
 		})
-		return err
+		return telegram.SafeError(cfg.TelegramBotToken, err)
 
 	default:
 		return printTelegramUsage()

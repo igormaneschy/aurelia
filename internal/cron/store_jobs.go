@@ -10,7 +10,19 @@ import (
 )
 
 func (s *SQLiteCronStore) CreateJob(ctx context.Context, job CronJob) error {
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin cron job insert: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := insertJobTx(ctx, tx, job); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertJobTx(ctx context.Context, tx *sql.Tx, job CronJob) error {
+	_, err := tx.ExecContext(ctx, `
 		INSERT INTO cron_jobs (
 			id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
 			last_run_at, next_run_at, last_status, last_error
@@ -100,11 +112,20 @@ func (s *SQLiteCronStore) UpdateJob(ctx context.Context, job CronJob) error {
 }
 
 func (s *SQLiteCronStore) DeleteJob(ctx context.Context, jobID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM cron_jobs WHERE id = ?`, jobID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin cron job delete: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Retire the pending activation card explicitly; the FK cascade would
+	// remove it, but the transaction keeps both deletes atomic and visible.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cron_activation_cards WHERE job_id = ?`, jobID); err != nil {
+		return fmt.Errorf("delete activation card for job %q: %w", jobID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cron_jobs WHERE id = ?`, jobID); err != nil {
 		return fmt.Errorf("delete cron job: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ResolveJobIDForOwner resolves a short (prefix) ID to the full UUID, only

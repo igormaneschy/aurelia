@@ -576,7 +576,7 @@ describe("security beforeToolCall lifecycle", () => {
       return undefined;
     };
     const agent: HookAgent = { beforeToolCall: original };
-    const restore = installSecurityHook(agent, security, () => {});
+    const restore = installSecurityHook(agent, security, () => {}, undefined, true);
     const hook = agent.beforeToolCall!;
     const signal = new AbortController().signal;
 
@@ -590,7 +590,7 @@ describe("security beforeToolCall lifecycle", () => {
       { toolCall: { name: "Bash" }, args: { command: "whoami" } } as Parameters<typeof hook>[0],
       signal,
     );
-    assert.deepStrictEqual(blocked, { block: true, reason: "command not on allowlist: whoami" });
+    assert.deepStrictEqual(blocked, { block: true, reason: "command not on allowlist; run one allowlisted command per call" });
     assert.strictEqual(extensionCalls, 1);
 
     restore();

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/igormaneschy/aurelia/internal/redact"
 	"regexp"
 	"strings"
 	"time"
@@ -67,6 +68,7 @@ var (
 )
 
 func redactBridgeText(s string) string {
+	s = redact.BotTokens(s)
 	s = bridgePrivateRE.ReplaceAllString(s, "[PRIVATE_KEY_BLOCK_REDACTED]")
 	s = bridgeAuthRE.ReplaceAllString(s, "$1[REDACTED]")
 	s = bridgeAPIKeyRE.ReplaceAllString(s, "[CREDENTIAL_REDACTED]")

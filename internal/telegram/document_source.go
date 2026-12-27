@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/igormaneschy/aurelia/internal/redact"
 	"io"
 	"net/http"
 	"net/url"
@@ -104,6 +105,7 @@ func (s *telegramDocumentSource) request(ctx context.Context, method, endpoint s
 		if s.token != "" {
 			message = strings.ReplaceAll(message, s.token, "[redacted]")
 		}
+		message = redact.BotTokens(message)
 		return nil, fmt.Errorf("Telegram document request failed: %s", message)
 	}
 	if response.StatusCode != http.StatusOK {

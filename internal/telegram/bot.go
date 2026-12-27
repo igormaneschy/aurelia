@@ -41,6 +41,7 @@ type BotController struct {
 	stt                stt.Transcriber
 	cronHandler        *CronCommandHandler
 	cronReviews        *cron.ApprovalReviews
+	cronActivation     cronActivationService // test seam for the review surface; nil falls back to cronReviews
 	sessions           *session.Store
 	resolver           *runtime.PathResolver
 	personasDir        string
@@ -129,11 +130,12 @@ func NewBotController(
 		Token:   cfg.TelegramBotToken,
 		Poller:  &telebot.LongPoller{Timeout: 10 * time.Second},
 		Offline: offline,
+		OnError: logBotError(cfg.TelegramBotToken),
 	}
 
 	b, err := telebot.NewBot(pref)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create bot: %w", err)
+		return nil, newBotError(cfg.TelegramBotToken, err)
 	}
 
 	botCwd, err := os.Getwd()

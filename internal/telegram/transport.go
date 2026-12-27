@@ -46,7 +46,11 @@ func (t *TelegramTransport) Send(ctx context.Context, msg transport.OutgoingMess
 		}
 		return &telebot.Message{ID: int(msgID), Chat: chat}, nil
 	}
-	return t.bot.Send(chat, msg.Text, &telebot.SendOptions{ThreadID: msg.ThreadID})
+	sent, err := t.bot.Send(chat, msg.Text, &telebot.SendOptions{ThreadID: msg.ThreadID})
+	if err != nil {
+		return nil, SafeError(t.bot.Token, err)
+	}
+	return sent, nil
 }
 
 // SendError sends an error-formatted message with the "⚠️ Erro" header.
@@ -78,7 +82,10 @@ func (t *TelegramTransport) Delete(ctx context.Context, handle transport.Message
 	if !ok || msg == nil || t.bot == nil {
 		return nil
 	}
-	return t.bot.Delete(msg)
+	if err := t.bot.Delete(msg); err != nil {
+		return SafeError(t.bot.Token, err)
+	}
+	return nil
 }
 
 // React implements ReactableTransport. It adds a 🎉 reaction to the message.

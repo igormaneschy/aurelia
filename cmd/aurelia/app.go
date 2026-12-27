@@ -39,6 +39,7 @@ import (
 type app struct {
 	config           *config.AppConfig
 	resolver         *runtime.PathResolver
+	exePath          string
 	bridge           *bridge.Bridge
 	agents           *agents.Registry
 	cronStore        *cron.SQLiteCronStore
@@ -51,6 +52,7 @@ type app struct {
 	schedulerStarted bool
 	cronCtx          context.Context
 	cronCancel       context.CancelFunc
+	cardDone         chan struct{}
 	ipcServer        *ipc.Server
 	uploads          *ipc.UploadManager
 	localRuns        *localrun.Manager
@@ -123,8 +125,10 @@ func bootstrapApp() (*app, error) {
 	}
 
 	br := setupBridge()
+	applyBridgeSecurity(br, cfg.SecurityConfig)
 	// Restrict bridge env to essential vars + known provider API keys.
-	br.SetEnvAllowlist(bridge.AllowlistEnv(knownProviderEnvVars(cfg)...))
+	// AURELIA_HOME lets the agent's cron CLI resolve the same instance root as the daemon.
+	br.SetEnvAllowlist(bridge.AllowlistEnv(append(knownProviderEnvVars(cfg), "AURELIA_HOME")...))
 	personaSvc := setupPersona(resolver)
 
 	agentReg, err := agents.Load(resolver.Agents())
@@ -328,6 +332,7 @@ func bootstrapApp() (*app, error) {
 	return &app{
 		config:          cfg,
 		resolver:        resolver,
+		exePath:         exePath,
 		bridge:          br,
 		agents:          agentReg,
 		cronStore:       cronStore,
@@ -348,6 +353,13 @@ func bootstrapApp() (*app, error) {
 }
 
 // setupBridge creates the Bridge, ensuring ~/.aurelia/bridge/ is bootstrapped.
+// applyBridgeSecurity sets the policy stage on the bridge that chat, cron and the TUI
+// share. It runs where the bridge is created, so no early return in cron wiring can
+// leave the stage unset.
+func applyBridgeSecurity(br *bridge.Bridge, sec security.SecurityConfig) {
+	br.SetSoftRulesEnforced(sec.SoftRulesEnforced)
+}
+
 func setupBridge() *bridge.Bridge {
 	home, _ := os.UserHomeDir()
 	aureliBridgeDir := filepath.Join(home, ".aurelia", "bridge")
@@ -498,6 +510,7 @@ func (a *app) start() {
 			log.Printf("cron scheduler disabled (AURELIA_ENABLE_CRON=0)")
 		}
 	}
+	a.startCronCardDispatcher(cronEnabled, telegramEnabled)
 	a.startSessionGC()
 	if a.ipcServer != nil {
 		// Wire TUI handler before starting.
@@ -695,6 +708,7 @@ func (a *app) shutdown(ctx context.Context) {
 			log.Printf("Warning: cron scheduler shutdown timed out: %v", err)
 		}
 	}
+	a.waitCronCardDispatcher()
 	if a.bot != nil {
 		done := make(chan struct{})
 		go func() {
@@ -956,6 +970,12 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 			continue
 		}
 
+		cwd, err := scheduledAgentCwd(a.Cwd)
+		if err != nil {
+			log.Printf("Warning: scheduled agent %q has an unusable cwd: %v", a.Name, err)
+			continue
+		}
+
 		// Skip if a job with this ID already exists.
 		existing, err := store.GetJob(ctx, jobID)
 		if err != nil {
@@ -963,26 +983,7 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 			continue
 		}
 		if existing != nil {
-			changed := existing.OwnerUserID != owner || existing.AgentName != a.Name ||
-				existing.Cwd != a.Cwd || existing.ScheduleType != "cron" ||
-				existing.CronExpr != a.Schedule || existing.Prompt != a.Prompt ||
-				!slices.Equal(existing.MCPServers, mcpServers)
-			invalidatesApproval := existing.ApprovalRecorded && changed
-			existing.OwnerUserID = owner
-			existing.AgentName = a.Name
-			existing.Cwd = a.Cwd
-			existing.ScheduleType = "cron"
-			existing.CronExpr = a.Schedule
-			existing.Prompt = a.Prompt
-			existing.MCPServers = mcpServers
-			if err := store.UpdateJob(ctx, *existing); err != nil {
-				log.Printf("Warning: failed to refresh scheduled agent %q metadata: %v", a.Name, err)
-				continue
-			}
-			if invalidatesApproval {
-				log.Printf("Warning: scheduled agent %q definition changed; its prior approval was invalidated and review is required", a.Name)
-			}
-			log.Printf("Scheduled agent %q already registered (job %s), refreshed metadata; human review is required", a.Name, jobID)
+			refreshScheduledJob(ctx, store, existing, scheduledJobSpec{owner: owner, agent: a, mcpServers: mcpServers, cwd: cwd})
 			continue
 		}
 
@@ -990,7 +991,7 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 			ID:           jobID,
 			OwnerUserID:  owner,
 			AgentName:    a.Name,
-			Cwd:          a.Cwd,
+			Cwd:          cwd,
 			ScheduleType: "cron",
 			CronExpr:     a.Schedule,
 			Prompt:       a.Prompt,
@@ -1002,6 +1003,43 @@ func registerScheduledAgents(store *cron.SQLiteCronStore, reg *agents.Registry, 
 	}
 }
 
+// scheduledJobSpec is the agent definition a scheduled job is synced to.
+type scheduledJobSpec struct {
+	owner      string
+	agent      *agents.Agent
+	mcpServers []string
+	cwd        string
+}
+
+// refreshScheduledJob re-syncs an existing scheduled agent job from its agent
+// file. A changed definition invalidates a recorded approval. An unchanged cwd
+// stays exactly as stored.
+func refreshScheduledJob(ctx context.Context, store *cron.SQLiteCronStore, existing *cron.CronJob, s scheduledJobSpec) {
+	a := s.agent
+	cwdKept := scheduledCwdUnchanged(existing.Cwd, a.Cwd, s.cwd)
+	changed := existing.OwnerUserID != s.owner || existing.AgentName != a.Name ||
+		!cwdKept || existing.ScheduleType != "cron" ||
+		existing.CronExpr != a.Schedule || existing.Prompt != a.Prompt ||
+		!slices.Equal(existing.MCPServers, s.mcpServers)
+	invalidatesApproval := existing.ApprovalRecorded && changed
+	existing.OwnerUserID = s.owner
+	existing.AgentName = a.Name
+	if !cwdKept {
+		existing.Cwd = s.cwd
+	}
+	existing.ScheduleType = "cron"
+	existing.CronExpr = a.Schedule
+	existing.Prompt = a.Prompt
+	existing.MCPServers = s.mcpServers
+	if err := store.UpdateJob(ctx, *existing); err != nil {
+		log.Printf("Warning: failed to refresh scheduled agent %q metadata: %v", a.Name, err)
+		return
+	}
+	if invalidatesApproval {
+		log.Printf("Warning: scheduled agent %q definition changed; its prior approval was invalidated and review is required", a.Name)
+	}
+	log.Printf("Scheduled agent %q already registered (job %s), refreshed metadata; human review is required", a.Name, existing.ID)
+}
 func agentMCPServers(a *agents.Agent) []string {
 	if a == nil || len(a.MCPServers) == 0 {
 		return nil

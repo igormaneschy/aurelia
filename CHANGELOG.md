@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.72.0] - 2026-12-27
+
+### Added
+- **Telegram:** Schedule reminders in private chats and topics. Direct requests with default permissions can start immediately. Agent-created jobs require owner approval on a persistent activation card.
+- **Security:** Record blocked and would-block tool calls in a separate audit log with a summary script.
+
+### Fixed
+- **Bridge:** Apply tool policies to the names used by the PI SDK and check resolved file paths and shell commands.
+- **Cron:** Preserve task text, reject expired one-shot approvals and update database triggers atomically.
+- **Logging:** Redact Telegram bot tokens from logs and transport errors.
+
+### Rollout
+- Hard rules are enforced. Soft rules remain in observation pending a separate allowlist review.
+
 ## [0.71.2] - 2026-12-26
 
 ### Changed
