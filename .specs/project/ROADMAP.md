@@ -1,6 +1,6 @@
 # Roadmap da Aurelia
 
-**27/12/2026 · base v0.72.0 (`ea20b78`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
+**27/12/2026 · base v0.72.1 (`721a1da`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
 
 ## Prioridades e critérios de conclusão
 
@@ -31,6 +31,31 @@ O ciclo anterior (v0.65.3–v0.69.0) foi encerrado e arquivado. A tabela define 
 
 **Fase 4 — somente backlog, sem implementação agendada:** Long-flow UX v2, favoritos/histórico de `/cwd` e Multi-SDK condicionado à necessidade demonstrada de outro motor. Fases B–D de Multi-SDK permanecem adiadas; a fase A foi removida em 08/11/2026. Nenhuma otimização de runtime é agendada antes da medição AUR-108 e de evidência posterior à baseline AUR-005.
 
+## Lote 3 — planejamento 27/12/2026 (base v0.72.1 `721a1da`)
+
+Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feature/plan-operational-reliability`. Lote de documentação: nenhuma implementação, commit, deploy, consulta ao NAS ou edição de memória. Relatório dos nove achados: [REVIEW_2026_12_v0.72.1.md](REVIEW_2026_12_v0.72.1.md) (complementa [REVIEW_2026_12.md](REVIEW_2026_12.md), que permanece inalterado).
+
+**Preservado:** todo o histórico acima; o Rune externo (`desktop-improvements` 5.5/7.5, dependentes de Developer ID) fica fora deste lote; `tool-policy-enforcement` permanece ativo, sem alteração do seu delta.
+
+**Ordem A1 → A5 (prioridade, sem dependência entre itens).** A4 e A5 têm proposta e tarefas abertas, sem implementação, e não dependem de A1–A3: tocam arquivos distintos. O único ponto compartilhado é `bridge/package.json`, onde A3 e A4 registram testes; a ordem de merge deve ser coordenada, e a guarda de A4 acusa a omissão em qualquer ordem.
+
+| Ordem | Prioridade | OpenSpec | Escopo e critério de saída |
+|---|---|---|---|
+| A1 | P1 | [cron-transient-cwd-recovery](../../openspec/changes/cron-transient-cwd-recovery/tasks.md) | AUD-01. Indisponibilidade transitória comprovada do cwd aprovado: nenhuma execução fora do cwd, grant preservado só nesse caso, `definition_hash` e `policy_hash` revalidados antes de executar, uma tentativa por tick. Mudança de definição ou de política efetiva continua revogando. Proposta, tarefas abertas. |
+| A2 | P2 | [session-resume-recovery](../../openspec/changes/session-resume-recovery/tasks.md) | AUD-04. Erro tipado de `get-session-stats`; `/new` somente para sessão não retomável (`missing`); sem `/new` nem retry para erro de protocolo; superfícies em `cmd/aurelia` e `cmdUsage` do Telegram; sem apagar histórico. Proposta, tarefas abertas. |
+| A3 | P2 | [audit-summary-integrity](../../openspec/changes/audit-summary-integrity/tasks.md) | AUD-02. Cobertura explícita, rotação, legado e incompatibilidade visíveis, agregados programa × composição sem dados sensíveis e teste que executa o writer TypeScript real com entradas sintéticas e passa a saída ao script. Não altera o delta de `tool-policy-enforcement`. Proposta, tarefas abertas. |
+| A4 | P2 | [bridge-test-completeness](../../openspec/changes/bridge-test-completeness/tasks.md) | AUD-03. Investigar a divergência de contagem de testes do bridge (CI 874/108 × local 876/109) e a lista manual de `bridge/package.json`. Sem alteração de contagem antes da causa. Guarda automática de omissão e teste negativo. Proposta, tarefas abertas. |
+| A5 | P2/P3 | [runtime-isolation-regressions](../../openspec/changes/runtime-isolation-regressions/tasks.md) | AUD-06 (aliasing de `appendUniqueTools` no escopo de chat: reproduzir antes) e AUD-09 (redação de `slog.Any`: teste de vazamento antes de qualquer mudança). Trilhas independentes; cada uma muda produção só se reproduzir. AUD-07 (lock em `approval_review.go`) só é medido se houver indício de contenção e fica fora deste change. Proposta, tarefas abertas. |
+
+**B — Consolidação seletiva (proposta, não aprovada):** extrações de URL (`isBlockedWebFetchURL`, `bridge/index.ts:1637`, CCN 20), de auditoria (caminho de escrita de enforcement em `bridge/index.ts`), de cron (`prepareJobRequest` 39 e `runCronCLI` 37, medidos pela auditoria) e de bootstrap (`bootstrapApp` 51), além de atualizar a documentação de arquitetura para as extrações feitas. Cada extração depende de testes de caracterização existentes.
+
+**C — UX (proposta, não aprovada):** favoritos e histórico de `/cwd`; long-flow UX v2; continuidade Rune ↔ Telegram; recuperação e handoff, com a orientação de A2 ampliada somente com evidência de uso.
+
+**D — Autonomia supervisionada (proposta, não aprovada):** aprovação contextual; validação pós-execução; sensores de cron (condições observadas antes do disparo); avaliação em sandbox. Nenhum item está autorizado; cada um depende de decisão de Igor.
+
+**Stage 2 pendente:** `tool-policy-enforcement` task 4.5 (`soft_rules_enforced: true`) continua sem aprovação. Pré-condições: revisar uma amostra de `would_block` e classificar as composições, usando a cobertura do sumário de A3 como fonte, e obter OK explícito de Igor. Nenhuma aprovação registrada. Rollback: `false` e restart.
+
+**Memória (AUD-08):** páginas desatualizadas devem ser corrigidas por Igor pelo fluxo do ai-memory; este lote não escreve memória.
 ## Lote 2 — planejamento 22/12/2026 (base `f299113`)
 
 Lote planejado na base `f299113` (main); itens 1–3 implementados, validados e arquivados em v0.71.0, e o item 4 (`continuity-scan-investigation`) concluído e arquivado em 22/12/2026 (sem release). A auditoria de código e a evidência operacional de 22/12/2026 (`9c017f0..f299113`, 74 commits) estão em [REVIEW_2026_12.md](REVIEW_2026_12.md). Os itens 1–3 são achados estáticos e hipóteses da auditoria aprovada — reproduzíveis por testes/leitura de código —, não incidentes; o item 4 é investigação apenas. O backlog não agendado e as pendências externas de `desktop-improvements` (5.5/7.5) permanecem inalterados.
