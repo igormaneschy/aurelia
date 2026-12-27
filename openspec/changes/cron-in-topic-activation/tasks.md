@@ -39,7 +39,7 @@
 - [x] Run `cd bridge && npm run typecheck && npm test`.
 - [x] Run `openspec validate cron-in-topic-activation --strict` and confirm `openspec status --change cron-in-topic-activation --json` reports `isPlanningComplete: true`.
 - [x] Load `self-review` and run its diff comparison; resolve regressions.
-- [ ] Igor-approval gate: live NAS validation (`make deploy`, topic creation, restart scenario).
+- [x] Igor-approval gate: live NAS validation (`make deploy`, topic creation, restart scenario).
 - [ ] Igor-approval gate: promotion to `stable/*`, then `main`.
 - [ ] Igor-approval gate: version bump and `CHANGELOG.md` entry.
 - [ ] Igor-requested gate: update `decisions/cron-autorizacao-humana-vinculada.md` wiki page.
