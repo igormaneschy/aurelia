@@ -46,7 +46,12 @@ The hook SHALL block hard-rule violations in every security mode and in both sta
 - **THEN** the call SHALL be blocked in either stage, and a public URL SHALL be allowed
 
 ### Requirement: Soft rules are recorded before they are enforced
-The hook SHALL evaluate soft rules in both stages. Soft rules are: Bash outside the `execute_safe` allowlist, shell composition, file paths outside the working directory, and unlisted tools. In the record stage a soft violation SHALL be allowed and recorded as `would_block`. In the enforce stage it SHALL be blocked. The stage SHALL be selected by `security.soft_rules_enforced`, which defaults to `false`.
+Soft rules cover Bash outside the `execute_safe` allowlist, shell composition, file paths outside cwd and unlisted tools. The hook SHALL block soft violations only when the effective mode is `block` and `security.soft_rules_enforced` is true (enforce stage). Otherwise it SHALL allow them and record `would_block` (record stage). The flag defaults to `false`.
+
+#### Scenario: Warn mode with the stage flag enabled
+- **GIVEN** `security.mode` is `warn` and `soft_rules_enforced` is `true`
+- **WHEN** a command violates only a soft rule
+- **THEN** the hook SHALL allow it and record `would_block`
 
 #### Scenario: Bash outside the allowlist in the record stage
 - **GIVEN** `soft_rules_enforced` is `false`
@@ -54,7 +59,7 @@ The hook SHALL evaluate soft rules in both stages. Soft rules are: Bash outside 
 - **THEN** the call SHALL be allowed and the audit record SHALL carry rule `bash_allowlist` and decision `would_block`
 
 #### Scenario: Bash outside the allowlist in the enforce stage
-- **GIVEN** `soft_rules_enforced` is `true`
+- **GIVEN** `soft_rules_enforced` is `true` and the effective mode is `block`
 - **WHEN** the agent runs `ls -la` under `execute_safe`
 - **THEN** the call SHALL be blocked
 
@@ -67,11 +72,11 @@ The hook SHALL evaluate soft rules in both stages. Soft rules are: Bash outside 
 - **THEN** the call SHALL be allowed in either stage
 
 ### Requirement: Audit record is redacted and reviewable
-Each bridge tool decision SHALL be written through the existing audit path with `rule`, `enforcement` and `decision`. Soft decisions SHALL NOT contain command text; they SHALL contain the program name and an input digest. Block and would-block entries SHALL also be written to a separate enforcement log with the same rotation limits, so allowed traffic cannot evict them.
+Each bridge tool decision SHALL be written through the existing audit path with `rule`, `enforcement` and `decision`. Soft decisions SHALL NOT contain command text or an input digest. Bash entries SHALL use a program name from `AUDIT_PROGRAMS` or `other` if any segment is unknown. Block and would-block entries SHALL also be written to a separate enforcement log with the same rotation limits, so allowed traffic cannot evict them.
 
 #### Scenario: Soft decision entry
 - **WHEN** a soft rule records a `would_block` decision for a Bash command
-- **THEN** the audit line SHALL contain the rule code, the program name and a digest, and SHALL NOT contain the command text
+- **THEN** the audit line SHALL contain the rule code and the fixed-list program name or `other`, and SHALL NOT contain command text or an input digest
 
 #### Scenario: Enforcement log keeps violations
 - **WHEN** many allowed calls are written after a violation

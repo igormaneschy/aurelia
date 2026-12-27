@@ -36,7 +36,7 @@
 - [x] 4.1 Run `make bridge`; the three bundles (`bridge/bundle.js`, `internal/bridge/bundle.js`, `internal/bridge/bundle.ts`) match. Verify: `cmp` on the three files and `go test ./internal/bridge/ -run Embedded`.
 - [x] 4.2 Run the full checks. Verify: `cd bridge && npm run typecheck && npm test`; `go build ./...`; `go vet ./...`; `go test ./... -short -count=1`.
 - [x] 4.3 Load `self-review` and run its structural comparison against the step 1 commit; record measured deltas and justified exceptions.
-- [ ] 4.4 Igor gate (NAS, stage 1): deploy and read the enforcement log. Do not run without Igor's explicit OK.
+- [x] 4.4 Igor gate (NAS, stage 1): deploy and read the enforcement log. Do not run without Igor's explicit OK.
 - [ ] 4.5 Igor gate (NAS, stage 2). Precondition: the allowlist review recorded from the stage 1 audit (design migration plan). Then set `soft_rules_enforced: true`, restart, and confirm one `would_block` becomes `block`. Rollback: set `false` and restart. Do not run without Igor's explicit OK.
 
 ## Workflow follow-up

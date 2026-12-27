@@ -25,7 +25,7 @@
 
 **D2. Unlisted tools.** Record in the record stage, deny in the enforce stage, reason `unlisted tool`. Effect on ai-memory: every memory tool the profile can grant (`internal/security/extension_tools.go`) matches the `memory` prefix, so it keeps working. Admin tools such as `memory_delete_page` are never granted under `execute_safe`, so they never reach the hook. Effect on other extensions: `mcp`, `mcpScript`, `code_search`, `fetch_content` and `get_search_content` are listed, so nothing changes today. A new pi-* extension tool is denied in enforce until it is added. Drift is caught by the registry test (task 1.4) and the Go parity test (task 1.5).
 
-**D3. Hard and soft rules, two stages.** Hard rules block in every `security.mode`, as the existing sensitive-path write and granted-binary refusals already do. Soft rules return `allow` with `decision: "would_block"` in the record stage and `block` in the enforce stage. The stage is `security.soft_rules_enforced` (`SecurityConfig`, default `false`). It travels as one request field beside `cron_cli_path` (`internal/bridge/protocol.go`), set by a single owner in `internal/bridge`, so no call site copies it. It is not a `SecurityContext` field, so the fingerprint does not change.
+**D3. Hard and soft rules, two stages.** Hard rules block in every `security.mode`, as the existing sensitive-path write and granted-binary refusals already do. Soft rules return `allow` with `decision: "would_block"` in the record stage and `block` in the enforce stage. Enforcement of soft rules requires both effective mode `block` and `security.soft_rules_enforced` (`SecurityConfig`, default `false`); `warn` keeps recording soft violations. It travels as one request field beside `cron_cli_path` (`internal/bridge/protocol.go`), set by a single owner in `internal/bridge`, so no call site copies it. It is not a `SecurityContext` field, so the fingerprint does not change.
 - Rejected: reuse `mode: warn|block`. `warn` also downgrades hard rules today, so it would turn the record stage into allow-everything.
 - Rejected: a new `SecurityContext` field. It invalidates every stored approval.
 
@@ -83,7 +83,7 @@
 
 Verified by reading the code unless marked otherwise.
 
-- `internal/pipeline/prompt_builder.go:buildTelegramInstructions`: the chat prompt tells the model to run `aurelia telegram react` through Bash. That is not on the allowlist, so it is blocked in stage 2.
+- `internal/pipeline/prompt_builder.go:buildTelegramInstructions`: the chat prompt tells the model to run `aurelia telegram react` through Bash. The exact daemon command is granted in both stages; shell composition is outside that grant.
 - `internal/pipeline/prompt_builder.go:buildTelegramInstructions` and `:321`: Read, Write, Edit, Bash, Glob and Grep are offered when a cwd is set. Paths outside cwd break in stage 2.
 - Shell composition (`&&`, `||`, `;`, `|`, `>`, `<`, `$(`, backticks, newlines; `bridge/index.ts:hasShellComposition`): `cd dir && make test`, `cmd 2>&1`, `cmd | head` are blocked in stage 2.
 - Bash outside the allowlist under `execute_safe` (the build/test command list and the safe git prefixes in `bridge/index.ts`): `ls`, `cat`, `grep`, `rg`, `find`, `sed`, `head`, `tail`, `wc`, `mkdir`, `cp`, `mv`, `touch`, `python3`, `node`, `jq`, `sqlite3`, `curl` without secret words, `go run`, `npm install`, non-check `make` targets, and `git add`, `commit`, `push`, `merge`, `rebase`, `reset`, `restore`.
@@ -97,7 +97,7 @@ Verified by reading the code unless marked otherwise.
 
 - [False blocks from new hard rules, such as `.env.example` and `config.json`] → Mitigation: the record stage shows them before stage 2. Allowlisting a specific file is a separate decision.
 - [Audit volume] Every call writes a line today. Mitigation: the separate enforcement file, and the summary script. The real volume is unknown until the NAS record is read.
-- [Chat reactions break in stage 2] → Mitigation: an explicit decision for Igor (add `aurelia telegram react` to the allowlist, or keep soft rules off for chat).
+- [Chat reactions] → Keep the exact `telegram react` grant covered by tests in both stages.
 - [Ordering with `cron-in-topic-activation`] This change builds on its bridge code. Merge that change first.
 
 ## Migration Plan and rollback
@@ -127,11 +127,11 @@ None that change specs or tasks. Choices below are for Igor.
 2. **Unlisted tools: prefix class for `memory_`, explicit list for other extensions.** Recommend this, with the parity tests, so new ai-memory tools work without a bridge release.
 3. **Stage switch in config (request field), not code.** Recommend config, so rollback needs a restart and no deploy.
 4. **Audit: separate enforcement file plus a script, not a new CLI subcommand.** Recommend this to keep the CLI surface unchanged.
-5. **Chat `aurelia telegram react`.** Recommend adding that exact command shape to the allowlist before stage 2, so reactions keep working. Otherwise stage 2 breaks them.
+5. **Chat `aurelia telegram react`.** Allow only the exact granted form in both stages.
 6. **Chat `mcp` proxy stays allowed for any configured server, recorded by server name.** Recommend keeping it and making a per-server allowlist a separate change.
 7. **Recursive Grep content exposure: defer.** Recommend deferring; a bounded tree scan is more complexity than this change should carry.
 8. **Credential directories to add: `.aws`, `.gnupg`, `.netrc`, `.kube`.** Recommend adding them as a directory class. Leave `.npmrc` out for now, since projects may read it.
 
 ## Decisions recorded
 
-Igor approved the plan with these choices: hard rules block under `warn`; the stage switch is config (`security.soft_rules_enforced`), not code; the audit summary is a script, not a CLI subcommand; the other recommendations above are accepted; `aurelia telegram react` is allowed in stage 1 (D5); stage 2 needs the allowlist review in the migration plan.
+Igor approved the plan with these choices: hard rules block under `warn`; the stage switch is config (`security.soft_rules_enforced`), not code; the audit summary is a script, not a CLI subcommand; the other recommendations above are accepted; the exact `aurelia telegram react` form is allowed in both stages (D5); stage 2 needs the allowlist review in the migration plan.
