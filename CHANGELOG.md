@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.1] - 2026-12-28
+
+### Fixed
+- **Cron:** Approved working directories that are temporarily unavailable no longer lose the human approval grant or fall back to reduced permissions. Transient system errors defer the occurrence and keep the grant; definitive failures revoke the grant and require a new review. Due jobs are paged so deferred occurrences cannot starve healthy jobs.
+
 ## [0.73.0] - 2026-12-28
 
 ### Changed
