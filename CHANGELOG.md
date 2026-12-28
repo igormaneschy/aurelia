@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.0] - 2026-12-28
+
+### Changed
+- **Deployment:** Harden NAS deployments with atomic binary swaps,
+  consistent backups, health checks, and guarded manual rollback.
+
 ## [0.72.1] - 2026-12-27
 
 ### Changed

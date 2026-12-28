@@ -1032,4 +1032,70 @@ Operational notes:
   `docs/pi-sdk-api-validation.md`.
 - The STT key gap from section 19 remains resolved.
 
+## Deploy e rollback endurecidos (change harden-nas-deploy)
 
+Estado em 28/12/2026: **utilitário instalado e `RENAME_EXCHANGE` comprovado no NAS** (Linux 6.18.15,
+ext4, mount ID 995). O comando `probe` trocou e restaurou os dois arquivos de teste. O daemon permaneceu
+em execução durante a sonda. O primeiro deploy (`20261228T143852Z-bf6b39f7`) trocou o binário e
+reiniciou o serviço. A checagem inicial comparou o SHA do wrapper `ai-jail` com o do daemon e registrou
+`unhealthy` (saída 77). Após aprovação de Igor, em 28/12/2026 às 14:48:34 UTC, a verificação corrigida
+confirmou a saúde na mesma invocação. O registro `state/20261228T143852Z-bf6b39f7.3-revalidated.json`
+liberou o próximo deploy. O SHA do registro `2-unhealthy` original permaneceu inalterado.
+
+Em caso de falso alerta, a revalidação exige decisão explícita do operador, lock exclusivo, serviço
+ocioso e nova conferência de saúde, hashes, backup e contagens. O registro adicional conserva todos os
+campos do original, troca `state` para `healthy` e acrescenta `revalidated_at` e `revalidated_invocation`.
+O leitor recusa a revalidação se o original faltar, se houver outro resultado final ou se os dados
+do deploy divergirem. A verificação atual do alvo e do backup continua obrigatória.
+
+O utilitário fica em `/home/<usuario>/backups/aurelia-deploy/bin/aurelia-swap`. Use esse caminho
+absoluto nos comandos abaixo. `prepare` é executado uma única vez. Após reboot, confirme que `a` e `b`
+continuam sendo arquivos regulares distintos com os conteúdos originais e execute apenas `probe`.
+
+- **`make deploy`** (mesma assinatura). Uma única sessão SSH carrega o script como argumento base64 e
+  deixa o stdin livre. O shell remoto tem limite de 300 segundos, o cliente de 330 (`timeout` em ambos).
+  Antes de `READY`, o remoto obtém o lock, verifica as origens obrigatórias, reconcilia o último
+  manifest, confere o mount e consulta runs e cron via SQLite em modo de leitura. Só então recebe o
+  binário. Após o upload, confere hashes, repete as consultas, faz os backups e verifica integridade e
+  contagens. `aurelia-swap check` valida a prova e os hashes antes do manifest pendente. Seguem troca,
+  restart e verificação de saúde. Falha de saúde exige avaliação do operador.
+- **Saúde:** `is-active` = `active`; `NRestarts=0`; `InvocationID` diferente da anterior. Confere o
+  executável do daemon pelo inode instalado e pelo SHA de `/proc/<pid>/exe`. Quando o `MainPID` é
+  `/usr/local/bin/ai-jail`, o wrapper e um único processo executando o binário instalado devem constar
+  do mesmo cgroup da unit. Também exige a versão exata e o marcador do bridge no
+  journal da invocação atual com `--since @<epoch UTC>`. Como o serviço é `Type=simple`, o script
+  aguarda o marcador por até 15 intervalos de um segundo e reconfirma a invocação, o estado e
+  `NRestarts`. `debug metrics` não é usado.
+- **Bancos:** `~/.aurelia/data/`. Entram no backup `cron.db`, `runlog.db` e `project_bindings.db`;
+  `continuity.db` só se existir, nunca criado.
+- **Sonda (operação explícita do operador, nunca chamada por deploy ou rollback):**
+  1. `aurelia-swap prepare /home/<usuario>/backups/aurelia-deploy/probe /home/<usuario>/backups/aurelia-deploy/probe/a /home/<usuario>/backups/aurelia-deploy/probe/b`
+  2. `aurelia-swap probe /home/<usuario>/backups/aurelia-deploy/probe /home/<usuario>/backups/aurelia-deploy/probe/a /home/<usuario>/backups/aurelia-deploy/probe/b`
+  A prova fica em `probe/proof-<boot_id>.json` e vale só para o boot atual. Depois de reiniciar o
+  NAS, repita a sonda. A pasta de prova não pode ser a pasta do slot nem a do binário.
+  Sem prova válida, o swap sai com código 9 (ausente) ou 10 (inválida); sonda que falha depois da
+  primeira troca sai com 11 e não grava prova.
+- **`make rollback-nas ROLLBACK_DIR=/home/<usuario>/backups/aurelia-deploy/<deploy-id>`:** rollback só do
+  binário, com a mesma sonda. Ele preserva o binário que falhou em `<backup-dir>/failed-<id>` antes da
+  troca. Não restaura bancos. Exige o backup do deploy correspondente ao último estado
+  confirmado ou reconciliado. A execução é uma decisão manual, inclusive para voltar ao legado.
+- **Interrupção:** deploy e rollback comparam o alvo e o slot com os dois hashes do manifest pendente.
+  Se a troca ocorreu, conferem a saúde e, para deploy, as contagens em relação ao backup. Com o serviço
+  ocioso, registram o resultado em `state/reconciled-<novo-id>.json` e preservam o manifest original.
+  Se a troca não ocorreu, um deploy pode ser repetido; um rollback interrompido antes da troca requer
+  nova solicitação manual com o backup original. Hashes idênticos ou incompatíveis exigem inspeção.
+  O primeiro manifest identifica o estado anterior como `legado-sem-historico`. IDs novos devem ser
+  posteriores ao último manifest; caso contrário confira o relógio e repita em outro segundo.
+- **Sem remoção remota.** Staging em `/tmp`, slot, backups e leftovers permanecem e são listados com
+  caminho absoluto para decisão de Igor. Resíduo de slot ou staging sem manifest bloqueia o próximo
+  deploy até essa decisão. Compare os caminhos reportados com o manifest, o SHA do alvo e o backup
+  independente. Em caso de dúvida, preserve todos os arquivos. Só retire um resíduo sem manifest após
+  confirmar que a troca não ocorreu e obter autorização de Igor para aquele caminho absoluto.
+- O manifest grava a versão anterior obtida com `aurelia version`. Formato confirmado: `Aurelia v0.72.1`.
+- Testes locais: `sh scripts/deploy-nas_test.sh` (fakes de ssh, flock, cat, sqlite3, systemctl,
+  journalctl, findmnt, sha256sum, date/od e swap; o fake de ssh recusa qualquer host que não seja
+  `sandbox-nas-test`; os testes de queda usam `fcntl.flock` via Python 3). Utilitário: `go test ./internal/nasswap/ ./cmd/aurelia-swap/`.
+- `scripts/deploy-guard.sh` continua fora do fluxo de deploy.
+- Riscos residuais: janela entre a última leitura e o restart; invalidação da prova após reboot ou troca
+  do utilitário; outro processo com permissão de escrita pode alterar arquivos entre a
+  conferência dos hashes e a troca. O lock coordena somente os scripts de deploy e rollback.
