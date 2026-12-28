@@ -115,4 +115,4 @@ Pré-condições para o deploy: seções 1–4 aprovadas; suporte RENAME_EXCHANG
 
 - [x] 7.1 Dependência sinalizada no roadmap antes da validação live do A1 (feito no planejamento). — comprovado: link em .specs/project/ROADMAP.md:50 (pré-requisito antes da validação live do A1).
 - [x] 7.2 Versão e `CHANGELOG.md` somente com proposta e aprovação de Igor. — v0.73.0 aprovada em 28/12/2026.
-- [ ] 7.3 Sincronização e arquivamento fora desta fase.
+- [x] 7.3 Sincronização de `nas-deploy-safety` e arquivamento após a publicação da v0.73.0.
