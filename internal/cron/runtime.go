@@ -42,6 +42,8 @@ type BridgeCronRuntime struct {
 	secCfg          *security.SecurityConfig
 	mcpConfigPath   string
 	verifyApproval  approvalVerifier
+	approvals       *SQLiteCronStore
+	checkCwd        func(string) (string, error)
 }
 
 // AgentRegistry resolves agent definitions by name.
@@ -69,6 +71,7 @@ func NewBridgeCronRuntime(
 		persona:         p,
 		defaultProvider: defaultProvider,
 		defaultModel:    defaultModel,
+		checkCwd:        validateCronCwd,
 	}
 	if b != nil {
 		r.execute = b.ExecuteSync
@@ -85,6 +88,7 @@ func (r *BridgeCronRuntime) SetDelivery(fn DeliveryFunc) {
 // SetApprovalStore configures verification of a reviewed job and request.
 // Without a store cron execution stays blocked.
 func (r *BridgeCronRuntime) SetApprovalStore(store *SQLiteCronStore) {
+	r.approvals = store
 	if store == nil {
 		r.verifyApproval = nil
 		return
@@ -212,7 +216,7 @@ func validateCronCwd(raw string) (string, error) {
 // rewrites a successful run as failed.
 func (r *BridgeCronRuntime) ExecuteJob(ctx context.Context, job CronJob) (*ExecutionResult, error) {
 	result, runErr := r.runJob(ctx, job)
-	if errors.Is(runErr, ErrApprovalRequired) {
+	if occurrenceDeferred(runErr) {
 		return result, runErr
 	}
 	deliveryStatus, deliveryErr := r.deliverResult(ctx, job, result, runErr)
@@ -259,6 +263,13 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 		}
 	}
 	request, err := r.prepareJobRequest(ctx, job)
+	if errors.Is(err, ErrCwdUnavailable) {
+		log.Printf("cron: job=%s occurrence deferred: %v", job.ID, err)
+		return nil, err
+	}
+	if errors.Is(err, errApprovedCwdDefinitive) {
+		return nil, r.revokeAfterCwdFailure(ctx, job, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +303,20 @@ func (r *BridgeCronRuntime) runJob(ctx context.Context, job CronJob) (*Execution
 		result.OutputTokens = ev.ExecutionMetrics.OutputTokens
 	}
 	return result, nil
+}
+
+// revokeAfterCwdFailure revokes the grant after a definitive approved-cwd
+// failure. It always reports ErrApprovalRequired, so the job waits for a new
+// human review and the occurrence stays unconsumed.
+func (r *BridgeCronRuntime) revokeAfterCwdFailure(ctx context.Context, job CronJob, cause error) error {
+	log.Printf("cron: job=%s approved cwd unusable, revoking grant: %v", job.ID, cause)
+	if r.approvals == nil {
+		return ErrApprovalRequired
+	}
+	if err := r.approvals.revokeApprovedCwdGrant(ctx, job); err != nil {
+		return fmt.Errorf("%w: %w", ErrApprovalRequired, err)
+	}
+	return ErrApprovalRequired
 }
 
 func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) (bridge.Request, error) {
@@ -372,25 +397,19 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 		cwdAllowsExecution = true
 	}
 
-	// Validate the resolved cwd at execution time. This does I/O (os.Stat)
-	// on every run — a deliberate tradeoff. If the directory is on a
-	// temporarily unavailable mount, the job silently falls back to
-	// observe/read_only (no filesystem tools) instead of failing.
-	// A run_log event or Telegram notification on cwd validation failure
-	// could improve observability, but the current conservative fallback
-	// is safe: it never executes with a broken cwd.
+	// Validate every non-empty effective cwd at execution time (os.Stat on each
+	// run, a deliberate tradeoff). The request carries the validated path, so the
+	// policy hash binds it. A failure never degrades to a request without cwd: a
+	// transient one defers the occurrence and a definitive one revokes the grant
+	// (see runJob). Jobs without an effective cwd are unaffected.
 	if cwd != "" {
-		validated, validateErr := validateCronCwd(cwd)
+		validated, validateErr := r.checkCwd(cwd)
 		if validateErr != nil {
-			log.Printf("cron: job=%s cwd_source=%s invalid cwd: %v", job.ID, cwdSource, validateErr)
-			cwd = ""
-			opts.Cwd = ""
-			cwdAllowsExecution = false
-		} else {
-			cwd = validated
-			opts.Cwd = validated
-			log.Printf("cron: job=%s using cwd=%q source=%s", job.ID, cwd, cwdSource)
+			return bridge.Request{}, classifyApprovedCwdError(validateErr)
 		}
+		cwd = validated
+		opts.Cwd = validated
+		log.Printf("cron: job=%s using cwd=%q source=%s", job.ID, cwd, cwdSource)
 	}
 
 	// Determine effective capability profile for cron execution.

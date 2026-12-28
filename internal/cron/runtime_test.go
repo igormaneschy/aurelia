@@ -385,7 +385,10 @@ func TestBridgeCronRuntime_UsesExplicitJobCwd(t *testing.T) {
 	}
 }
 
-func TestBridgeCronRuntime_InvalidLongCwdFallsBackSafely(t *testing.T) {
+// TestBridgeCronRuntime_InvalidLongCwdFailsClosed pins that an invalid cwd on a
+// job never degrades to a read-only request: dispatch stops before the bridge
+// and reports that a new human review is required.
+func TestBridgeCronRuntime_InvalidLongCwdFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	executor := &fakeBridgeExecutor{result: &bridge.Event{Type: "result", Content: "ok"}}
@@ -393,24 +396,16 @@ func TestBridgeCronRuntime_InvalidLongCwdFallsBackSafely(t *testing.T) {
 	persona := &fakePersona{prompt: "base"}
 	runtime := testBridgeCronRuntime(executor, registry, persona, "", "")
 
-	// Invalid cwd → validateCronCwd fails → cwd stripped → no agent present.
-	// Fallback chain: observe (no tools) → empty tools stripped → nil slice
-	// → final guard injects [Glob, LS] + read_only profile.
-	// This ensures a broken cwd never silently grants filesystem access.
 	_, err := runtime.ExecuteJob(context.Background(), CronJob{
 		ID:     "job-long-cwd",
 		Cwd:    "/tmp/" + strings.Repeat("x", maxCronCwdChars+1),
 		Prompt: "Run: python report.py",
 	})
-	if err != nil {
-		t.Fatalf("ExecuteJob() error = %v", err)
+	if !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("ExecuteJob() error = %v, want approval required", err)
 	}
-
-	if executor.lastReq.Options.Cwd != "" {
-		t.Fatalf("Options.Cwd = %q, want empty for invalid long cwd", executor.lastReq.Options.Cwd)
-	}
-	if executor.lastReq.Options.Security.Profile != "read_only" {
-		t.Fatalf("Security.Profile = %q, want read_only fallback", executor.lastReq.Options.Security.Profile)
+	if executor.lastReq.Command != "" {
+		t.Fatalf("invalid cwd reached the bridge with request %+v", executor.lastReq)
 	}
 }
 

@@ -22,6 +22,10 @@ O requisito vigente `cron-runtime-resilience` ("Invalid approved cwd fails close
 
 **BREAKING**: jobs que hoje executam com fallback read_only deixam de executar durante a indisponibilidade do diretório aprovado.
 
+- Fila justa (M1): cada tick examina no máximo 50 jobs vencidos, em ordem `(next_run_at, id)`, com cursor em memória que avança por página. Um job saudável atrás de adiados é despachado em no máximo `ceil(N/50)+1` ticks. Adiados não são consumidos, reagendados nem repetidos no mesmo tick.
+- Errnos transitórios adicionais (M2): `EMFILE`, `ENFILE`, `EINTR`, `EAGAIN`, `ENOMEM`. `ENOENT`, `EACCES`, `EPERM`, `EROFS` e erros desconhecidos continuam definitivos.
+- Não aceita: M3 (`os.Stat` bloqueante, preexistente) e M4 (log sanitizado não é aviso ao dono nem `run_log`). Ambos seguem registrados como limitações.
+
 ## Capabilities
 
 ### New Capabilities
@@ -37,6 +41,8 @@ Nenhuma.
 
 - Dono: `internal/cron` (`runtime.go`, `scheduler.go`, `approval_store.go`, `approval_request.go`, `approval_review.go` para o caminho de revogação existente).
 - Extração permitida: `internal/cron/cwd_dispatch.go` para classificar o erro de cwd. Não tocar `bridge/`, `internal/security/` nem `scripts/`.
+
+- Dono adicional da fila: `internal/cron/due_cursor.go` (cursor e paginação do scheduler) e `internal/cron/store_due.go` (consulta por keyset). `ListDueJobs` mantém o contrato.
 
 ## Invariantes
 

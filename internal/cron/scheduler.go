@@ -24,6 +24,8 @@ type Scheduler struct {
 	config  SchedulerConfig
 	running sync.Map // jobID → struct{} to prevent concurrent execution
 	done    chan struct{}
+	dueMu   sync.Mutex
+	cursor  *dueCursor
 }
 
 // NewScheduler creates a cron scheduler.
@@ -56,7 +58,7 @@ func NewScheduler(store Store, runtime Runtime, clock Clock, config SchedulerCon
 // SchedulerConfig.Concurrency jobs running at once.
 func (s *Scheduler) RunDueJobs(ctx context.Context) (int, error) {
 	now := s.clock.Now().UTC()
-	jobs, err := s.store.ListDueJobs(ctx, now, 50)
+	jobs, err := s.listDuePage(ctx, now)
 	if err != nil {
 		return 0, err
 	}
@@ -165,7 +167,7 @@ func (s *Scheduler) runSingleJob(ctx context.Context, now time.Time, job CronJob
 	jobCtx, jobCancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer jobCancel()
 	result, runErr := s.runtime.ExecuteJob(jobCtx, job)
-	if errors.Is(runErr, ErrApprovalRequired) {
+	if occurrenceDeferred(runErr) {
 		if err := s.store.DeleteExecution(ctx, exec.ID); err != nil {
 			slog.Error("cron.scheduler: failed to remove provisional execution", "job_id", job.ID, "error", err)
 		}

@@ -307,27 +307,3 @@ func (s *SQLiteCronStore) ResumeJobByOwnerAndID(ctx context.Context, ownerUserID
 	job.Active = true
 	return s.UpdateJob(ctx, *job)
 }
-
-func (s *SQLiteCronStore) ListDueJobs(ctx context.Context, now time.Time, limit int) ([]CronJob, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, owner_user_id, target_chat_id, target_thread_id, cwd, agent_name, timezone, schedule_type, cron_expr, run_at, prompt, mcp_servers, allow_memory_admin, active,
-		       last_run_at, next_run_at, last_status, last_error, created_at, updated_at,
-		       definition_revision,
-		       COALESCE((SELECT revision FROM cron_job_review_versions WHERE job_id = cron_jobs.id), -1),
-		       EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = cron_jobs.id)
-		FROM cron_jobs
-		WHERE active = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-		AND EXISTS (SELECT 1 FROM cron_job_approvals a WHERE a.job_id = cron_jobs.id)
-		ORDER BY next_run_at ASC, id ASC
-		LIMIT ?
-	`, now.UTC(), limit)
-	if err != nil {
-		return nil, fmt.Errorf("list due cron jobs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	return scanCronJobs(rows)
-}
