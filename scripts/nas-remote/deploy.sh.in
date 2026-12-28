@@ -1,0 +1,63 @@
+# --- deploy session: checks, then READY, then the payload on this same stdin ---
+lock_session
+[ -f '@BINDINGS_DB@' ] || die 72 "backup source is missing: @BINDINGS_DB@"
+classify_target
+case "$M_STATE" in
+unhealthy) die 73 "last operation is not healthy: operator decision required; incerto" ;;
+not-exchanged)
+	case "$M_BACKUP" in */failed-*) die 73 "interrupted rollback: operator decision required" ;; esac ;;
+esac
+check_order
+check_same_mount
+read_evidence
+printf 'READY\n'
+# The client closes its READY reader immediately. Utility success output goes to stderr.
+exec 1>&2
+printf 'nas-deploy: staging @STAGE_DIR@ slot @SLOT@ backup @BKID@\n'
+mkdir -m 700 -- '@STAGE_DIR@' || die 75 "staging directory already exists"
+head -c @SIZE@ >'@STAGING@' || die 75 "upload failed or truncated; staging left at @STAGING@"
+[ "$(sha_file '@STAGING@')" = '@NEW_SHA@' ] || die 75 "staged SHA differs from the local binary; staging left at @STAGING@"
+read_evidence
+mkdir -p -- '@STATE@' '@SLOT_DIR@'
+[ ! -e '@SLOT@' ] || die 75 "slot path already exists"
+cat '@STAGING@' >'@SLOT@' || die 75 "slot copy failed"
+chmod 755 '@SLOT@'
+[ "$(sha_file '@SLOT@')" = '@NEW_SHA@' ] || die 75 "slot SHA differs from the staged binary"
+mkdir -m 700 -- '@BKID@' || die 75 "backup directory already exists"
+cat '@BIN@' >'@BKID@/aurelia.previous' || die 75 "independent backup failed"
+chmod 755 '@BKID@/aurelia.previous'
+[ "$(sha_file '@BKID@/aurelia.previous')" = "$TARGET_SHA" ] || die 75 "independent backup SHA differs"
+backup_db '@CRON_DB@' '@BKID@/cron.db'
+backup_db '@RUNLOG_DB@' '@BKID@/runlog.db'
+backup_db '@BINDINGS_DB@' '@BKID@/project_bindings.db'
+if [ -f '@CONT_DB@' ]; then
+	backup_db '@CONT_DB@' '@BKID@/continuity.db'
+else
+	printf 'nas-deploy: optional continuity.db is absent; not created\n' >&2
+fi
+live=$(cron_counts '@CRON_DB@')
+[ "$(cron_counts '@BKID@/cron.db')" = "$live" ] || die 75 "backup copy counts differ from the live database"
+read_evidence
+printf 'nas-deploy: counts before swap %s\n' "$live" >&2
+INV=$(read_invocation) || die 73 "invalid invocation before restart"
+EPOCH=$(date -u +%s)
+W_PREV_VERSION=$(version_token '@BIN@')
+[ -n "$W_PREV_VERSION" ] || die 73 "cannot read the previous binary version"
+W_INSTALLED='@NEW_SHA@'; W_PREVIOUS="$TARGET_SHA"; W_BACKUP='@BKID@/aurelia.previous'; W_BACKUP_SHA="$TARGET_SHA"
+W_VERSION='@VERSION@'; W_INV="$INV"; W_EPOCH="$EPOCH"
+'@SWAP@' check '@SLOT@' '@BIN@' '@NEW_SHA@' "$TARGET_SHA" --probe-dir '@PROBE_DIR@' || die 76 "probe proof rejected; nothing was exchanged"
+write_manifest '@STATE@/@ID@.1-pending.json' installed-pending-health
+'@SWAP@' swap '@SLOT@' '@BIN@' '@NEW_SHA@' "$TARGET_SHA" --probe-dir '@PROBE_DIR@' || die 76 "swap refused or failed; the pending manifest records the state"
+[ "$(sha_file '@BIN@')" = '@NEW_SHA@' ] && [ "$(sha_file '@SLOT@')" = "$TARGET_SHA" ] || die 78 "post-swap SHA mismatch; no automatic rollback"
+systemctl --user restart aurelia.service || die 77 "restart failed; no automatic rollback"
+healthy=no
+if health_check '@NEW_SHA@' '@VERSION@' "$INV" "$EPOCH"; then healthy=yes; fi
+after=$(cron_counts '@CRON_DB@') || after=unavailable
+printf 'nas-deploy: counts after restart %s\n' "$after" >&2
+if [ "$healthy" = yes ] && [ "$after" = "$live" ]; then
+	write_manifest '@STATE@/@ID@.2-healthy.json' healthy
+	printf 'nas-deploy: aurelia.service healthy; previous binary kept at @BKID@/aurelia.previous\n' >&2
+else
+	write_manifest '@STATE@/@ID@.2-unhealthy.json' unhealthy
+	die 77 "unhealthy after restart or counts diverged; no automatic rollback"
+fi
