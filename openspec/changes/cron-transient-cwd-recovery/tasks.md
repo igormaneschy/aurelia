@@ -34,7 +34,7 @@
 - [x] 7.1 `go test ./internal/cron/... -short` (sem skips), `go test -race` e `go vet ./internal/cron/...` verdes.
 - [x] 7.2 `go build ./...` verde.
 - [x] 7.3 `self-review` sobre o diff final, com métricas antes/depois registradas (ver relatório).
-- [ ] 7.4 Deploy NAS e validação ao vivo conforme `AGENTS.md`, somente após aprovação de promoção. Não executado.
+- [x] 7.4 Deploy NAS e validação ao vivo conforme `AGENTS.md`, somente após aprovação de promoção. — 2026-12-28 15:41 UTC, deploy `20261228T154113Z-48d38ed8` pelo fluxo endurecido (`harden-nas-deploy`): troca atômica e restart executados; saúde `healthy` (serviço `active`, `NRestarts=0`, binário/SHA conferidos, `Aurelia v0.73.0`, marcador `bridge started — waiting for commands on stdin` no journal); contagens antes/depois `jobs=7 approvals=5` preservadas; sem rollback. O errno transitório real segue não reproduzível neste ambiente e permanece coberto por testes sintéticos do pacote; a validação live cobre deploy, saúde do daemon, startup do scheduler e preservação de jobs/grants.
 ## 8. Fila justa e classificação ampliada (revisão pós-A1)
 
 - [x] 8.1 Testes de fila com SQLite real: saudável atrás de 50 e de 120 adiados, wrap sem repetição no tick, recuperação sem duplicar, ticks concorrentes sob `-race` (`cwd_fairness_test.go`).
