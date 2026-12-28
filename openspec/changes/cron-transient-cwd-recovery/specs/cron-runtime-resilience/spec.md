@@ -23,3 +23,16 @@ Somente quando a falha do cwd aprovado for classificada como transitória por er
 #### Scenario: Definitive or unknown failure revokes
 - **WHEN** a falha do cwd é definitiva ou não está classificada como transitória
 - **THEN** o grant é revogado, o job permanece pendente e nenhuma execução ocorre
+## ADDED Requirements
+
+### Requirement: Deferred due jobs do not starve the queue
+
+O runtime SHALL examinar no máximo 50 jobs vencidos por tick, em ordem determinística `(next_run_at, id)`, usando paginação por cursor sem `OFFSET`. Um job vencido e saudável SHALL ser despachado em no máximo `ceil(N/50)+1` ticks, sendo N o número de ocorrências adiadas à sua frente. Cada ocorrência SHALL ser examinada no máximo uma vez por tick. Adiamento SHALL NOT consumir, reagendar ou repetir ocorrências.
+
+#### Scenario: Healthy job behind deferred occurrences
+- **WHEN** 120 ocorrências adiadas por cwd transitório estão à frente de um job saudável
+- **THEN** o job saudável é despachado no terceiro tick, e nenhuma ocorrência adiada é consumida
+
+#### Scenario: Recovery does not duplicate
+- **WHEN** o cwd volta a ficar disponível para uma fila de ocorrências adiadas
+- **THEN** cada ocorrência executa exatamente uma vez, e ticks seguintes não executam nada de novo
