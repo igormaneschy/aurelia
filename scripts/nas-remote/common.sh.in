@@ -1,0 +1,228 @@
+# --- shared remote helpers (rendered locally; @PLACEHOLDERS@ are literal values) ---
+set -eu
+set -C
+export LC_ALL=C
+umask 077
+die() { printf 'nas-deploy: %s\n' "$2" >&2; exit "$1"; }
+sha_file() { sha256sum "$1" | cut -d' ' -f1; }
+lock_session() {
+	command -v flock >/dev/null 2>&1 || die 71 "flock is missing; refusing before any write"
+	command -v jq >/dev/null 2>&1 || die 71 "jq is missing; refusing before any write"
+	exec 9>>'@LOCK@' || die 70 "cannot open the lock file"
+	flock -n 9 || die 70 "another deploy or rollback holds the lock"
+}
+# db_count <db> <sql>: read-only. A missing file, failed query or non-numeric result stops the run.
+db_count() {
+	[ -f "$1" ] || die 72 "evidence database is missing: $1"
+	n=$(sqlite3 -readonly "$1" "$2" 2>/dev/null) || die 72 "evidence query failed"
+	case "$n" in '' | *[!0-9]*) die 72 "evidence count is not numeric" ;; esac
+	printf '%s\n' "$n"
+}
+# read_evidence: no run and no cron execution may be active; checked before READY and again
+# after the upload, and before the swap.
+read_evidence() {
+	runs=$(db_count '@RUNLOG_DB@' "SELECT COUNT(*) FROM run_journal WHERE status = 'running';")
+	[ "$runs" = 0 ] || die 72 "$runs run(s) running; refusing"
+	cron=$(db_count '@CRON_DB@' "SELECT COUNT(*) FROM cron_executions WHERE status = 'running';")
+	[ "$cron" = 0 ] || die 72 "$cron cron execution(s) running; refusing"
+}
+# cron_counts <db>: job and approval counts of one database, read-only.
+cron_counts() {
+	jobs=$(db_count "$1" 'SELECT COUNT(*) FROM cron_jobs;') || return 1
+	approvals=$(db_count "$1" 'SELECT COUNT(*) FROM cron_job_approvals;') || return 1
+	printf 'jobs=%s approvals=%s\n' "$jobs" "$approvals"
+}
+# existing_ancestor <path>: the nearest existing directory, so mount checks run before any mkdir.
+existing_ancestor() {
+	p=$1
+	while [ ! -e "$p" ]; do p=${p%/*}; done
+	printf '%s\n' "${p:-/}"
+}
+check_same_mount() {
+	slot_mount=$(findmnt -n -o ID -T "$(existing_ancestor '@SLOT_DIR@')" 2>/dev/null) || die 74 "cannot read the slot mount id"
+	target_mount=$(findmnt -n -o ID -T "$(existing_ancestor '@BIN@')" 2>/dev/null) || die 74 "cannot read the target mount id"
+	[ -n "$slot_mount" ] && [ "$slot_mount" = "$target_mount" ] || die 74 "slot and target are on different mounts"
+}
+# Only an exact operation id accounts for a retained slot or staging directory.
+check_residue() {
+	for item in '@SLOT_DIR@'/aurelia.slot-* '@TMP@'/aurelia-deploy-*; do
+		[ -e "$item" ] || [ -L "$item" ] || continue
+		printf 'nas-deploy: retained %s\n' "$item" >&2
+		case "$item" in
+		'@SLOT_DIR@'/*) id=${item##*/aurelia.slot-} ;;
+		*) id=${item##*/aurelia-deploy-} ;;
+		esac
+		printf '%s\n' "$id" | grep -Eq '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$' &&
+			[ -f "@STATE@/$id.1-pending.json" ] || die 73 "residue without a manifest: $item; incerto"
+	done
+}
+latest_manifest() { ls -1 '@STATE@' 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}[.]' | sort | tail -n 1; }
+# A manifest is trusted only when every field is present and well formed and the id matches its file name.
+MANIFEST_RULES='type == "object" and .id == $id and (.state | IN("installed-pending-health", "healthy", "unhealthy")) and (.installed_sha256 | test("^[0-9a-f]{64}$")) and (.previous_sha256 | test("^[0-9a-f]{64}$")) and (.backup_sha256 | test("^[0-9a-f]{64}$")) and (.backup_path | type == "string") and (.installed_version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and (.previous_version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and (.invocation_before | test("^[0-9a-f]{32}$")) and (.restart_epoch | test("^[0-9]+$"))'
+# An operator-approved revalidation may only change the health verdict.
+# Keep the original file authoritative for every deploy and rollback field.
+check_revalidation() {
+	original="@STATE@/$2.2-unhealthy.json"
+	[ -f "$original" ] && [ ! -L "$original" ] && [ ! -L "$1" ] || return 1
+	[ ! -e "@STATE@/$2.2-healthy.json" ] || return 1
+	jq -e --slurpfile old "$original" '
+		($old | length) == 1 and $old[0].state == "unhealthy" and
+		(.revalidated_invocation | test("^[0-9a-f]{32}$")) and
+		.revalidated_invocation != .invocation_before and
+		(.revalidated_at | fromdateiso8601) >= (.restart_epoch | tonumber) and
+		(del(.revalidated_at, .revalidated_invocation) | .state = "unhealthy") == $old[0]
+	' "$1" >/dev/null 2>&1
+}
+# read_manifest <file> <expected-id>: sets M_* only for a strictly valid manifest.
+read_manifest() {
+	jq -se --arg id "$2" "length == 1 and (.[0] | $MANIFEST_RULES)" "$1" >/dev/null 2>&1 || return 1
+	fields=$(jq -r '[.state, .installed_sha256, .previous_sha256, .backup_path, .backup_sha256, .installed_version, .previous_version, .invocation_before, .restart_epoch, (.previous_state // "conhecido")] | @tsv' "$1") || return 1
+	tab=$(printf '\t')
+	IFS=$tab read -r M_STATE M_INSTALLED M_PREVIOUS M_BACKUP M_BACKUP_SHA M_VERSION M_PREV_VERSION M_INV M_EPOCH M_ORIGIN <<EOF
+$fields
+EOF
+	case "$M_ORIGIN" in conhecido | legado-sem-historico) ;; *) return 1 ;; esac
+	case "${1##*/}:$M_STATE" in
+	"$2.1-pending.json:installed-pending-health" | "$2.2-healthy.json:healthy" | "$2.2-unhealthy.json:unhealthy") ;;
+	"$2.3-revalidated.json:healthy") check_revalidation "$1" "$2" ;;
+	*) return 1 ;;
+	esac
+}
+# check_manifest_backup <path> <backup-sha> <previous-sha>: the backup must be the binary that was replaced.
+check_manifest_backup() {
+	case "$1" in
+	'@BK@'/*) printf '%s\n' "${1#@BK@/}" | grep -Eq '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(aurelia[.]previous|failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})$' || die 73 "invalid backup path: incerto" ;;
+	*) die 73 "manifest backup path is outside the backup root" ;;
+	esac
+	[ "$2" = "$3" ] || die 73 "manifest backup SHA differs from the previous SHA: incerto"
+	[ -f "$1" ] && [ "$(sha_file "$1")" = "$2" ] || die 73 "backup missing or SHA differs from the manifest: incerto"
+}
+# version_has <binary> <version>: the exact version must appear as a whole token.
+version_has() {
+	v=$(printf '%s' "$2" | sed 's/\./\\./g')
+	"$1" version 2>/dev/null | grep -Eq "(^|[^0-9.])${v}([^0-9.]|\$)"
+}
+version_token() { "$1" version 2>/dev/null | grep -Eo '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1; }
+# Type=simple can report active while the bridge is still starting. Only
+# retry the read, and never accept a marker from a replacement invocation.
+wait_for_bridge() {
+	remaining=15
+	while ! journalctl --user -u aurelia.service "_SYSTEMD_INVOCATION_ID=$1" --since "@$2" --no-pager 2>/dev/null |
+		grep -qF 'bridge started — waiting for commands on stdin'; do
+		[ "$remaining" -gt 0 ] || return 1
+		remaining=$((remaining - 1))
+		sleep 1 || return 1
+	done
+	[ "$(read_invocation)" = "$1" ] &&
+		[ "$(systemctl --user is-active aurelia.service 2>/dev/null)" = active ] &&
+		[ "$(systemctl --user show -p NRestarts --value aurelia.service)" = 0 ]
+}
+# ai-jail is MainPID on the NAS. Only accept one process running the
+# installed inode in the same unit, and verify its live image separately.
+daemon_exe() {
+	main_pid=$(systemctl --user show -p MainPID --value aurelia.service) || return 1
+	case "$main_pid" in '' | *[!0-9]* | 0) return 1 ;; esac
+	main_exe="@ROOT@/proc/$main_pid/exe"
+	if [ "$main_exe" -ef '@BIN@' ]; then
+		printf '%s\n' "$main_exe"
+		return
+	fi
+	[ "$main_exe" -ef '@ROOT@/usr/local/bin/ai-jail' ] || return 1
+	group=$(systemctl --user show -p ControlGroup --value aurelia.service) || return 1
+	case "$group" in *..* | *[!A-Za-z0-9@_./-]*) return 1 ;; /*/aurelia.service) ;; *) return 1 ;; esac
+	found=; in_group=no
+	while IFS= read -r member; do
+		case "$member" in '' | *[!0-9]* | 0) return 1 ;; esac
+		if [ "$member" = "$main_pid" ]; then in_group=yes; fi
+		[ "@ROOT@/proc/$member/exe" -ef '@BIN@' ] || continue
+		[ -z "$found" ] || return 1
+		found="@ROOT@/proc/$member/exe"
+	done <"@ROOT@/sys/fs/cgroup$group/cgroup.procs" || return 1
+	[ "$in_group" = yes ] && [ -n "$found" ] || return 1
+	printf '%s\n' "$found"
+}
+# health_check <expected-sha> <expected-version> <invocation-before> <restart-epoch-utc>
+# Healthy only when: active, no automatic restarts, a new invocation, the running process is the
+# expected binary (daemon inode and SHA of /proc/<pid>/exe), the version matches, and the bridge marker was
+# logged by that invocation since the restart epoch.
+health_check() {
+	[ "$(systemctl --user is-active aurelia.service 2>/dev/null)" = active ] || return 1
+	[ "$(systemctl --user show -p NRestarts --value aurelia.service)" = 0 ] || return 1
+	inv=$(read_invocation) || return 1
+	[ -n "$inv" ] && [ "$inv" != "$3" ] || return 1
+	version_has '@BIN@' "$2" || return 1
+	wait_for_bridge "$inv" "$4" || return 1
+	exe=$(daemon_exe) || return 1
+	[ "$(sha_file "$exe")" = "$1" ] && [ "$(read_invocation)" = "$inv" ]
+}
+# write_manifest <file> <state>: exclusive creation (set -C) from the W_* values of this run.
+write_manifest() {
+	printf '{"id":"@ID@","state":"%s","installed_sha256":"%s","previous_sha256":"%s","backup_path":"%s","backup_sha256":"%s","installed_version":"%s","previous_version":"%s","invocation_before":"%s","restart_epoch":"%s","previous_state":"%s"}\n' \
+		"$2" "$W_INSTALLED" "$W_PREVIOUS" "$W_BACKUP" "$W_BACKUP_SHA" "$W_VERSION" "$W_PREV_VERSION" "$W_INV" "$W_EPOCH" "$PREVIOUS_STATE" >"$1" ||
+		die 75 "manifest $1 already exists or cannot be written"
+}
+backup_db() { # <existing-source> <new-destination>: consistent copy; never creates a missing source
+	[ -f "$1" ] || die 75 "backup source is missing: $1"
+	[ ! -e "$2" ] || die 75 "backup destination already exists: $2"
+	sqlite3 -readonly "$1" ".backup '$2'" || die 75 "sqlite backup failed"
+	[ "$(sqlite3 -readonly "$2" 'PRAGMA integrity_check;')" = ok ] || die 75 "integrity check failed for backup"
+}
+pending_healthy() {
+	health_check "$M_INSTALLED" "$M_VERSION" "$M_INV" "$M_EPOCH" || return 1
+	case "$M_BACKUP" in
+	*/failed-*) return 0 ;; # Binary-only rollback has no database backup.
+	esac
+	saved=$(cron_counts "${M_BACKUP%/*}/cron.db") || return 1
+	current=$(cron_counts '@CRON_DB@') || return 1
+	[ "$saved" = "$current" ]
+}
+read_invocation() {
+	invocation=$(systemctl --user show -p InvocationID --value aurelia.service) || return 1
+	case "$invocation" in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#invocation}" = 32 ] || return 1
+	printf '%s\n' "$invocation"
+}
+# Keep the interrupted manifest immutable. A separate receipt uses only a
+# locally rendered destination, even when the previous id came from disk.
+reconcile_pending() {
+	slot_sha=$(sha_file "@SLOT_DIR@/aurelia.slot-${latest%%.*}" 2>/dev/null || true)
+	[ "$M_INSTALLED" != "$M_PREVIOUS" ] || die 73 "identical hashes: ambiguous pending exchange; incerto"
+	if [ "$TARGET_SHA" = "$M_PREVIOUS" ] && [ "$slot_sha" = "$M_INSTALLED" ]; then
+		printf 'nas-deploy: interrupted swap did not happen; previous binary still installed\n' >&2
+		PREVIOUS_STATE=$M_ORIGIN
+		M_STATE=not-exchanged
+		return
+	fi
+	[ "$TARGET_SHA" = "$M_INSTALLED" ] && [ "$slot_sha" = "$M_PREVIOUS" ] ||
+		die 73 "interrupted swap pair is ambiguous: incerto"
+	M_STATE=unhealthy
+	if pending_healthy; then
+		M_STATE=healthy
+	fi
+	read_evidence
+	jq --arg state "$M_STATE" '.state = $state' "@STATE@/$latest" >'@STATE@/reconciled-@ID@.json' ||
+		die 75 "cannot record reconciliation"
+	printf 'nas-deploy: interrupted swap reconciled as %s\n' "$M_STATE" >&2
+}
+classify_target() {
+	check_residue
+	[ -f '@BIN@' ] || die 73 "target is missing; first install is refused"
+	TARGET_SHA=$(sha_file '@BIN@')
+	latest=$(latest_manifest)
+	PREVIOUS_STATE=legado-sem-historico
+	M_STATE=legacy
+	[ -n "$latest" ] || return 0
+	PREVIOUS_STATE=conhecido
+	read_manifest "@STATE@/$latest" "${latest%%.*}" || die 73 "manifest unreadable or invalid: incerto"
+	check_manifest_backup "$M_BACKUP" "$M_BACKUP_SHA" "$M_PREVIOUS"
+	if [ "$M_STATE" = installed-pending-health ]; then
+		reconcile_pending
+	else
+		[ "$TARGET_SHA" = "$M_INSTALLED" ] || die 73 "installed SHA differs from the manifest: incerto"
+	fi
+}
+# Manifest ids are sorted lexically. Clock skew or a same-second collision
+# must never hide a newer operation behind the previous manifest.
+check_order() {
+	[ -z "$latest" ] || [ '@ID@' \> "${latest%%.*}" ] || die 73 "deploy id is not newer than the latest manifest; check clock and retry"
+}

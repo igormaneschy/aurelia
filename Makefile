@@ -49,7 +49,7 @@ else
 -include $(HOME)/.aurelia/nas-tunnel.env
 endif
 
-.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy sign validate validate-full validate-tests
+.PHONY: help build test race vet lint sec cover check bridge sync-pi-sdk check-pi-sdk install tui tui-all install-tui install-desktop-rune desktop-clean install-path install-macos-nas-tunnel uninstall-macos-nas-tunnel deploy rollback-nas swap-linux sign validate validate-full validate-tests
 
 help:
 	@echo "Common targets:"
@@ -219,6 +219,18 @@ deploy:
 	mkdir -p "$(LINUX_BINARY_DIR)"
 	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$(LINUX_BINARY)" $(PKG)
 	@./scripts/deploy-nas.sh "$(LINUX_BINARY)" "$(NASH)" "$(NAS_USER)"
+
+# rollback-nas — manual binary rollback on the NAS. Never run by make deploy.
+# ROLLBACK_DIR must be the absolute backup dir <nas-home>/backups/aurelia-deploy/<deploy-id>.
+rollback-nas:
+	@test -n "$(ROLLBACK_DIR)" || { echo "usage: make rollback-nas ROLLBACK_DIR=/home/<nas-user>/backups/aurelia-deploy/<deploy-id>" >&2; exit 2; }
+	@chmod +x scripts/rollback-nas.sh
+	@./scripts/rollback-nas.sh "$(ROLLBACK_DIR)" "$(NASH)" "$(NAS_USER)"
+
+# swap-linux — builds the NAS atomic-swap utility (design D13). No target installs it on the NAS.
+swap-linux:
+	mkdir -p "$(LINUX_BINARY_DIR)"
+	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$(LINUX_BINARY_DIR)/aurelia-swap-linux-amd64" ./cmd/aurelia-swap
 
 CERT_NAME := Aurelia Dev
 KEYCHAIN_PATH := $(HOME)/Library/Keychains/aurelia-codesign.keychain-db

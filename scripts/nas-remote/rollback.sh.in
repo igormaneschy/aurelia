@@ -1,0 +1,44 @@
+# --- manual rollback: reconcile an interrupted session under the same lock ---
+lock_session
+classify_target
+if [ "$M_STATE" = not-exchanged ]; then
+	# A retry of a manual rollback must still match the original deploy.
+	[ "$M_BACKUP" = "@SRC@/failed-${latest%%.*}" ] || die 73 "cannot roll back a deploy that did not exchange"
+	source_manifest=$(ls -1 '@STATE@' | grep -E '^@SRCID@[.]2-(un)?healthy[.]json$' || true)
+	read_manifest "@STATE@/$source_manifest" '@SRCID@' || die 73 "original deploy manifest invalid: incerto"
+	check_manifest_backup "$M_BACKUP" "$M_BACKUP_SHA" "$M_PREVIOUS"
+	[ "$TARGET_SHA" = "$M_INSTALLED" ] || die 73 "target differs from original deploy: incerto"
+else
+	[ "${latest%%.*}" = '@SRCID@' ] || die 73 "latest manifest is not for this backup: incerto"
+fi
+[ "$M_BACKUP" = '@SRC@/aurelia.previous' ] || die 73 "manifest backup path does not match the given backup directory"
+check_order
+check_same_mount
+read_evidence
+'@SWAP@' check '@SRC@/aurelia.previous' '@BIN@' "$M_PREVIOUS" "$M_INSTALLED" --probe-dir '@PROBE_DIR@' || die 76 "probe proof rejected; nothing was exchanged"
+[ ! -e '@SRC@/failed-@ID@' ] || die 75 "failed-binary preservation path already exists"
+cat '@BIN@' >'@SRC@/failed-@ID@' || die 75 "could not preserve the failed binary"
+chmod 755 '@SRC@/failed-@ID@'
+[ "$(sha_file '@SRC@/failed-@ID@')" = "$M_INSTALLED" ] || die 75 "preserved copy SHA differs from the target"
+[ ! -e '@SLOT@' ] || die 75 "slot path already exists"
+mkdir -p -- '@SLOT_DIR@'
+cat '@SRC@/aurelia.previous' >'@SLOT@' || die 75 "slot copy failed"
+chmod 755 '@SLOT@'
+[ "$(sha_file '@SLOT@')" = "$M_PREVIOUS" ] || die 75 "slot SHA differs from the backup"
+read_evidence
+INV=$(read_invocation) || die 73 "invalid invocation before restart"
+EPOCH=$(date -u +%s)
+W_INSTALLED="$M_PREVIOUS"; W_PREVIOUS="$M_INSTALLED"; W_BACKUP='@SRC@/failed-@ID@'; W_BACKUP_SHA="$M_INSTALLED"
+W_VERSION="$M_PREV_VERSION"; W_PREV_VERSION="$M_VERSION"; W_INV="$INV"; W_EPOCH="$EPOCH"
+'@SWAP@' check '@SLOT@' '@BIN@' "$M_PREVIOUS" "$M_INSTALLED" --probe-dir '@PROBE_DIR@' || die 76 "probe proof rejected; nothing was exchanged"
+write_manifest '@STATE@/@ID@.1-pending.json' installed-pending-health
+'@SWAP@' swap '@SLOT@' '@BIN@' "$M_PREVIOUS" "$M_INSTALLED" --probe-dir '@PROBE_DIR@' || die 76 "swap refused or failed; the pending manifest records the state"
+[ "$(sha_file '@BIN@')" = "$M_PREVIOUS" ] && [ "$(sha_file '@SLOT@')" = "$M_INSTALLED" ] || die 78 "post-swap SHA mismatch; operator decision required"
+systemctl --user restart aurelia.service || die 77 "restart failed; operator decision required"
+if health_check "$M_PREVIOUS" "$M_PREV_VERSION" "$INV" "$EPOCH"; then
+	write_manifest '@STATE@/@ID@.2-healthy.json' healthy
+	printf 'nas-deploy: rollback healthy; failed binary preserved at @SRC@/failed-@ID@; no database restored\n' >&2
+else
+	write_manifest '@STATE@/@ID@.2-unhealthy.json' unhealthy
+	die 77 "rollback unhealthy; operator decision required"
+fi
