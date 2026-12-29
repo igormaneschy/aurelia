@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.2] - 2026-12-29
+
+### Fixed
+- **Sessions:** `/usage` now distinguishes a lost session, a temporary failure and an unreadable response. It suggests `/new` only when the session cannot be resumed, without deleting the history.
+- **Sessions:** Temporary failures while reading usage are retried up to two times within the existing 15-second limit.
+- **Logging:** Failure logs from `/usage` and the usage panel no longer include the full session path.
+- **Telemetry:** Record `session_missing` separately from `bridge_error`.
+
 ## [0.73.1] - 2026-12-28
 
 ### Fixed
