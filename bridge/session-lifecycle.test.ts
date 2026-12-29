@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SESSION_RESUME_MISSING, SessionResumeMissingError, productionSessionManagerDeps, resolveSessionManagerWith, StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
+import { redactSDKError, SESSION_RESUME_MISSING, SessionResumeMissingError, productionSessionManagerDeps, resolveSessionManagerWith, StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
 import type { GetSessionStatsRequestLifecycle } from "./index.ts";
 interface FakeSession {
   id: string;
@@ -286,6 +286,82 @@ async function logsStatsFailuresWithRequestId(): Promise<void> {
   assert.ok(output.includes("[API_KEY_REDACTED]"));
   assert.ok(!output.includes(secret));
 }
+async function logsStatsFailureWithoutSessionPath(): Promise<void> {
+  const originalWrite = process.stderr.write;
+  const captured: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    captured.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  const path = "/Users/alice/.aurelia/pi-agent/sessions/abc123.jsonl";
+  const message = `session resume target is unavailable (absent): ${path}`;
+  const emitted: CapturedEvent[] = [];
+  try {
+    const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => ({ id: "session" }),
+      bindSession: async () => {},
+      readStats: async () => { throw new Error(message); },
+      disposeSession: async () => {},
+      emit: (event) => { emitted.push(event as CapturedEvent); },
+      requestId: "rid-path",
+    });
+    await lifecycle.run();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  const output = captured.join("");
+  assert.match(output, /get-session-stats error: rid=rid-path/);
+  assert.ok(output.includes("abc123.jsonl"));
+  assert.ok(!output.includes("/Users/alice"));
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].message, redactSDKError(message));
+}
+
+const SESSION_PATH_LOG_CASES: Array<{ name: string; message: string; wantIn: string[]; wantOut: string[] }> = [
+  { name: "quoted path with spaces", message: "open '/Users/Igor Maneschy/.aurelia/x.jsonl' failed", wantIn: ["'x.jsonl'"], wantOut: ["Maneschy", "Igor"] },
+  { name: "several paths", message: "a /Users/x/one.jsonl and /Users/y/two.jsonl", wantIn: ["one.jsonl", "two.jsonl"], wantOut: ["/Users"] },
+  { name: "relative path", message: "resume sessions/abc.jsonl gone", wantIn: ["abc.jsonl"], wantOut: ["sessions/"] },
+  { name: "message without a path is unchanged", message: "session 019dd-uuid not found", wantIn: ["session 019dd-uuid not found"], wantOut: [] },
+  { name: "apostrophe in prose is not a quote", message: "can't open /a/b.jsonl", wantIn: ["can't open b.jsonl"], wantOut: ["/a/"] },
+  { name: "credential glued to an unquoted path", message: "token sk-abcdefghijklmnopqrstuvwx/Users/a/s.jsonl", wantIn: ["s.jsonl"], wantOut: ["/Users", "sk-abcdef"] },
+  { name: "credential glued to a quoted path", message: "token sk-abcdefghijklmnopqrstuvwx '/Users/a b/s.jsonl'", wantIn: ["'s.jsonl'"], wantOut: ["sk-abcdef", "a b", "/Users"] },
+  { name: "mixed apostrophe in a double-quoted path with spaces", message: `open "/x/it's b/s.jsonl" failed`, wantIn: [`"s.jsonl"`], wantOut: ["/x/", "it's b"] },
+  { name: "apostrophe inside a double-quoted name", message: `open "/x/it's.jsonl" failed`, wantIn: [`"it's.jsonl"`], wantOut: ["/x/"] },
+  { name: "apostrophe in prose before a double-quoted path", message: `can't open "/a/b.jsonl" now`, wantIn: [`can't open "b.jsonl" now`], wantOut: ["/a/"] },];
+
+async function captureStatsFailure(message: string): Promise<{ output: string; emitted: CapturedEvent[] }> {
+  const originalWrite = process.stderr.write;
+  const captured: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    captured.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  const emitted: CapturedEvent[] = [];
+  try {
+    const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => ({ id: "session" }),
+      bindSession: async () => {},
+      readStats: async () => { throw new Error(message); },
+      disposeSession: async () => {},
+      emit: (event) => { emitted.push(event as CapturedEvent); },
+      requestId: "rid-table",
+    });
+    await lifecycle.run();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  return { output: captured.join(""), emitted };
+}
+
+async function logsSessionPathsAsBaseNames(): Promise<void> {
+  for (const c of SESSION_PATH_LOG_CASES) {
+    const { output, emitted } = await captureStatsFailure(c.message);
+    for (const want of c.wantIn) assert.ok(output.includes(want), `${c.name}: log lacks ${want}: ${output}`);
+    for (const bad of c.wantOut) assert.ok(!output.includes(bad), `${c.name}: log keeps ${bad}`);
+    assert.equal(emitted.length, 1, `${c.name}: expected one event`);
+    assert.equal(emitted[0].message, redactSDKError(c.message), `${c.name}: event changed`);
+  }
+}
 function registerStatsLifecycleCases(): void {
   it("cancels stats before creation starts without create, publish, or terminal", cancelsStatsBeforeCreationStarts);
   it("keeps the session_resume_missing code on a stats failure", keepsResumeMissingCodeOnStatsFailure);
@@ -299,6 +375,8 @@ function registerStatsLifecycleCases(): void {
   it("acks stats cancel before blocked creation settles without terminal", acksStatsCancelBeforeBlockedCreationSettles);
   it("reuses stats request id after cancel without deleting successor handle", reusesStatsRequestIdAfterImmediateCancel);
   it("logs stats errors and dispose failures with request id and redaction", logsStatsFailuresWithRequestId);
+  it("reportFailure log contains no absolute session path and the event is unchanged", logsStatsFailureWithoutSessionPath);
+  it("reportFailure log reduces session paths to base names in every case, event unchanged", logsSessionPathsAsBaseNames);
 }
 describe("get-session-stats request lifecycle", registerStatsLifecycleCases);
 type PiSessionSerializer = ReturnType<typeof createPiSessionSerializer>;
