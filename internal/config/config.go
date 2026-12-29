@@ -323,6 +323,8 @@ func (c *AppConfig) ProviderAuthMode(provider string) string {
 
 // fileConfig is the JSON structure written to disk (new schema).
 type fileConfig struct {
+	RichMessages bool `json:"rich_messages"`
+
 	DefaultProvider string                    `json:"default_provider"`
 	DefaultModel    string                    `json:"default_model"`
 	Providers       map[string]ProviderConfig `json:"providers"`
@@ -642,6 +644,7 @@ func toAppConfig(cfg fileConfig) *AppConfig {
 		DiskScanEnabled:         cfg.DiskScanEnabled,
 		SecurityConfig:          cfg.SecurityConfig,
 		DefaultOwnerUserID:      cfg.DefaultOwnerUserID,
+		RichMessages:            cfg.RichMessages,
 		SessionLifecycle:        cfg.SessionLifecycle,
 		Observability:           cfg.Observability,
 	}

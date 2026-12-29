@@ -7,6 +7,7 @@ import (
 // EditableConfig represents the user-editable portion of the runtime config.
 // Keeps flat per-provider fields for backward compatibility with onboarding UI.
 type EditableConfig struct {
+	RichMessages            bool
 	LLMProvider             string
 	LLMModel                string
 	STTProvider             string
@@ -108,6 +109,7 @@ func appConfigToEditable(cfg *AppConfig) *EditableConfig {
 		LLMModel:                cfg.DefaultModel,
 		STTProvider:             cfg.STTProvider,
 		TelegramBotToken:        cfg.TelegramBotToken,
+		RichMessages:            cfg.RichMessages,
 		TelegramAllowedUserIDs:  append([]int64(nil), cfg.TelegramAllowedUserIDs...),
 		TelegramAllowedGroupIDs: append([]int64(nil), cfg.TelegramAllowedGroupIDs...),
 		AnthropicAuthMode:       anthropicAuthMode,
@@ -164,6 +166,7 @@ func editableToFileConfig(editable EditableConfig) fileConfig {
 		Providers:               providers,
 		STTProvider:             editable.STTProvider,
 		TelegramBotToken:        editable.TelegramBotToken,
+		RichMessages:            editable.RichMessages,
 		TelegramAllowedUserIDs:  append([]int64(nil), editable.TelegramAllowedUserIDs...),
 		TelegramAllowedGroupIDs: append([]int64(nil), editable.TelegramAllowedGroupIDs...),
 		MaxIterations:           editable.MaxIterations,
