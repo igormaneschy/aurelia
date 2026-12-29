@@ -1,5 +1,34 @@
 ## ADDED Requirements
 
+### Requirement: Pilot entry exposes only allowlisted read tools
+O sistema SHALL expor, na entrada de piloto, somente as ferramentas de leitura de calendário listadas na allowlist. A entrada MUST NOT usar `excludeTools` no lugar da allowlist.
+
+#### Scenario: chamada de ferramenta de escrita é recusada
+- **WHEN** o job chama uma ferramenta de criação de evento pela entrada de piloto com argumentos vazios
+- **THEN** a chamada é recusada ou devolve erro de validação, e nenhum evento é criado
+
+#### Scenario: listagem mostra só a allowlist
+- **WHEN** a entrada de piloto é listada
+- **THEN** aparecem apenas as ferramentas da allowlist
+
+### Requirement: Pilot job holds no shell, web or memory-write tools
+O job do piloto MUST NOT receber Bash, Write, Edit, WebFetch, WebSearch nem ferramentas de escrita de memória.
+
+#### Scenario: job sem cwd e sem agente
+- **WHEN** o job é executado sem cwd e sem agente com ferramentas
+- **THEN** a lista de ferramentas nativas não contém Bash, Write, Edit, WebFetch, WebSearch nem ferramentas de escrita de memória
+
+### Requirement: Pilot is silent when there is nothing to report
+O job do piloto SHALL terminar sem mensagem quando não houver evento na janela.
+
+#### Scenario: nenhum evento na janela
+- **WHEN** a consulta não retorna eventos
+- **THEN** a saída fica vazia, o status é `ignored` e nada é enviado
+
+#### Scenario: falha de consulta
+- **WHEN** a consulta falha
+- **THEN** o job envia uma única frase dizendo que não conseguiu consultar a agenda
+
 ### Requirement: Read-only source with an allowlisted tool
 O sistema SHALL consultar a agenda somente por uma ferramenta de leitura de uma allowlist fixa no código. O sistema MUST NOT chamar ferramenta de escrita, de envio ou de shell na Fase 1.
 
