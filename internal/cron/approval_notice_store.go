@@ -7,9 +7,7 @@ import (
 	"time"
 )
 
-// cron_approval_notices holds one row per outstanding approval invalidation. The row is written only
-// after an approval was removed, and never inside the removal's transaction: a failed write loses the
-// notice but keeps the removal (see queueApprovalNotice).
+// One row per outstanding invalidation, written after the approval removal commits (see queueApprovalNotice).
 
 // insertApprovalNoticeSQL queues a notice. An existing row that was already sent belongs to an earlier
 // invalidation, so it is re-armed; a pending row keeps its attempts.

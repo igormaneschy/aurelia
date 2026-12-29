@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// Approval-invalidation notices: the store queues one notice per outstanding invalidation; this
-// dispatcher delivers it on its own poll, so a slow or failing send never delays due jobs.
+// Delivers queued approval notices on a poll of their own, so a slow send never delays due jobs.
 
 const (
 	approvalNoticeBackoffBase = time.Minute
@@ -31,18 +30,15 @@ type ApprovalNotice struct {
 	Text     string
 }
 
-// ApprovalNoticeSender posts one notice to Telegram.
 type ApprovalNoticeSender interface {
 	SendApprovalNotice(ctx context.Context, n ApprovalNotice) error
 }
 
-// ApprovalNoticeDue is an unsent notice that may be attempted now.
 type ApprovalNoticeDue struct {
 	JobID    string
 	Attempts int
 }
 
-// ApprovalNoticeStore is the notice outbox and job access the dispatcher needs.
 type ApprovalNoticeStore interface {
 	ListDueApprovalNotices(ctx context.Context, now time.Time, limit int) ([]ApprovalNoticeDue, error)
 	GetJob(ctx context.Context, jobID string) (*CronJob, error)
@@ -50,7 +46,6 @@ type ApprovalNoticeStore interface {
 	RecordApprovalNoticeAttempt(ctx context.Context, jobID string, attempts int, nextAt time.Time) error
 }
 
-// ApprovalNoticeDispatcher delivers queued approval notices.
 type ApprovalNoticeDispatcher struct {
 	store  ApprovalNoticeStore
 	sender ApprovalNoticeSender
@@ -58,12 +53,10 @@ type ApprovalNoticeDispatcher struct {
 	clock  CardClock
 }
 
-// NewApprovalNoticeDispatcher builds a dispatcher over the given ports.
 func NewApprovalNoticeDispatcher(store ApprovalNoticeStore, sender ApprovalNoticeSender, policy CardPolicy, clock CardClock) *ApprovalNoticeDispatcher {
 	return &ApprovalNoticeDispatcher{store: store, sender: sender, policy: policy, clock: clock}
 }
 
-// Run polls every interval until ctx ends.
 func (d *ApprovalNoticeDispatcher) Run(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -132,9 +125,7 @@ func (d *ApprovalNoticeDispatcher) deliver(ctx context.Context, due ApprovalNoti
 	d.markSent(ctx, job.ID, now)
 }
 
-// markSent records a successful send on a context detached from the poll's cancellation, so a
-// shutdown during the send still records it. Delivery is at least once: a success that arrives after
-// the timeout can be sent again.
+// Detached from the poll's cancellation, so a shutdown mid-send still records the success (at-least-once).
 func (d *ApprovalNoticeDispatcher) markSent(ctx context.Context, jobID string, now time.Time) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalNoticeMarkTimeout)
 	defer cancel()
