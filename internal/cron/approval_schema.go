@@ -5,6 +5,10 @@ import "fmt"
 func (s *SQLiteCronStore) initializeReviewVersions() error {
 	const schema = `
 	INSERT OR IGNORE INTO cron_job_review_versions (job_id) SELECT id FROM cron_jobs;
+	CREATE TRIGGER IF NOT EXISTS cron_approval_notice_cleanup_on_job_delete AFTER DELETE ON cron_jobs
+	BEGIN
+		DELETE FROM cron_approval_notices WHERE job_id = OLD.id;
+	END;
 	CREATE TRIGGER IF NOT EXISTS cron_approval_cleanup_on_job_delete AFTER DELETE ON cron_jobs
 	BEGIN
 		DELETE FROM cron_job_approvals WHERE job_id = OLD.id;

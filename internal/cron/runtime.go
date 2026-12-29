@@ -517,7 +517,7 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	opts.AllowedTools = effectiveTools
 	// Scheduling is offered only to a job that can run Bash. The daemon path then
 	// also travels as a request field so the bridge allows exactly that command.
-	if slices.Contains(effectiveTools, "Bash") {
+	if offersCronCLI(effectiveTools, job) {
 		if cli := pipelinepkg.CronCLIInstructions(r.exePath, job.TargetChatID, int64(job.TargetThreadID), ownerNumeric, cwd); cli != "" {
 			opts.CronCLIPath = r.exePath
 			opts.SystemPrompt += "\n\n" + cli
@@ -543,6 +543,9 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 func buildMCPInstructions(job CronJob) string {
 	if len(job.MCPServers) == 0 {
 		return ""
+	}
+	if mcpGrantTools(job.MCPServers) != nil {
+		return buildMCPToolInstructions(job)
 	}
 	servers := strings.Join(job.MCPServers, ", ")
 	if len(job.MCPServers) == 1 && job.MCPServers[0] == mcpServerWildcard {
@@ -575,4 +578,10 @@ func validateCreateCwd(cwd string) error {
 		}
 	}
 	return nil
+}
+
+// offersCronCLI reports whether a job gets the cron CLI: it must run Bash, and a job with
+// per-tool MCP grants runs only the mcp gateway, so it never gets Bash or the CLI.
+func offersCronCLI(effectiveTools []string, job CronJob) bool {
+	return slices.Contains(effectiveTools, "Bash") && mcpGrantTools(job.MCPServers) == nil
 }

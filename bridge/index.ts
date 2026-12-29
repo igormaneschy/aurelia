@@ -1,5 +1,6 @@
 import { inPiAgentFolder, piReadableRelative } from "./pi-agent-paths";
 import { enforcementOf, hardDecision, isSoftRule, softDecision, softEnforced, type PolicyDecision } from "./tool-policy-stage";
+import { gateToolGrantedCall } from "./cron-mcp-policy";
 import { classOf, canonicalToolName } from "./tool-policy-map";
 import { auditProgram, bashHardViolation, bashQuotesUnbalanced, commandWords, isAllowedReactCommand, nestedCommands, parseBash } from "./bash-policy";
 import { compositionShape } from "./bash-composition";
@@ -51,6 +52,9 @@ export interface SecurityContext {
   request_id?: string;
   request_source?: "chat" | "cron";
   allowed_mcp_servers?: string[];
+  // Per-tool grants: a map of granted server to exact tool names. Untyped on
+  // purpose: parseCronMCPToolGrants validates the wire shape before use.
+  allowed_mcp_tools?: unknown;
   mcp_config_hash?: string;
 }
 
@@ -2187,6 +2191,8 @@ function evaluateCronMCPPolicy(
     };
   }
   const allowed = cfg.allowed_mcp_servers ?? [];
+  const toolGate = gateToolGrantedCall(input, cfg.allowed_mcp_tools, allowed);
+  if (toolGate !== undefined) return toolGate;
   if (input.action !== undefined) {
     return {
       decision: "block",

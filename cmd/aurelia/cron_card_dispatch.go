@@ -24,6 +24,9 @@ func (a *app) startCronCardDispatcher(cronEnabled, telegramEnabled bool) {
 	if !cronEnabled || !telegramEnabled || a.bot == nil || a.cronStore == nil {
 		return
 	}
+	if notices := a.bot.NewCronApprovalNoticeDispatcher(a.cronStore); notices != nil {
+		goSafe("approval notice dispatcher", func() { notices.Run(a.cronCtx, telegram.CronCardPollInterval) })
+	}
 	dispatcher := a.bot.NewCronCardDispatcher(a.cronStore)
 	if dispatcher == nil {
 		log.Printf("activation cards disabled: no approval review service")

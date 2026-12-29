@@ -40,6 +40,10 @@ var definitionTriggers = []definitionTrigger{
 			OR OLD.mcp_servers IS NOT NEW.mcp_servers
 			OR OLD.allow_memory_admin IS NOT NEW.allow_memory_admin
 		BEGIN
+			INSERT INTO cron_approval_notices (job_id, created_at)
+				SELECT NEW.id, CURRENT_TIMESTAMP WHERE EXISTS (SELECT 1 FROM cron_job_approvals WHERE job_id = NEW.id)
+				ON CONFLICT(job_id) DO UPDATE SET created_at = excluded.created_at, sent_at = NULL, attempts = 0, next_attempt_at = NULL
+				WHERE cron_approval_notices.sent_at IS NOT NULL;
 			DELETE FROM cron_job_approvals WHERE job_id = NEW.id;
 		END`},
 	{name: revisionTrigger, create: `CREATE TRIGGER cron_job_definition_revision_on_change

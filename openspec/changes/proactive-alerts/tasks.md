@@ -2,16 +2,25 @@
 
 Estado: planejamento. Igor aprovou a entrada filtrada no NAS, com backup. Ela foi restaurada depois de um gate que não concluiu, e nenhum job, agente ou reinício foi criado.
 
-## 0. Piloto (Fase 0)
+## 0R. Piloto revisado (Fase 0; prevalece sobre a seção 0)
+
+- [ ] 0R.1 Implementar `cron-mcp-tool-grants` (tarefas 1–3) e concluir o gate 5.1–5.4 com servidor falso — Verify: registro do gate.
+- [ ] 0R.2 v0.73.5 em produção — Verify: versão e mudança de comportamento verificadas.
+- [ ] 0R.3 Igor decide as perguntas 1 e 2 de `cron-mcp-tool-grants/design.md` — Verify: decisão escrita.
+- [ ] 0R.4 Igor cria o job com o comando de `design.md` (seção Piloto revisado) e aprova a revisão — Verify: cartão com três linhas de ferramenta.
+- [ ] 0R.5 Piloto de 7 dias; cancelar o job no sétimo dia — Verify: registro de avisos úteis e não úteis.
+
+## 0. Piloto (Fase 0; seções antigas, ver 0R)
 
 - [x] 0.1 Leitura somente-leitura do NAS: nomes de servidores, chaves de entradas, nomes de ferramentas do cache e versão do adapter (7.0.1), sem valores — 29/12/2026 — Verify: registro em `design.md`.
 - [x] 0.2a Backup de `mcp.json` criado e verificado por SHA-256 — 29/12/2026 — Verify: `sha256sum` igual ao original.
-- [x] 0.2b Entrada `agenda-leitura` adicionada, com verificação estrutural — 29/12/2026 — Verify: entradas antigas iguais ao backup; uma chave a mais.
+- [x] 0.2b (substituído pelo grant por ferramenta) Entrada `agenda-leitura` adicionada, com verificação estrutural — 29/12/2026 — Verify: entradas antigas iguais ao backup; uma chave a mais.
 - [ ] 0.2c Entrada `agenda-leitura` **revertida**: o gate não concluiu, e a regra de rollback foi aplicada. Repetir 0.2b só depois de corrigido o harness — Verify: SHA-256 igual ao backup.
-- [ ] 0.3 Gate G1: listagem pela entrada filtrada mostra só as três leituras — Verify: registro de saída (não executado).
-- [ ] 0.4 Gate G2: `calendar_create_event` e `gmail_send` com argumentos vazios são recusados como "não encontrada", sem chegar ao servidor — Verify: registro de saída (não executado).
-- [ ] 0.5 Gate G3: a entrada normal continua com todas as ferramentas — Verify: registro (não executado).
-- [ ] 0.6 Gate G4: `calendar_list_calendars` pela entrada filtrada funciona sem novo login; só sucesso e contagem — Verify: registro (não executado).
+- [ ] 0.3 Gate G1: **FALHOU** em 29/12/2026 (servidor falso: `leitura` listou 18 ferramentas) — Verify: saída em `design.md`, itens 1 e 9.
+- [ ] 0.4 Gate G2: **FALHOU** em 29/12/2026 (chamadas de escrita pela entrada `leitura` foram aceitas pelo servidor falso) — Verify: log por entrada ainda não existe.
+- [ ] 0.5 Gate G3: **PARCIAL** em 29/12/2026 (entrada normal listou 18; chamada de leitura apareceu no log, o que prova que o log detecta vazamento) — Verify: saída registrada.
+- [ ] 0.3a Investigar por que `includeTools` não filtrou e repetir G1–G2 com log por entrada, sem chamada de escrita a servidor real — Verify: novo registro de saída.
+- [ ] 0.6 Gate G4: **NÃO EXECUTADO** (servidor real não usado nesta fase) — Verify: registro de leitura única com contagem.
 - [x] 0.7a Lista final verificada por teste temporário, não commitado: opção (ii) dá `[mcp]`; opção (i) dá web e memória (ver `design.md`) — 29/12/2026 — Verify: saída registrada em `design.md`.
 - [ ] 0.7 Agente de piloto (opção ii, sem `capability_profile` nem `allowed_tools`, negação completa) criado pelo Igor, com reinício aprovado — Verify: gate G5 no NAS: lista final exatamente `[mcp]`, antes de aprovar o job.
 - [ ] 0.8 Teste de silêncio: execução sem eventos termina `ignored`, sem mensagem — Verify: status da execução.

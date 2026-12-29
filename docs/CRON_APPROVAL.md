@@ -50,8 +50,17 @@ servidores resolvidos e o hash da configuração; toda chamada `mcp` precisa
 nomear um servidor permitido. Ações mutáveis do gateway (install, auth,
 save-script) e scripts (`mcp__script__*`) ficam bloqueadas. Sem `WebFetch` concedido, o bridge recebe `code_search`, `fetch_content` e `get_search_content` negadas. A regra depende só de `WebFetch`: um job com `WebSearch` concedido e sem `WebFetch` mantém `WebSearch`. Com `WebFetch`, essas três ficam disponíveis e têm acesso à rede. Não conceder web não quer dizer sem rede: grant MCP e Bash também acessam a rede. A linha `Rede:` da revisão lista as ferramentas web que o job tem de fato; quando há grant MCP ou Bash, ela diz que esses também acessam a rede.
 
-O grant MCP é por servidor: aprovar um servidor aprova todas as tools que ele
-expõe. O hash cobre os entries dos servidores permitidos no `mcp.json`; mudar
+O grant MCP pode ser por servidor ou por ferramenta. Um grant `server-a` aprova todas as
+tools que ele expõe. Um grant `server-a/tool-name` aprova só essa tool: o job roda somente
+com o gateway `mcp` (sem memória, `find`, `ls` nem outras ferramentas), e o bridge aceita só
+chamadas com `server` e `tool` exatos, pelo nome cru concedido; o nome com prefixo do servidor não é aceito, porque o adaptador resolve primeiro o nome exibido. Outras
+formas, outros nomes e campos desconhecidos são bloqueados. Um servidor não pode ser concedido
+inteiro e por ferramenta ao mesmo tempo; a criação recusa a combinação. A restrição a um
+calendário específico é só regra do prompt: o grant não olha argumentos.
+
+Limites do grant por ferramenta: (1) um servidor cujos nomes de ferramenta já começam com o próprio nome só pode ser concedido inteiro (`server-a`), porque o nome exibido colide com o de outra ferramenta; (2) se uma ferramenta concedida deixar de existir no servidor e outra ferramenta diferir dela só por `-` ou `_`, o adaptador pode executar essa outra (ele troca `-` por `_`; `.` não é normalizado e não entra); (3) um `toolPrefix` definido globalmente fica fora do hash de aprovação; só o `toolPrefix` dentro da entrada do `mcp.json` está coberto.
+
+O grant MCP por servidor O hash cobre os entries dos servidores permitidos no `mcp.json`; mudar
 qualquer um deles invalida a aprovação. Aprovações gravadas antes desta versão
 são descartadas na primeira abertura do store e todos os jobs voltam a
 `review-pending`. Memory admin exige o perfil `privileged` e
@@ -62,12 +71,13 @@ servidor antes de aprovar.
 Para criar um job com MCP:
 
 ```bash
-aurelia cron add "0 8 * * *" "resuma o notebook X" --mcp-server notebooklm
-aurelia cron add "0 8 * * *" "resuma todos os notebooks" --mcp-servers notebooklm,vault
+aurelia cron add "0 8 * * *" "resuma o notebook X" --mcp-server server-a
+aurelia cron add "0 8 * * *" "resuma todos os notebooks" --mcp-servers server-a,server-b
+aurelia cron add "0 7 * * *" "liste os eventos de hoje" --mcp-server server-a/tool-name
 ```
 
 No Telegram, as mesmas flags valem para `/cron add` e `/cron once`:
-`--mcp-server <nome>` (repetível), `--mcp-servers <a,b>` e
+`--mcp-server server-a[/tool-name]` (repetível), `--mcp-servers <a,b>` e
 `--allow-memory-admin`. O caminho natural (linguagem livre) não define grant de
 MCP; use o comando explícito.
 
@@ -130,3 +140,23 @@ reiniciado ou morto durante o run, o arranque seguinte marca a execução como
 `interrupted` antes de o scheduler começar. Um job `once` é desativado e não
 volta a correr; um job recorrente mantém o próximo agendamento. O
 `last_status`/`last_error` do job refletem o estado interrompido.
+
+## Aviso quando a aprovação deixa de valer
+
+Quando um job devido não pode rodar porque a aprovação que ele tinha deixou de casar, o dono recebe uma mensagem no Telegram:
+
+> Aurelia não executou o job <id>: a aprovação dele deixou de valer. Para revisar, abra /cron na conversa privada comigo, escolha o job e toque em Revisar.
+
+Para um `once` cujo horário já passou, a mensagem diz que o job precisa ser recriado com `/cron once`, porque o horário já não aceita aprovação.
+
+- **Quando é gerado:** quando a definição do job muda, quando a política do grant muda, ou quando o cwd aprovado falha de forma definitiva e o grant é revogado. Não é gerado para job que nunca foi aprovado, para revogação feita pelo próprio dono, nem para falha transitória de cwd.
+- **Quando é enviado:** com o job ativo, devido (`next_run_at` já passou) e sem aprovação. Uma edição feita antes da execução prevista espera essa hora; uma reaprovação cancela o aviso pendente.
+- **Destino:** o chat e o tópico do job, se o bot ainda aceitar esse grupo; caso contrário, a conversa privada do dono. Após 3 falhas seguidas no grupo, a mensagem vai para a conversa privada.
+- **Retentativas:** não há desistência. O intervalo dobra a partir de 1 minuto e para em 1 hora. O log registra a primeira falha e cada nova tentativa no teto. Envio, nova aprovação ou exclusão do job encerram o aviso.
+- **Entrega:** pelo menos uma vez. Se o envio der certo mas a gravação do registro falhar ou passar de 5 s, o aviso pode sair de novo.
+- **Limites:**
+  - Se a gravação do aviso falhar, ou o processo cair entre a remoção da aprovação e a gravação, a aprovação continua removida e o aviso se perde (registrado no log). A remoção nunca é desfeita.
+  - Rebaixar para um binário anterior restaura o gatilho antigo; os avisos de edição deixam de ser gerados até o binário novo abrir o banco de novo.
+  - Um job recorrente vencido, aprovado horas depois, roda uma vez no próximo tick (até 15 s); as execuções perdidas não são repostas.
+  - A migração de cwd roda a cada abertura, mas só grava em job com cwd vazio e `Set cwd to` extraível; se esse job estava aprovado, a aprovação cai pelo gatilho existente e o aviso segue a regra normal.
+  - Em grupo, o botão de revisão é "Revisar no privado"; o texto manda para a conversa privada, onde a lista do dono mostra "Revisar" para todos os seus jobs.
