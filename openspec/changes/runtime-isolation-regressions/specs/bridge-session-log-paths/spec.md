@@ -27,4 +27,3 @@ Linhas de log do bridge que contêm um caminho de arquivo de sessão MUST conter
 
 - **WHEN** uma linha de 1 MB com caminho de sessão no início é registrada
 - **THEN** a mensagem registrada começa com o nome do arquivo, não contém o diretório e tem no máximo 2048 caracteres
-

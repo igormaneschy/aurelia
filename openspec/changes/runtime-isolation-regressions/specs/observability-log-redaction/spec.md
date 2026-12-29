@@ -54,4 +54,3 @@ Um MarshalJSON que entra em pânico MUST NOT derrubar o logger; a linha MUST man
 
 - **WHEN** um `MarshalJSON` entra em pânico
 - **THEN** o logger não entra em pânico, a linha mantém o marcador `!PANIC` escrito pelo próprio `slog`, e a linha continua JSON válido
-
