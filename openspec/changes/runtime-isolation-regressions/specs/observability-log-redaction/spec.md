@@ -1,48 +1,57 @@
 ## Purpose
 
-Garantir que segredos de bot passados por `slog.Any` com tipos que não são texto não apareçam em nenhum formato do handler (texto ou JSON), sem alterar valores que não contêm segredo.
+Garantir que nenhum token de bot apareça em texto puro na linha de log final, em formato texto ou JSON, qualquer que seja o caminho pelo qual o valor chegou ao logger.
 
 ## ADDED Requirements
 
-### Requirement: slog.Any values MUST be redacted when they carry a bot token
+### Requirement: The finished log line MUST NOT carry a bot token in plain text
 
-Quando um valor passado por `slog.Any` contém um token de bot no formato reconhecido por `internal/redact`, a saída do handler MUST NOT conter nenhuma cópia desse token nem a sua codificação base64, qualquer que seja o tipo dinâmico do valor e o formato (texto ou JSON).
+Antes de chegar ao destino, cada linha de log produzida por `initLogger` MUST NOT conter token de bot no formato reconhecido por `internal/redact`, em nenhum campo: mensagem, valor, chave de atributo, nome de grupo, texto de erro, inclusive erro de `MarshalText` ou `MarshalJSON`. A linha MUST continuar válida quando o formato é JSON.
 
-#### Scenario: Token inside a slice, map, struct or byte slice is redacted
+#### Scenario: Token in a slice, map, struct, pointer or byte slice
 
-- **WHEN** um token de bot sintético aparece dentro de um valor `slog.Any` cujo tipo dinâmico não é string, error nem `fmt.Stringer`
-- **THEN** a saída do handler, em formato texto e em formato JSON, não contém o token sintético
+- **WHEN** um token sintético aparece dentro de um valor `slog.Any` de tipo não textual
+- **THEN** a linha final, em texto e em JSON, não contém o token em texto puro
 
-#### Scenario: Token reached only through a marshaler or a nested pointer
+#### Scenario: Token after an escape in the line
 
-- **WHEN** o token aparece apenas em `MarshalText`, em `MarshalJSON` ou em um ponteiro aninhado
-- **THEN** a saída não contém o token sintético em nenhum formato
+- **WHEN** um byte de controle (ESC, BEL, backspace, tab, form feed ou quebra de linha) precede o token
+- **THEN** a linha final não contém o token e mantém o escape escrito pelo handler
 
-#### Scenario: Token after a newline inside a nested string
+#### Scenario: Token in an attribute key, group name or marshal error
 
-- **WHEN** um token sintético segue uma quebra de linha dentro de um `[]string`
-- **THEN** a saída do formato JSON não contém o token sintético
+- **WHEN** o token aparece em uma chave de atributo, em um nome de grupo, em um atributo de `WithAttrs` ou no texto de um erro de `MarshalText`/`MarshalJSON` que falha
+- **THEN** a linha final não contém o token em texto puro
 
-#### Scenario: Plain errors and text output are not marshalled
+#### Scenario: Two tokens and percent-encoded colon
 
-- **WHEN** um erro comum com campo exportado cujo `MarshalJSON` registra chamadas é registrado em formato texto ou JSON
-- **THEN** o `MarshalJSON` não é chamado pelo wrapper, e em formato texto o wrapper não chama `json.Marshal`
+- **WHEN** a linha contém dois tokens, ou um token com `%3A` no lugar de `:`
+- **THEN** nenhum dos dois aparece em texto puro na linha final
 
-#### Scenario: Methods that panic or nil values do not panic the logger
+### Requirement: Lines without a token MUST be written unchanged
 
-- **WHEN** um erro tipado nil, um `fmt.Stringer` nil, um `MarshalJSON` que entra em pânico ou um `MarshalText` que entra em pânico são registrados
-- **THEN** o logger não entra em pânico e o valor é escrito como `<nil>` quando o método falha
+A linha sem token MUST ser escrita com os mesmos bytes que o handler sem redação produziria.
 
-#### Scenario: Values without a token keep their output
+#### Scenario: Ordinary lines keep their bytes
 
-- **WHEN** um valor `slog.Any` sem token de bot é registrado
-- **THEN** a saída é igual à saída do mesmo valor sem o handler de redação, em ambos os formatos
+- **WHEN** uma linha sem token é escrita pelo escritor de redação
+- **THEN** os bytes escritos são idênticos aos bytes produzidos pelo handler sem redação
 
-### Requirement: Existing redaction of errors and Stringers MUST be preserved
+### Requirement: Write errors MUST be propagated
 
-O tratamento atual de `error` e `fmt.Stringer` MUST continuar redigindo tokens de bot.
+O escritor de redação MUST devolver o erro do destino e zero bytes escritos.
 
-#### Scenario: Error and Stringer with a token stay redacted
+#### Scenario: Failing destination
 
-- **WHEN** um `error` ou `fmt.Stringer` que produz um token de bot sintético é registrado
-- **THEN** a saída não contém o token sintético
+- **WHEN** o destino da linha devolve erro
+- **THEN** o escritor devolve o erro e zero bytes
+
+### Requirement: Panicking marshal methods keep slog's own output
+
+Um MarshalJSON que entra em pânico MUST NOT derrubar o logger; a linha MUST manter o marcador do próprio slog e continuar JSON válido.
+
+#### Scenario: Panicking MarshalJSON
+
+- **WHEN** um `MarshalJSON` entra em pânico
+- **THEN** o logger não entra em pânico, a linha mantém o marcador `!PANIC` escrito pelo próprio `slog`, e a linha continua JSON válido
+

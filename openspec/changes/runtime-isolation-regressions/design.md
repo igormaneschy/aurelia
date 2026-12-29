@@ -1,79 +1,90 @@
 ## Context
 
-Três trilhas, sem dependência entre si:
+Três trilhas independentes, mais uma correção de desenho em AUD-09:
 
-- **AUD-06:** `chatScope` (`internal/pipeline/chat_grant.go:35`) é o único chamador de `appendUniqueTools` (`internal/pipeline/pipeline.go`).
-- **AUD-09:** `redactAny` (`internal/observability/redacting_handler.go`). O formato escrito depende do handler embrulhado: `slog.TextHandler` ou `slog.JSONHandler` (Go 1.27.5, `log/slog`).
-- **Sessão em logs:** `redactedLog` (`bridge/index.ts`), sink injetado em `query.ts` e no gerenciador de sessão.
+- **AUD-06** (`internal/pipeline`): `chatScope` passa `pp.DisallowedTools` a `appendUniqueTools`.
+- **AUD-09** (`internal/observability`): redação de tokens em valores `slog.Any` e em chaves, nomes de grupo e textos de erro. O desenho anterior, que refazia a formatação de cada valor, foi rejeitado nesta rodada.
+- **Cron** (`internal/cron`): `removeToolNames` e `appendToolNames` escrevem em listas do agente.
+- **Sessão em logs do bridge** (adição aprovada): `redactedLog` em `bridge/index.ts`.
 
 ## Goals / Non-Goals
 
-**Goals:** decidir cada trilha por reprodução; corrigir no dono com a menor mudança; manter testes de regressão.
+**Goals:** reproduzir cada trilha com teste determinístico antes de mudar a produção; corrigir no dono; manter os testes como regressão.
 
-**Non-Goals:** AUD-07; refatorar `chatScope`, o pacote de redação ou `query.ts`; um walker geral de valores.
+**Non-Goals:** AUD-07; refatorar `chatScope`, `query.ts` ou o pacote de redação além do ponto de correção; decodificar base64 de `[]byte` em JSON.
 
 ## Decisions
 
-### Trilha AUD-06 (reproduzida)
+### Trilha AUD-06 (reproduzida, corrigida)
 
-1. **Vermelho registrado** no código original: `chat scope wrote "Read" into profile backing array at 1`; corrida reportada em `appendUniqueTools (pipeline.go:799)` sob `-race`.
-2. **Correção:** `appendUniqueTools` devolve `slices.Clone(existing)` mais os acréscimos. Verde nos dois testes, `-race -count=20`.
-3. **Impacto:** corrida de dados sob requisições concorrentes; lista de negações errada não observada (leitores veem só o comprimento; as gravações são as mesmas negações). Loader: capacidade igual ao comprimento para 1, 3, 5, 9 e 17 entradas (sonda temporária, removida). `mode_overlay.go` copia com `append(nil, ...)`, origem possível de capacidade livre (não medida).
-4. **Jusante:** `ResolveProfile` só lê a lista; `GrantExtensionTools` anexa só ao slice de resultado; sem `sort` sobre essas listas.
+1. **Vermelho registrado:** `chat scope wrote "Read" into profile backing array at 1`; corrida em `appendUniqueTools (pipeline.go:799)` sob `-race`.
+2. **Correção:** `appendUniqueTools` devolve `slices.Clone(existing)` mais os acréscimos. Verde, `-race -count=20`.
+3. **Impacto:** corrida de dados. Lista de negações errada não observada: as gravações são as mesmas negações do modo chat e leitores veem só o comprimento. O loader produziu capacidade igual ao comprimento para 1 a 16, 18 e 20 entradas; `profiles/mode_overlay.go:52-56` (`append(nil, …)`) produz capacidade livre para 17 e 19 entradas (medido com sonda temporária, removida).
 
-### Trilha AUD-09 (reproduzida)
+### Trilha cron (reproduzida, corrigida nesta rodada)
 
-5. **Vermelho original:** 18 asserções falharam nos dois formatos. O design anterior propunha `%+v`; isso não basta (base64 de `[]byte` em JSON, ponteiro aninhado em JSON, `MarshalText`/`MarshalJSON` fora do `%+v`, token após quebra de linha escapada em JSON).
-6. **Versão intermediária rejeitada (commit `2c93880`):** aplicava `json.Marshal` a todo valor `KindAny`, inclusive erros, também em modo texto. Riscos: `json.Marshal` percorre campos exportados e segue ponteiros; ler estado compartilhado pode gerar leitura concorrente de mapa, que é erro fatal do runtime e não pode ser capturado por `recover`; custo extra em cada erro. Vermelho registrado: `plain error was marshalled 1 times` (texto) e `text mode marshalled the value 1 times`.
-7. **Princípio:** o wrapper inspeciona só o que o handler embrulhado escreve, na ordem dele. Mirror de `log/slog` (Go 1.27.5):
-   - `json_handler.go:128-135`: erro que não é `json.Marshaler` é escrito como `Error()`; qualquer outro valor por `appendJSONMarshal` (`json.Marshal`).
-   - `text_handler.go:103-126`: `encoding.TextAppender`, depois `encoding.TextMarshaler`, depois byte slice (`byteSlice`, `text_handler.go:136-142`, inclui tipos nomeados), depois `%+v`.
-8. **Formato derivado do handler embrulhado:** `writesJSON()` testa `h.inner.(*slog.JSONHandler)`. Não há campo extra para propagar em `WithAttrs`/`WithGroup`, e o formato não pode divergir do handler. Handler desconhecido é tratado como texto; `InitLogger` só cria os dois.
-9. **Formas:**
-   - JSON: `json.Marshal` sem `\\n`, `\\r`, `\\t` escapados (para o `\\b`); bytes brutos de byte slice (base64 no JSON).
-   - Texto: formas de `TextAppender`/`TextMarshaler`/bytes/`%+v`; `json.Marshal` nunca é chamado.
-10. **Pânico:** `valueForms` tem `recover`. Um método que o próprio handler chamaria e que entra em pânico faz o valor virar `<nil>` (o handler entraria em pânico no mesmo ponto). Erro tipado nil e `Stringer` nil não geram pânico.
-11. **Limites conhecidos:**
-    - `[]byte` aninhado em struct ou map, em JSON, é base64 e não é detectado (`%+v` imprime números). Sem caminho de produção com esse tipo (inventário abaixo).
-    - Custo: uma formatação por atributo `KindAny` no caminho de texto; no JSON, uma serialização. Aceito para logs.
+4. **Vermelho registrado** (`go test ./internal/cron/ -run 'CronGrant|RemoveToolNames|ToolNameHelpers'`):
+   - `grant wrote "mcpScript" into the agent deny-list backing array at 1`: capacidade livre no deny-list do agente.
+   - `first job lost its mcp denial: [Bash mcpScript memory_delete_page]`: dois jobs sequenciais no mesmo agente; o segundo sobrescreve a negação do primeiro.
+   - `agent allow-list changed to [Read Write Write]`: `removeToolNames` escreve em `tools[:0]` mesmo sem capacidade livre.
+   - `input changed to [Read Write Write]`: o próprio parâmetro é modificado.
+5. **Origem das listas:** `internal/cron/runtime.go:361-362` passa `agent.AllowedTools` e `agent.DisallowedTools` por referência. Carregamento por `yaml.v3` (`internal/agents/registry.go:187`) deu capacidade igual ao comprimento para 1 a 20 entradas (sonda temporária, removida). Portanto, em produção a corrida de negações exige capacidade livre que a origem do agente não produz; a escrita em `AllowedTools` não exige.
+6. **Correção no dono:** `removeToolNames` devolve slice novo (`make(…, 0, len)`); `appendToolNames` anexa uma cópia (`slices.Clip`) e devolve a mesma lista quando nada é acrescentado. Nil continua nil; lista vazia continua não nil. Verde, `-race -count=20`.
+7. **Impacto real (com file:line):**
+   - Em produção, `removeToolNames` alterava a lista `AllowedTools` compartilhada do agente (`approval_tools.go:35,41,51`). Efeito: um job posterior no mesmo agente enxergava nomes deslocados e duplicados; um nome removido por um job nunca reaparece sem concessão explícita. O efeito é estreitamento, não alargamento. Concorrência: corrida de dados.
+   - Negação perdida: não alcançável com as listas atuais do agente (cap == len). Mesmo que ocorresse, `approval_tools.go:35,41,51` remove `mcpScript`, admin e `mcp` de `AllowedTools` no mesmo grant, então o nome continua fora da lista fechada que o bridge recebe.
+   - Hash de aprovação: `approval_review.go:88` calcula `approvalRequestFingerprint(request)` sobre a requisição, que inclui as listas. A correção só muda o conteúdo quando a escrita antiga tinha alterado uma lista. Não há teste que prove a mudança de hash; registrado como ponto aberto.
+8. **Busca de escritas in-place em listas de perfil, agente ou config** (`internal/`, `cmd/`, sem testes):
+   - `cron/approval_tools.go:101` (`tools[:0]`): corrigido.
+   - `cron/approval_tools.go:122` (`append` sobre a entrada): corrigido.
+   - `security/extension_tools.go:98` (`GrantExtensionTools`): seguro. O único chamador passa o resultado de `ResolveProfile`, que é fresco: `ProfileTools` devolve literais (`security/profiles.go:58-70`) e os filtros criam slices novos.
+   - `pipeline/bridge_failure.go:87`, `telegram/bridge_failure.go:66`, `localrun/manager.go:380`: estado próprio, não lista de perfil. Seguro.
+   - Sorts: `cron/mcp_servers.go:52`, `cron/mcp_config.go:55`, `agents/registry.go:87,101`, `cmd/aurelia/app.go:1051` ordenam listas construídas na própria função. `profiles/resolver.go:261`: `} else {
+			seen[key] = true
+			result = append(result, up)
+		}
+	}
 
-### Inventário de valores não textuais em produção
+	sort.Slice(` (trecho lido nesta rodada; verdito: ordena `result` construído na função).
+   - `internal/tui/*` e `telegram/progress.go:107` não são listas de perfil ou config.
 
-Método: `go/ast` + `go/types` (ferramenta temporária fora do repositório) sobre chamadas de `slog.Info/Warn/Error/Debug/Log*/*Context/With` e `slog.Any`, em `internal` e `cmd` (sem testes). 146 chamadas; 134 valores candidatos em `internal`, 2 em `cmd`. Valores escalares (string, int, bool, int64) e erros ficam fora desta lista.
+### Trilha AUD-09 (reproduzida; desenho corrigido)
 
-**Erros (contados à parte):** 14 sites com tipo `error` (ex.: `setup.go:151,352`; `activation_dispatch.go:226,254`; `delivery.go:38`; `ipc/server.go` 9 sites). Tratados por `Error()` em ambos os formatos.
-
-**Não textuais, não erro (KindAny):**
-- `recover()` (`interface{}`), 12 sites: `ipc/server.go:141,214,267`; `bridge/bridge.go:194,290,309,364,500`; `bridge/cancel_coalescer.go:72`; `bridge/compaction.go:109`; `pipeline/query_execute.go:218,247`. Valores de pânico em produção são erros de runtime (erros, tratados à parte) ou strings de `panic("literal")`; a única chamada `panic(` fora de testes com outro argumento é a única do pacote, sem valor com token.
-- `conn.RemoteAddr()` (`net.Addr`), `ipc/server.go:155`: endereço de socket local.
-- `unknown` (`[]string` de nomes de ferramenta), `internal/agents/registry.go:203,206`: nomes de configuração.
-- `level` (`slog.Level`, inteiro nomeado), `internal/observability/logger.go:48`.
-- `ev.Phase` (`pipeline/long_session_telemetry.go:582`) e `req.Options.Model` (`pipeline/pipeline.go:634`): tipo não resolvido pelo importador de origem; pelo contexto são nomes de fase e de modelo.
-
-**Conclusão:** nenhum valor não textual pode carregar token hoje. Não há parada. Os valores de pânico, se fossem strings com token, seriam redigidos pelo wrapper de qualquer forma.
+9. **Vermelho do desenho anterior:** o teste de linha escrita, com o handler de origem e um sink de escrita nos dois formatos, falhou em sete casos antes da correção, com o segredo de 35 caracteres: `failing MarshalText`, `failing MarshalJSON`, chave de atributo, nome de grupo (texto e JSON). Vermelho adicional com escapes literais na fonte, que a versão de valor não cobria.
+10. **Rejeitado:** refazer a formatação de cada valor. Problemas: aumentou o arquivo de 114 para 191 linhas; avalia cada valor duas vezes; não cobria chaves, nomes de grupo, texto de `MarshalText`/`MarshalJSON` que falha, nem escapes na linha; e escondia o texto `!PANIC` do próprio slog atrás de `<nil>`. A premissa "o logger entraria em pânico" estava errada: `log/slog` recupera em `handler.go:584-590` e escreve o próprio marcador.
+11. **Correção adotada:** redigir a linha final. `redactingWriter` (`internal/observability/redacting_writer.go`) envolve o `io.Writer` em `initLogger`. `slog` faz uma escrita por registro, sob o mutex do handler (`log/slog/handler.go:319-321`); o escritor chama `redact.LogLine` na linha e devolve `len(p)` em caso de sucesso. Erros de escrita são propagados. `redactingHandler` e `redactAny` voltam ao conteúdo de `origin/main`.
+12. **Escapes na linha:** `redact.LogLine` (`internal/redact/redact.go`) mascara cada escape (`\\uXXXX`, `\\xXX`, barra e um caractere) com espaços do mesmo tamanho em uma cópia usada só para achar tokens. Os deslocamentos continuam válidos, o texto do escape não muda, e o `\\b` passa a casar. Como os dígitos do escape viram espaço, `\\u0007` seguido de token não se funde com os dígitos. `BotTokens` não mudou para os outros chamadores.
+13. **JSON:** a redação troca apenas trechos de token, que não têm aspas nem barras invertidas; a linha continua JSON válido (testado com `json.Unmarshal` em cada linha).
+14. **Limites documentados:**
+    - `[]byte` em JSON é base64 e não é decodificado. Nenhum site de produção do inventário passa esse tipo. A garantia é só que o token não aparece em texto puro na linha.
+    - Token colado a caractere de palavra no texto decodificado não é token para `BotTokens` (mesma regra de antes). Escape literal digitado no código-fonte (`x\\x1b<token>`) segue essa regra.
+    - Custo: ver tasks.md, seção 5 (medição).
+15. **Inventário de valores não textuais** (ferramenta temporária com `go/ast` e `go/types`, fora do repositório, de 2026-12-29): 146 chamadas de log; 134 candidatos em `internal`, 2 em `cmd`. Não textuais e não erro: 12 valores de `recover()` (`ipc/server.go:141,214,267`, `bridge/bridge.go:194,290,309,364,500`, `bridge/cancel_coalescer.go:72`, `bridge/compaction.go:109`, `pipeline/query_execute.go:218,247`); `conn.RemoteAddr()` (`ipc/server.go:155`); `unknown` ([]string, `agents/registry.go:203,206`); `level` (`observability/logger.go:48`); `ev.Phase` (`pipeline/long_session_telemetry.go:582`) e `req.Options.Model` (`pipeline/pipeline.go:634`), tipos não resolvidos pelo importador. Erros à parte: 14 sites de tipo `error`.
+    - **Conclusão:** nenhum valor não textual carrega token nesse inventário de 2026-12-29. Não é prova de ausência para código futuro.
 
 ### Trilha sessão em logs (adição aprovada)
 
-12. **Vermelho original:** sink imprimia `/private/agent-home/sessions/abc.jsonl`; resume imprimia o caminho completo.
-13. **Dono:** `redactedLog` aplica `baseNameSessionPaths(redactSDKError(msg))`. Cobre `query start` (`query.ts:164`, via sink injetado), `session not found` (`index.ts:2677`) e erros SDK brutos. `query.ts` só exporta `createQueryRequest` para o teste.
-14. **Regex:** a primeira versão excluía `=` do diretório e quebrava `/home/a=b/s/x.jsonl`; a versão atual captura a chave opcional: `(?<![^\\s"'\`])((?:[\\w-]+=)?)[^\\s"'\`]*\\/([^\\s"'\`/]+\\.jsonl)` → `$1$2`. Vermelho na versão anterior: `/home/a=b/s/x.jsonl` e `resume=/home/a=b/s/x.jsonl` falharam; a regex atual passa em todos os casos.
-15. **Linearidade:** o lookbehind só deixa iniciar casamento no começo de cada token; cada token é varrido uma vez. Testes com linha longa sem caminho e token longo de separadores.
-16. **Teste de `query start`:** `createQueryRequest` exportado; stub com as cinco dependências que ele chama (`log` real, `chatKey`, `emit`, `createRequestLifecycle`, `createToolDurationTracker`). Vermelho com a chamada de basename removida; verde restaurado.
+16. `redactedLog` aplica `baseNameSessionPaths(redactSDKError(msg))`. Regex final: `(?<![^\\s"'\`])((?:[\\w-]+=)?)[^\\s"'\`]*\\/([^\\s"'\`/]+\\.jsonl)` → `$1$2`.
+17. **Pior caso medido** (1 MB, sink completo, incluindo redação e truncamento a 2048 caracteres): 30 a 68 ms conforme a forma da linha (`word a=b/c` 60 ms; `/a` repetido 61 ms; `a.jsonl:file=/b/y.jsonl` 31 ms; `x=y/z=` 68 ms; caminhos entre aspas 46 ms). Medido com script temporário, removido.
+18. **Limites cosméticos (registrados, não corrigidos):**
+    - `(/d/x.jsonl)` perde o parêntese de abertura: a parte antes do caminho entra no grupo de prefixo e é descartada. Resultado: `x.jsonl)`.
+    - `a.jsonl:file=/b/y.jsonl` mantém só o último nome: `y.jsonl`. O prefixo `a.jsonl:file=` é descartado.
+19. **Teste de `query start`:** `createQueryRequest` exportado; stub com as cinco dependências que ele chama; `log` é o sink real. Vermelho sem o basename; verde com ele.
 
 ### Go `sessionFilePathRE` (follow-up, não alterado)
 
-Leitura de `internal/pipeline/redaction.go:127`: `[^\\s"'\\x60]*/([^\\s"'\\x60/]+\\.jsonl)` substitui a correspondência inteira pelo nome. Consequência: a chave colada (`resume=`) é descartada e o diretório também, exceto quando o diretório tem espaço (fragmento após o espaço, limite já documentado no código). Não vaza diretório sem espaço. Não reproduzido por teste de execução.
+`internal/pipeline/redaction.go:127`: a correspondência inteira, incluindo a chave colada e o diretório, é trocada pelo nome. Consequência: a chave é descartada; o diretório também, salvo quando há espaço no diretório (fragmento após o espaço, limite já documentado no código). Não reproduzido por teste de execução.
 
 ## Risks / Trade-offs
 
-- Mudança de saída para valores com token: tipo vira string. Só valores redigidos mudam.
-- Teste de concorrência: canal, sem `sleep`; `-count=20` sob `-race`.
-- Basename por regex: caminho com espaço sem aspas mantém o primeiro fragmento (limite documentado).
+- Lista do agente, após a correção, é um slice novo por job: custo de cópia por requisição de cron, desprezível (listas de dezenas de nomes).
+- Escritor de linha: custo por linha de log (medido em tasks.md).
+- Mudança de hash de aprovação para listas antes corrompidas: não testada diretamente.
 
 ## Validation
 
-- `go test -race -count=20 ./internal/pipeline/ -run ChatScope` e `./internal/observability/`.
+- `go test -race -count=20` para `./internal/observability/ ./internal/redact/`, `./internal/cron/ -run 'CronGrant|RemoveToolNames|ToolNameHelpers'` e `./internal/pipeline/ -run ChatScope`.
 - `go build ./...`, `go vet`, `go test -count=1 ./... -short`.
-- Bridge: `npm run typecheck`; `npm test` (914 aprovados: 905 da etapa anterior mais 9); `make bridge` duas vezes, sem diferença depois do commit.
+- Bridge: `npm run typecheck`; `npm test`; `make bridge` duas vezes, sem diferença depois do commit.
 - `golangci-lint`: só o errcheck pré-existente em `internal/bridge/compaction.go:128`.
 - `self-review` sobre o diff contra `origin/main`.

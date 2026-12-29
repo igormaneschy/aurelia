@@ -1,53 +1,35 @@
 # Tasks
 
-## 1. Trilha AUD-06 (reproduzida, corrigida)
+Cada item marcado foi reproduzido por um comando desta rodada. Itens não marcados não foram feitos.
 
-- [x] 1.1 Teste de aliasing em `internal/pipeline/chat_scope_alias_test.go`. Vermelho: "chat scope wrote \"Read\" into profile backing array at 1".
-- [x] 1.2 Teste de concorrência sincronizado por canal. Vermelho: "race detected during execution of test".
-- [x] 1.3 Decisão registrada em design.md (itens 1 e 3).
-- [x] 1.4 Correção em `appendUniqueTools` (`slices.Clone`). Verde, `-race -count=20`. Commit `1a8abb2`.
-- [x] 1.5 Não aplicável (reproduzido).
+## 1. AUD-06 pipeline (chat scope)
 
-## 2. Trilha AUD-09 (reproduzida, corrigida em duas rodadas)
+- [x] 1.1 Teste vermelho registrado: `chat scope wrote "Read" into profile backing array at 1` sob `-race`.
+- [x] 1.2 `appendUniqueTools` copia a lista antes de anexar; `go test -race -count=20 ./internal/pipeline/ -run ChatScope` sai com 0.
 
-- [x] 2.1 Teste de tabela nos formatos texto e JSON (`redacting_handler_test.go`). Vermelho original: 18 falhas.
-- [x] 2.2 Teste de igualdade byte a byte para valores sem token.
-- [x] 2.3 Decisão registrada em design.md (itens 5 a 11).
-- [x] 2.4 Primeira correção (`2c93880`) rejeitada: `json.Marshal` em todo valor, inclusive erros e modo texto. Vermelho registrado nela: "plain error was marshalled 1 times", "text mode marshalled the value 1 times".
-- [x] 2.5 Correção final (`daadc64`): formas por handler embrulhado; sem `json.Marshal` em texto; erro comum em JSON via `Error()`; pânico vira `<nil>`. Verde no pacote e em `-race -count=20`.
-- [x] 2.6 Testes novos: erro com `MarshalJSON` que registra chamada (texto e JSON); valor com `MarshalJSON` em texto; erro tipado nil, Stringer nil, `MarshalJSON` e `MarshalText` com pânico.
-- [x] 2.7 Limites registrados em design.md (item 11) e na spec.
-- [x] 2.8 Inventário de valores não textuais (design.md, seção "Inventário"): 146 chamadas, 134 candidatos em `internal`, 2 em `cmd`, 14 erros à parte. Nenhum valor não textual pode carregar token hoje.
+## 2. Cron grants
 
-## 3. Trilha sessão em logs do bridge (adição aprovada)
+- [x] 2.1 Testes vermelhos registrados (`go test ./internal/cron/ -run 'CronGrant|RemoveToolNames|ToolNameHelpers'`): escrita além do comprimento, negação perdida do primeiro job, lista de permissões `[Read Write Write]`, parâmetro alterado.
+- [x] 2.2 Correção em `internal/cron/approval_tools.go`; commit `f07fade`; `-race -count=20` sai com 0.
+- [x] 2.3 Inventário de escritas in-place: `approval_tools.go:101,122` corrigidos; demais sítios verificados e listados em design.md.
 
-- [x] 3.1 Testes do sink e do resume não encontrado. Vermelho registrado.
-- [x] 3.2 Correção em `redactedLog`, commit `ccec979`.
-- [x] 3.3 Regex corrigida para não quebrar `/home/a=b/s/x.jsonl` (commit `8e75ec6`). Vermelho nos casos `a=b`; verde na tabela de seis casos e nos dois testes de linha longa.
-- [x] 3.4 Teste da linha `query start` com `createQueryRequest` exportado e stub mínimo. Vermelho com a chamada de basename removida; verde restaurado.
-- [x] 3.5 Inventário de sites (design.md e tabela abaixo). Sem outro site da mesma classe além dos cobertos pelo sink.
-- [x] 3.6 `make bridge` duas vezes, mesmo hash; depois do commit, sem diferença.
+## 3. Redação de logs (AUD-09)
 
-### Sites com caminho de sessão (verificados)
+- [x] 3.1 Teste de linha escrita pelo `initLogger` vermelho no desenho anterior (7 casos: MarshalText, MarshalJSON, chave, grupo; mais escapes).
+- [x] 3.2 `redactingWriter` e `redact.LogLine`; `redactingHandler` restaurado ao conteúdo de `origin/main`; commit `92e34ac`; `-race -count=20` sai com 0.
+- [x] 3.3 Benchmark: `BenchmarkRedactingWriterOrdinaryLine` ~4,7 µs e 128 B/op por linha de ~190 bytes; `BenchmarkBareWriterOrdinaryLine` ~2 ns (sem escritor).
+- [ ] 3.4 Inventário de valores não textuais repetido por ferramenta fora do repositório (não reexecutado nesta rodada).
 
-Bridge: `query.ts:164` (corrigido via sink), `query.ts:371` (erro bruto, via sink), `index.ts:2677` (corrigido via sink), `index.ts:3326, 3392, 3489` (erros brutos, via sink), `index.ts:3346, 3436, 3451, 3605, 3676, 3698, 3731` (já tinham basename; idempotente), `index.ts:338` (só id), `query-session.ts:165, 172` (sem caminho).
+## 4. Bridge: sessão em logs
 
-Go: `session_lifecycle.go:174, 234, 302, 343`, `process_death_retry.go:186`, `commands_status.go:141`, `tui_handler.go:870`, `tui_command_handler.go:41` já usam `RedactSessionErrorText` ou `filepath.Base`. `pipeline.go:737, 739` (id). `pipeline.go:1652` (erro bruto do banco de execuções; relatado, fora de escopo). `migrate_memory.go:564` (não é sessão).
+- [x] 4.1 Teste de `query start` e teste de linha longa com asserção sobre a mensagem inteira (commit `f0e8797`).
+- [x] 4.2 Pior caso de 1 MB medido com script temporário removido: 30 a 68 ms por forma de linha.
+- [ ] 4.3 Limites cosméticos registrados em design.md; não corrigidos.
 
-Aberto: `sessionFilePathRE` (`internal/pipeline/redaction.go:127`): descarta a chave e o diretório; só vaza fragmento após espaço no diretório (limite documentado). Follow-up.
+## 5. Medição de custo
 
-## 4. Validação
+- [x] 5.1 Custo por linha comum: ver 3.3. Delta de produção: ver relatório final.
 
-- [x] 4.1 `go build ./...` e `go vet` nos pacotes tocados: exit 0.
-- [x] 4.2 `go test -count=1 ./... -short`: exit 0, 34 pacotes ok.
-- [x] 4.3 `go test -race -count=20` (observability inteiro; ChatScope em pipeline): exit 0.
-- [x] 4.4 `npm run typecheck`: exit 0. `npm test`: 914 aprovados, 0 falhas.
-- [x] 4.5 `golangci-lint run`: exit 1, só o errcheck pré-existente em `internal/bridge/compaction.go:128`.
-- [x] 4.6 `git diff --check`: exit 0 (linha em branco no fim da spec corrigida).
-- [x] 4.7 `openspec validate runtime-isolation-regressions --strict`: exit 0.
-- [x] 4.8 `self-review`: ver relatório de delta de produção no resumo final.
+## 6. Validação
 
-## 5. Deploy e arquivamento (pendentes, fora deste escopo)
-
-- [ ] 5.1 Sem deploy, promoção, versão, CHANGELOG, push, PR ou acesso ao NAS neste change.
-- [ ] 5.2 Arquivamento só após validação ao vivo e aprovação do Igor.
+- [ ] 6.1 Build, vet, testes curtos completos, `-race`, `npm`, `make bridge`, golangci-lint, `openspec validate --strict`, `git diff --check`, self-review: ver relatório final.

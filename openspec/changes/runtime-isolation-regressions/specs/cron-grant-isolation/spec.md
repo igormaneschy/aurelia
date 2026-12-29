@@ -1,0 +1,29 @@
+## Purpose
+
+Garantir que a concessão de um job de cron não grave nas listas de ferramentas do agente, nem em capacidade livre, nem na lista de um job concorrente ou sequencial.
+
+## ADDED Requirements
+
+### Requirement: Cron grants MUST NOT write into agent tool lists
+
+Ao aplicar a concessão de um job, o sistema MUST NOT gravar em nenhum elemento, inclusive além do comprimento, das listas `AllowedTools` ou `DisallowedTools` recebidas do agente. A remoção de nomes e a adição de nomes MUST devolver listas novas, preservando nil e lista vazia não nula.
+
+#### Scenario: Spare capacity in an agent deny-list
+
+- **WHEN** a lista de negações do agente tem capacidade livre e um job aplica sua concessão
+- **THEN** nenhum elemento além do comprimento original é escrito
+
+#### Scenario: Sequential jobs on one agent
+
+- **WHEN** dois jobs com concessões diferentes rodam em sequência sobre o mesmo agente
+- **THEN** a negação de `mcp` do primeiro job permanece em sua lista
+
+#### Scenario: Agent allow-list after a removal
+
+- **WHEN** um job remove um nome da lista de permissões que recebeu do agente
+- **THEN** a lista de permissões do agente permanece igual à original
+
+#### Scenario: Nil and empty lists
+
+- **WHEN** a remoção ou a adição recebe nil ou lista vazia
+- **THEN** nil continua nil, e lista vazia não nula continua não nula
