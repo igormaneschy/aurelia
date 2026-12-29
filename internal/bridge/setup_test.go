@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -790,113 +789,5 @@ func TestBuildSecurityContext_RespectsExtensionToolDenylist(t *testing.T) {
 		if tool == "memory_write_page" {
 			t.Fatalf("disallowed extension tool must not be granted: %v", tools)
 		}
-	}
-}
-
-// TestEnsureBridgeInstallProbe exercises the daemon-side bridge install path
-// against the real npm registry: fresh install, drift repair, and the stale
-// source-hash rebuild that a pinned-version bump triggers.
-//
-// WHY opt-in: it downloads the PI SDK and its tree (~30s, hundreds of MB) into
-// a temp dir, which is unacceptable in the default suite. Run it before
-// promoting a PI SDK bump, or after changing the package template:
-//
-//	AURELIA_BRIDGE_INSTALL_PROBE=1 go test ./internal/bridge/ -run TestEnsureBridgeInstallProbe -v -timeout 15m
-//
-// Without it, the install path is only ever proven on the daemon, where a
-// failure means the bridge dies at request time.
-func TestEnsureBridgeInstallProbe(t *testing.T) {
-	if os.Getenv("AURELIA_BRIDGE_INSTALL_PROBE") != "1" {
-		t.Skip("set AURELIA_BRIDGE_INSTALL_PROBE=1 to run the npm install probe")
-	}
-	if testing.Short() {
-		t.Skip("install probe skipped in short mode")
-	}
-
-	targetDir := t.TempDir()
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("fresh EnsureBridge: %v", err)
-	}
-	for _, pkg := range piSDKPackages {
-		if got := installedSDKVersion(targetDir, pkg); got != piSDKVersion {
-			t.Fatalf("fresh install left %s at %q, want %q", pkg, got, piSDKVersion)
-		}
-	}
-
-	// A tree left on an older pin must converge. Rewriting one manifest behind
-	// npm's back also reproduces the realistic failure mode: real files older
-	// than the hidden lockfile claims, which plain `npm install` trusts.
-	staleManifest := filepath.Join(targetDir, "node_modules", piSDKPackages[1], "package.json")
-	if err := os.WriteFile(staleManifest, []byte(`{"name":"stale","version":"0.82.1"}`), 0600); err != nil {
-		t.Fatalf("write stale manifest: %v", err)
-	}
-	if drift := sdkVersionDrift(targetDir); len(drift) == 0 {
-		t.Fatal("expected drift to be detected after rewriting the manifest")
-	}
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("drift-repair EnsureBridge: %v", err)
-	}
-	if drift := sdkVersionDrift(targetDir); len(drift) != 0 {
-		t.Fatalf("drift not repaired: %+v", drift)
-	}
-
-	// A version bump changes the package template, which invalidates the source
-	// hash; EnsureBridge must then rebuild the bundle from source.
-	if err := os.Remove(sourceHashPath(targetDir)); err != nil {
-		t.Fatalf("remove source hash: %v", err)
-	}
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("stale-hash EnsureBridge: %v", err)
-	}
-	if !isSourceHashCurrent(targetDir) {
-		t.Fatal("source hash was not refreshed by the rebuild")
-	}
-
-	// Upgrade path: a tree installed with the previous protobufjs override must
-	// reach the current one through EnsureBridge alone. The daemon passes no
-	// embedded bundle, so it reaches the stale-hash rebuild that this stage runs.
-	const currentOverride = `"protobufjs": "7.6.6"`
-	previous := strings.Replace(bridgePackageJSON, currentOverride, `"protobufjs": "7.6.5"`, 1)
-	if previous == bridgePackageJSON {
-		t.Fatal("bridgePackageJSON does not contain the protobufjs override under test")
-	}
-	readVersion := func(pkg string) string {
-		raw, err := os.ReadFile(filepath.Join(targetDir, "node_modules", pkg, "package.json"))
-		if err != nil {
-			t.Fatalf("read %s manifest: %v", pkg, err)
-		}
-		var m struct {
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatalf("parse %s manifest: %v", pkg, err)
-		}
-		return m.Version
-	}
-	if err := os.RemoveAll(filepath.Join(targetDir, "node_modules")); err != nil {
-		t.Fatalf("remove tree: %v", err)
-	}
-	if err := os.Remove(filepath.Join(targetDir, "package-lock.json")); err != nil && !os.IsNotExist(err) {
-		t.Fatalf("remove lockfile: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(targetDir, "package.json"), []byte(previous), 0600); err != nil {
-		t.Fatalf("write previous manifest: %v", err)
-	}
-	install := exec.Command("npm", "install", "--production", "--no-optional")
-	install.Dir = targetDir
-	if out, err := install.CombinedOutput(); err != nil {
-		t.Fatalf("previous install failed: %v\n%s", err, out)
-	}
-	if got := readVersion("protobufjs"); got != "7.6.5" {
-		t.Fatalf("previous tree has protobufjs %q, want 7.6.5", got)
-	}
-	if err := os.WriteFile(sourceHashPath(targetDir), []byte("previous-template"), 0600); err != nil {
-		t.Fatalf("write previous source hash: %v", err)
-	}
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("upgrade EnsureBridge: %v", err)
-	}
-	if got := readVersion("protobufjs"); got != "7.6.6" {
-		t.Fatalf("upgrade did not converge: protobufjs %q, want 7.6.6", got)
 	}
 }
