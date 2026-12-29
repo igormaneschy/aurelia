@@ -42,3 +42,28 @@
 ## Open Questions
 
 Nenhuma bloqueante. O resultado da investigação registra a causa da divergência, mas não muda o requisito nem a guarda.
+
+## Findings (2026-12-29)
+
+### Test count divergence (tasks 1.1 to 1.3)
+
+- Not proven. The logs of CI runs #139 and #140 are not listed: `gh run list --limit 400` across all workflows returns runs 1 to 365 and neither number. Task 1.1 (HARD entry table) is blocked until those logs are available.
+- Ruled out on this tree: the registered list is not missing a top-level file. Top-level `bridge/*.test.ts` and the `test` script entries both count 33 (the guard test checks this set equality on every run).
+- Ruled out: the `node_modules` test file as a runner input. `npm test` runs only the explicit names in the `test` script, so a file under `node_modules` is not executed.
+- Local baseline before the guard: `npm test` reports 899 pass, 0 fail, 0 skipped. After the guard: 903 pass.
+- CI selection (not a silent skip): the `bridge-typecheck` job, which runs `npm test`, is selected by path. `.github/scripts/ci_scope.py:120-129` adds it when `bridge/` changes, and `ci-required` (`.github/workflows/ci.yml:396`) aggregates the selected jobs. Run 52487719090 (bridge change) shows `bridge-typecheck` 803 pass, 0 fail. The term "Gate S" does not appear in the repository, so this section names the selector as it exists in code.
+
+### Flaky test 2a (TestLivenessTimeout_EventsResetEscalation)
+
+- Cause: fixed 25 ms sleeps against 20 ms watchdog stages (test-side). Fixed by bounded waits on observed warnings and a separate 500 ms urgent lead. Evidence: tasks 2a.
+
+### Flaky test 2b (TestSchedulerRecordsCanceledExecution): verdict B, production path, no fix
+
+- Reproduced with `-race` in a scratch copy with traces (not committed): 31/60 failing at 5 s under 4x burners in the clean run (earlier runs: 16/60 and 33/60). With a 60 s bound, 7 of 8 runs failed and none of the 7 reached the state.
+- Interleaving: the test's `waitForCronBridgeState` pings every 10 ms through `ExecuteSync`. `ping` takes the single probe stream (`internal/bridge/bridge.go:448`), limited to one in flight (`internal/bridge/event_buffer.go`, `acquireKind`, probe case `probeActive >= 1`). The cron liveness ping `runJob` (`internal/cron/runtime.go:257-263`, wired at `runtime.go:78` to `Bridge.Ping`) hits the same slot.
+- `Bridge.Ping` (`internal/bridge/bridge.go:632-660`) retries `errTooManyStreams` three times, 10 ms apart. When the probe slot is held across that window, `Ping` returns `bridge: ping failed: bridge: too many active request streams`, `runJob` returns before `prepare`, and no `query` is sent.
+- Timings (scratch trace, 5 s bound, 60 runs): passing runs (29) reach `prepare` at median 693 ms and the state at median 747 ms; failing runs (31) fail the liveness ping at median 351 ms and never reach `prepare`.
+- User-visible effect for real cron jobs: a due job whose liveness ping collides with another probe is not run. The scheduler records the execution as failed with the ping error (`internal/cron/scheduler.go:196-204`). Whether a failed occurrence is retried is not verified here. The scratch copy never exercised a real daemon.
+- Trigger in the test: the 10 ms ping loop keeps the probe slot busy. The fix belongs in production (retry budget or busy handling in `Ping`/`runJob`), so this change does not patch it, per the brief.
+- Not yet verified: how often other production callers probe the bridge concurrently (the only in-tree `ExecuteSync` ping caller found is `Bridge.Ping`).
+- Scratch instrumentation: the node-side trace did not record (path placeholder problem in the scratch harness), so the bridge-side timestamps are absent. The Go-side timeline is complete for the failing run.
