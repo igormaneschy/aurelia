@@ -1,31 +1,46 @@
-# Tasks — telegram-rich-messages
+# Tarefas — telegram-rich-messages
 
-Todas as tarefas estão abertas: change apenas planejada, sem implementação aprovada.
+Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`, sem push, sem deploy e sem integração do daemon ao vivo.
 
 ## 1. Gate de viabilidade
+- [x] 1.1 Parâmetros, limites, tags, atributos e quebras de linha lidos na página oficial em 2026-12-29 (design, "Fontes verificadas").
+- [x] 1.2 Teste com `httptest` e `telebot.NewBot(Offline)` para payload, thread e classificação 4xx.
+- [ ] 1.3 Suporte mínimo de cliente: decisão de Igor pendente. Até lá a flag fica desligada.
+- [x] 1.4 `resendPendingDelivery` lido (`delivery_recovery.go:67`): reenvia partes pendentes; incerto só com `/recuperar confirmar` (`:33-40`).
 
-- [ ] 1.1 Parcial (29/12/2026): parâmetros e limite de `sendRichMessage` lidos na página oficial. Falta ler o formato `blocks` e as opções de formatação, e registrar a fonte no design — Done: formato e limites completos registrados — Verify: leitura registrada com URL e data.
-- [ ] 1.2 Teste com `httptest` e `telebot.NewBot` apontando para servidor fake: confirma método, payload, extração de `*telebot.Message` e o comportamento de `extractOk` com flood — Done: teste passa e a diferença de flood é registrada — Verify: `go test ./internal/telegram -run TestRichRawGate -count=1`.
-- [ ] 1.3 Decidir o suporte mínimo de cliente e registrar a decisão; sem decisão, a flag fica desligada — Done: registro no design — Verify: decisão escrita de Igor.
-- [ ] 1.4 Ler `resendPendingDelivery` (`internal/telegram/delivery_recovery.go:67`) e registrar se ele repete partes incertas — Done: achado registrado — Verify: leitura do corpo da função.
-
-## 2. Adaptador
-
-- [ ] 2.1 Criar `internal/telegram/rich_sender.go` (create): implementa `Send` sobre `Raw` e `extractMessage` — Done: erros de flood e de falha definitiva classificados pelas funções existentes — Verify: `go test ./internal/telegram -run TestRichSenderMapsErrors -count=1`.
-- [ ] 2.2 Criar `internal/telegram/rich_fallback.go` (create): fallback HTML só em rejeição de formato, com log de motivo — Done: log presente em teste — Verify: `go test ./internal/telegram -run TestRichFallbackLogsReason -count=1`.
-- [ ] 2.3 Regra de incerteza: resultado incerto não reenvia em HTML — Done: regressão para duplicidade — Verify: `go test ./internal/telegram -run TestRichUncertainNoResend -count=1`.
+## 2. Renderizador e adaptador
+- [x] 2.1 `markdown_rich.go` (allowlist, limites, `<br>`, pilha de details, títulos h3–h6, código, links http/https) e `markdown.go` (`newMarkdownWith`).
+- [x] 2.2 `rich_send.go`: `sendRichMessage` sobre `Raw`; `sendRichReply` com redação, regra de conteúdo, fallback 4xx, espera do 429 e sanitização do erro.
+- [x] 2.3 Incerteza sem reenvio: conexão caída, resposta ilegível e pânico em `Raw`.
+- [x] 2.4 Amostras (clássico e rico) em `testdata/rich/`; `TestRichSamplesMatchGolden`.
+- [x] 2.5 Quebras de linha com `<br>`; nenhum `\n` fora de `pre`/`code`.
+- [x] 2.6 Regra de conteúdo (decisão 9).
+- [x] 2.7 429: espera antes do envio clássico; cancelamento na espera não envia. Orçamento compartilhado documentado (decisão 24).
+- [x] 2.8 Redação no ponto de entrada rico.
+- [x] 2.9 Contexto cancelado não envia nada pelo rico.
+- [x] 2.10 Pilha de `details`/`summary` (decisão 17), elementos vazios (decisão 19), NUL e UTF-8 (decisão 20), entidades (decisão 21).
+- [x] 2.11 Títulos h3–h6 (decisão 15); amostras regeneradas: `comparison-table`, `step-list-code`, `long-collapsible`, `daily-agenda` (uma linha de título cada).
 
 ## 3. Integração
+- [x] 3.1 `output.go` chama `trySendRich` (em `rich_send.go`) antes do caminho clássico.
+- [x] 3.2 Incerteza no chat: partes clássicas pendentes, sem reenvio, só com `/recuperar confirmar`.
+- [x] 3.3 `/usage` como tabela com envio rico. Sem entrada `/recuperar` (nota).
+- [x] 3.4 `rich_messages` em `AppConfig`, padrão desligado.
+- [x] 3.5 Resultados de cron em sucesso via `RichResultSender` (decisão 16). Falhas, aviso de aprovação e cards não mudaram.
 
-- [ ] 3.1 `internal/telegram/output.go` (edit): seleção de sender pela flag — Done: flag desligada não chama o método novo — Verify: `go test ./internal/telegram -run TestSendReplyRichFlag -count=1`.
-- [ ] 3.2 `internal/cron/delivery.go` (edit): resultado de agendamento pelo sender injetado — Done: texto de agendamento preservado — Verify: `go test ./internal/cron -run TestDeliveryRich -count=1`.
-- [ ] 3.3 `internal/config` (edit): flag `rich_messages` com padrão desligado — Done: padrão testado — Verify: `go test ./internal/config -run TestRichMessagesDefault -count=1`.
+## 4. Evidência
+- [x] 4.1 Formato aceito pela API real do Telegram: as cinco amostras retornaram HTTP 200 (relatado por Igor, 2026-12-29).
+- [x] 4.2 Revisão visual no celular por Igor: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Uma mudança pedida: títulos menores (tarefa 2.11).
+- [ ] 4.3 Integração do daemon com a flag ligada: não testada ao vivo.
+- [ ] 4.4 Cron ao vivo com resultado em tabela: não testado.
+- [ ] 4.5 Rune: fora desta mudança, não testado.
 
-## 4. Validação
+## 5. Validação local
+- [x] 5.1 Build, vet, `-short`, race (telegram, config, cron), golangci-lint, openspec strict, `git diff --check` e bridge inalterado. Resultados no relatório da sessão.
+- [x] 5.2 Mutações: itens 1, 2 e 6 revertidos um a um, com o teste que falha (relatório).
 
-- [ ] 4.1 `go test ./... -short`, `go vet ./...`, `openspec validate telegram-rich-messages --strict` e o self-review — Done: resultados reais anexados — Verify: comandos citados.
-- [ ] 4.2 Validação live no NAS com a flag ligada, pelo Telegram e pelo Rune — Done: Igor confirma formatação e ausência de duplicidade — Verify: `make deploy` e teste manual.
-
-## Decisões em aberto
-
-Ver a seção "Decisões em aberto" de `proposal.md`. Nenhuma decisão aqui está aprovada.
+## Seguimentos
+- [ ] S.1 Respostas longas em várias mensagens ricas (decisão em aberto).
+- [ ] S.2 Confirmar se `br` e `hr` contam como bloco (design, em aberto).
+- [ ] S.3 Orçamento único de espera para 429 (decisão 24).
+- [ ] S.4 Aviso de aprovação e cards de aprovação e ativação com HTML rico (fora desta mudança).

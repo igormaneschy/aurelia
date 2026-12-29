@@ -180,6 +180,8 @@ func (c SessionLifecycleConfig) LifecyclePolicy() session.LifecyclePolicy {
 
 // AppConfig holds all runtime configuration needed for the application.
 type AppConfig struct {
+	RichMessages bool `json:"rich_messages"`
+
 	DefaultProvider string                    `json:"default_provider"`
 	DefaultModel    string                    `json:"default_model"`
 	Providers       map[string]ProviderConfig `json:"providers"`
