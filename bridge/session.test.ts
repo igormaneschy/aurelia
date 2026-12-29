@@ -20,6 +20,7 @@ import {
   SecurityContext,
   SessionResumeMissingError,
   terminalErrorEvent,
+  terminalErrorEvent,
   waitForPendingMessageCount,
 } from "./index.ts";
 
@@ -718,6 +719,22 @@ function fakeResolverDeps(calls: FakeResolverCalls, existing: Set<string>, liste
 }
 
 describe("explicit resume resolution", () => {
+  it("keeps the open failure as cause and the query resume code for an I/O error", async () => {
+    const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
+    const deps = fakeResolverDeps(calls, new Set(["/sessions/direct.jsonl"]), []);
+    const eio = Object.assign(new Error("EIO: i/o error, read '/sessions/direct.jsonl'"), { code: "EIO" });
+    deps.open = () => { throw eio; };
+    let caught: unknown;
+    try {
+      await resolveSessionManagerWith(deps, { resume: "/sessions/direct.jsonl", cwd: "/project-b" }, "");
+    } catch (err: unknown) {
+      caught = err;
+    }
+    assert.ok(caught instanceof SessionResumeMissingError);
+    assert.strictEqual((caught as Error).cause, eio);
+    assert.strictEqual(terminalErrorEvent(caught).code, "session_resume_missing");
+  });
+
   it("fails with session_resume_missing and creates no session for a missing explicit resume", async () => {
     const calls: FakeResolverCalls = { open: [], create: [], inMemory: [] };
     const deps = fakeResolverDeps(calls, new Set(), []);

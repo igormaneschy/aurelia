@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -98,6 +99,20 @@ func init() {
 // RedactSecrets is the public wrapper for redactSecrets, shared with other
 // packages (e.g. dream nudge prompt) that need credential redaction.
 func RedactSecrets(s string) string { return redactSecrets(s) }
+
+// RedactSessionErrorText returns err's text for a log line: the session file
+// path is replaced by its base name, then secrets are redacted. Log lines never
+// carry the directory of a session file. It returns "" for nil.
+func RedactSessionErrorText(err error, sessionPath string) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	if sessionPath != "" {
+		text = strings.ReplaceAll(text, sessionPath, filepath.Base(sessionPath))
+	}
+	return redactSecrets(text)
+}
 
 // redactSecrets replaces common credential patterns with [REDACTED].
 // All regexes are pre-compiled at init for performance.

@@ -3145,8 +3145,8 @@ async function createModelRuntime(agentDir) {
 var SESSION_RESUME_MISSING = "session_resume_missing";
 var SessionResumeMissingError = class extends Error {
   code = SESSION_RESUME_MISSING;
-  constructor(target, reason) {
-    super("session resume target is unavailable (".concat(reason, "): ").concat(redactSDKError(target)));
+  constructor(target, reason, options) {
+    super("session resume target is unavailable (".concat(reason, "): ").concat(redactSDKError(target)), options);
     this.name = "SessionResumeMissingError";
   }
 };
@@ -3167,7 +3167,7 @@ async function openResumeTarget(deps, file, cwd, explicit) {
   } catch (err) {
     if (!explicit) throw err;
     const reason = err instanceof Error ? err.message : String(err);
-    throw new SessionResumeMissingError(file, reason);
+    throw new SessionResumeMissingError(file, reason, { cause: err });
   }
 }
 async function resolveSessionManagerWith(deps, opts, implicitTarget) {
@@ -3649,6 +3649,15 @@ async function handleGetState(req) {
 function statsErrorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
+function statsFailureEvent(err, message) {
+  if (err instanceof SessionResumeMissingError && isNonResumableOpenCause(err.cause)) return terminalErrorEvent(err);
+  return { event: "error", message: redactSDKError(message) };
+}
+function isNonResumableOpenCause(cause) {
+  const code = cause?.code;
+  if (typeof code !== "string") return true;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
 async function safeDisposeStatsSession(session, dispose, requestId) {
   try {
     await dispose(session);
@@ -3680,7 +3689,7 @@ function createGetSessionStatsRequestLifecycle(deps) {
     if (canceled) return;
     const message = statsErrorMessage(err);
     redactedLog("get-session-stats error:".concat(deps.requestId ? " rid=".concat(deps.requestId) : "", " ").concat(message));
-    emitOnce({ event: "error", message: redactSDKError(message) });
+    emitOnce(statsFailureEvent(err, message));
   };
   const run = async () => {
     started = true;

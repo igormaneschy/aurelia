@@ -2574,8 +2574,8 @@ export const SESSION_RESUME_MISSING = "session_resume_missing";
  * session. */
 export class SessionResumeMissingError extends Error {
   readonly code = SESSION_RESUME_MISSING;
-  constructor(target: string, reason: string) {
-    super(`session resume target is unavailable (${reason}): ${redactSDKError(target)}`);
+  constructor(target: string, reason: string, options?: { cause?: unknown }) {
+    super(`session resume target is unavailable (${reason}): ${redactSDKError(target)}`, options);
     this.name = "SessionResumeMissingError";
   }
 }
@@ -2625,7 +2625,7 @@ async function openResumeTarget(deps: SessionManagerDeps, file: string, cwd: str
   } catch (err: unknown) {
     if (!explicit) throw err;
     const reason = err instanceof Error ? err.message : String(err);
-    throw new SessionResumeMissingError(file, reason);
+    throw new SessionResumeMissingError(file, reason, { cause: err });
   }
 }
 
@@ -3295,6 +3295,22 @@ export interface GetSessionStatsRequestLifecycle {
 export interface GetSessionStatsRequestRegistration { release(): void; }
 
 function statsErrorMessage(err: unknown): string { return err instanceof Error ? err.message : String(err); }
+/** Keeps the structured resume code (AUR-003) on a stats failure, so the Go
+ * layer classifies a missing session without parsing text. Other failures
+ * keep the plain redacted message. */
+function statsFailureEvent(err: unknown, message: string): OutEvent {
+  if (err instanceof SessionResumeMissingError && isNonResumableOpenCause(err.cause)) return terminalErrorEvent(err);
+  return { event: "error", message: redactSDKError(message) };
+}
+/** A missing or unreadable-as-content session is non-resumable: an open failure
+ * with no errno code (not found, unparseable content) or ENOENT/ENOTDIR. Other
+ * errno I/O failures (EACCES, EIO, EMFILE, ...) may succeed on a later open, so
+ * stats reports them without the resume code. Query resume is unaffected. */
+function isNonResumableOpenCause(cause: unknown): boolean {
+  const code = (cause as { code?: unknown } | undefined)?.code;
+  if (typeof code !== "string") return true;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
 
 async function safeDisposeStatsSession<TSession>(session: TSession, dispose: (session: TSession) => Promise<void>, requestId?: string): Promise<void> {
   try { await dispose(session); }
@@ -3321,7 +3337,7 @@ export function createGetSessionStatsRequestLifecycle<TSession>(
     if (canceled) return;
     const message = statsErrorMessage(err);
     redactedLog(`get-session-stats error:${deps.requestId ? ` rid=${deps.requestId}` : ""} ${message}`);
-    emitOnce({ event: "error", message: redactSDKError(message) });
+    emitOnce(statsFailureEvent(err, message));
   };
   const run = async (): Promise<void> => {
     started = true;

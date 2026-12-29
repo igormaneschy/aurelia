@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/igormaneschy/aurelia/internal/pipeline"
+	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +38,8 @@ func handleTUIUsage(ctx context.Context, a *app, chatID int64, threadID int, use
 		Resume:   sessionFile,
 	})
 	if err != nil || stats == nil {
-		return "📊 Não consegui ler o uso da sessão agora. Tente novamente em instantes.", nil
+		log.Printf("tui: usage get-session-stats failed session=%s kind=%s cause=%q", filepath.Base(sessionFile), bridge.SessionStatsKindOf(err), pipeline.RedactSessionErrorText(err, sessionFile))
+		return bridge.SessionStatsMessage(err), nil
 	}
 	data := &commandresult.Usage{
 		ContextTokens:   stats.ContextTokens,

@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SESSION_RESUME_MISSING, SessionResumeMissingError, productionSessionManagerDeps, resolveSessionManagerWith, StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
 import type { GetSessionStatsRequestLifecycle } from "./index.ts";
 interface FakeSession {
   id: string;
@@ -285,6 +288,10 @@ async function logsStatsFailuresWithRequestId(): Promise<void> {
 }
 function registerStatsLifecycleCases(): void {
   it("cancels stats before creation starts without create, publish, or terminal", cancelsStatsBeforeCreationStarts);
+  it("keeps the session_resume_missing code on a stats failure", keepsResumeMissingCodeOnStatsFailure);
+  it("emits no structured code for a generic stats failure", genericStatsFailureCarriesNoStructuredCode);
+  it("classifies stats open failures by cause: I/O errno has no resume code", classifiesStatsOpenFailureByCause);
+  it("real SDK rejects non-session content as missing and leaves the file unchanged", realSdkRejectsNonSessionContentAsMissing);
   it("cancels stats during non-abortable creation without new work and disposes session", cancelsStatsDuringNonAbortableCreation);
   it("drops late stats result after cancellation without terminal", dropsLateStatsResultAfterCancellation);
   it("reads stats on demand without cache and disposes temporary session", readsStatsOnDemandWithoutCache);
@@ -296,6 +303,113 @@ function registerStatsLifecycleCases(): void {
 describe("get-session-stats request lifecycle", registerStatsLifecycleCases);
 type PiSessionSerializer = ReturnType<typeof createPiSessionSerializer>;
 interface SerializerProbe { active: number; maxActive: number; events: string[]; }
+async function keepsResumeMissingCodeOnStatsFailure(): Promise<void> {
+  const emitted: CapturedEvent[] = [];
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: async () => {
+      throw new SessionResumeMissingError("/tmp/gone.jsonl", "not found");
+    },
+    bindSession: async () => {},
+    readStats: async () => "{}",
+    disposeSession: async () => {},
+    emit: (event) => emitted.push(event),
+  });
+  await lifecycle.run();
+  assert.strictEqual(emitted.length, 1);
+  assert.strictEqual(emitted[0].event, "error");
+  assert.strictEqual(emitted[0].code, SESSION_RESUME_MISSING);
+  assert.match(String(emitted[0].message), /session resume target is unavailable/);
+}
+async function classifiesStatsOpenFailureByCause(): Promise<void> {
+  const file = "/sessions/s.jsonl";
+  const errnoError = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+  const cases: Array<{ name: string; cause: unknown; wantCode: boolean }> = [
+    { name: "not found", cause: undefined, wantCode: true },
+    { name: "invalid session content (no errno)", cause: new SyntaxError("Unexpected token"), wantCode: true },
+    { name: "ENOENT", cause: errnoError("ENOENT", "ENOENT: no such file"), wantCode: true },
+    { name: "ENOTDIR", cause: errnoError("ENOTDIR", "ENOTDIR: not a directory"), wantCode: true },
+    { name: "EIO", cause: errnoError("EIO", "EIO: i/o error"), wantCode: false },
+    { name: "EACCES", cause: errnoError("EACCES", "EACCES: permission denied"), wantCode: false },
+  ];
+  for (const c of cases) {
+    const emitted: CapturedEvent[] = [];
+    const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+      createSession: async () => {
+        throw new SessionResumeMissingError(file, c.name, { cause: c.cause });
+      },
+      bindSession: async () => {},
+      readStats: async () => "{}",
+      disposeSession: async () => {},
+      emit: (event) => emitted.push(event),
+    });
+    await lifecycle.run();
+    assert.strictEqual(emitted.length, 1, c.name);
+    assert.strictEqual(emitted[0].event, "error", c.name);
+    if (c.wantCode) assert.strictEqual(emitted[0].code, SESSION_RESUME_MISSING, c.name);
+    else assert.strictEqual("code" in emitted[0], false, c.name);
+  }
+}
+// Real SDK: a non-empty file that is not a pi session makes SessionManager.open
+// throw a plain Error. The stats path must classify it missing and leave the
+// file untouched. HOME and the agent dir point at a temp directory.
+async function realSdkRejectsNonSessionContentAsMissing(): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), "sess-home-"));
+  const dir = mkdtempSync(join(tmpdir(), "sess-cwd-"));
+  const file = join(dir, "not-a-session.jsonl");
+  writeFileSync(file, "this is not a pi session\n");
+  const before = readFileSync(file);
+  const saved: Record<string, string | undefined> = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = join(home, "agent");
+  try {
+    let caught: unknown;
+    try {
+      await resolveSessionManagerWith(productionSessionManagerDeps(), { resume: file, cwd: dir }, "");
+    } catch (err: unknown) {
+      caught = err;
+    }
+    assert.ok(caught instanceof SessionResumeMissingError);
+    const cause = (caught as Error).cause as { code?: unknown } | undefined;
+    assert.ok(cause instanceof Error);
+    assert.strictEqual(cause.code, undefined);
+
+    const emitted: CapturedEvent[] = [];
+    const lifecycle = createGetSessionStatsRequestLifecycle<unknown>({
+      createSession: () => resolveSessionManagerWith(productionSessionManagerDeps(), { resume: file, cwd: dir }, ""),
+      bindSession: async () => {},
+      readStats: async () => "{}",
+      disposeSession: async () => {},
+      emit: (event) => emitted.push(event),
+    });
+    await lifecycle.run();
+    assert.strictEqual(emitted.length, 1);
+    assert.strictEqual(emitted[0].code, SESSION_RESUME_MISSING);
+    assert.deepStrictEqual(readFileSync(file), before);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+async function genericStatsFailureCarriesNoStructuredCode(): Promise<void> {
+  const emitted: CapturedEvent[] = [];
+  const lifecycle = createGetSessionStatsRequestLifecycle<FakeSession>({
+    createSession: async () => {
+      throw new Error("sdk exploded");
+    },
+    bindSession: async () => {},
+    readStats: async () => "{}",
+    disposeSession: async () => {},
+    emit: (event) => emitted.push(event),
+  });
+  await lifecycle.run();
+  assert.strictEqual(emitted.length, 1);
+  assert.strictEqual(emitted[0].event, "error");
+  assert.strictEqual("code" in emitted[0], false);
+}
 async function failFirstSerializedCreation(serialize: PiSessionSerializer, probe: SerializerProbe): Promise<void> {
   const failure = new Error("creation failed");
   const gate = deferred<void>();

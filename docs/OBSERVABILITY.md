@@ -208,7 +208,7 @@ evento `session_lifecycle` registra o resultado limitado dessa recolha:
 | `stats_attempted` | A recolha correu (sessão com `session_file`) |
 | `stats_ok` | A recolha devolveu stats utilizáveis |
 | `stats_ms` | Duração da chamada `GetSessionStats` em ms, incluindo espera/fila no bridge, limitada (só quando tentada); não é a duração do turno |
-| `stats_err` | `timeout`, `bridge_error` ou `nil`; texto cru fica no journal |
+| `stats_err` | `timeout`, `bridge_error`, `session_missing` (sessão explícita não retomável: não encontrada ou conteúdo que não é sessão válida) ou `nil` (legado: não é mais produzido; linhas antigas continuam válidas); texto cru fica no journal |
 
 Uma falha é fail-open: a decisão usa os sinais do store e o TokenGuard não escala
 com contexto desconhecido. A linha de base abaixo usa somente eventos já
@@ -277,10 +277,11 @@ counts AS (
     (SELECT COUNT(*) FROM filtered WHERE ok = 0) AS failures,
     (SELECT COUNT(*) FROM filtered WHERE err = 'timeout') AS timeout,
     (SELECT COUNT(*) FROM filtered WHERE err = 'bridge_error') AS bridge_error,
+    (SELECT COUNT(*) FROM filtered WHERE err = 'session_missing') AS session_missing,
     (SELECT COUNT(*) FROM filtered WHERE err = 'nil') AS nil,
     (SELECT COUNT(*) FROM filtered WHERE ok IS NULL OR ok NOT IN (0, 1)) AS invalid_ok,
     (SELECT COUNT(*) FROM filtered WHERE err IS NOT NULL
-      AND err NOT IN ('timeout', 'bridge_error', 'nil')) AS invalid_err,
+      AND err NOT IN ('timeout', 'bridge_error', 'session_missing', 'nil')) AS invalid_err,
     (SELECT COUNT(*) FROM filtered WHERE ms_raw IS NULL
       OR typeof(ms_raw) NOT IN ('integer', 'real')
       OR ms_raw < 0 OR ms_raw > 100000000) AS invalid_ms,
@@ -296,6 +297,7 @@ SELECT
   c.failures,
   c.timeout,
   c.bridge_error,
+  c.session_missing,
   c.nil,
   c.invalid_ok,
   c.invalid_err,
@@ -352,7 +354,7 @@ NAS; nenhum banco local foi usado.
   `2026-12-15T18:44:53Z` e `2026-12-16T21:44:21Z`. Esses timestamps descrevem
   apenas eventos persistidos; não se infere atividade ou inatividade.
 - Agregado: `tentativas=35`, `sucessos=35`, `falhas=0`
-  (`timeout=0`, `bridge_error=0`, `nil=0`); integridade `invalid_ok=0`,
+  (`timeout=0`, `bridge_error=0`, `nil=0`; esta execução é anterior à classe `session_missing`, que não aparece nela); integridade `invalid_ok=0`,
   `invalid_err=0`, `invalid_ms=0`; `N=35`; `p50=116 ms` (18º de 35);
   `p95=230 ms` (34º de 35); `sample_status=ok` (não insuficiente).
 - Reexecuções: duas execuções independentes na mesma janela devolveram

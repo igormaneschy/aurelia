@@ -13,7 +13,7 @@ Evidência verificada (base `721a1da`):
 
 ## What Changes
 
-- `GetSessionStats` retorna erro tipado `SessionStatsError` com `Kind` em `missing`, `unsupported`, `transient` ou `protocol`, preservando a causa. Conteúdo vazio deixa de ser sucesso sem stats.
+- `GetSessionStats` retorna erro tipado `SessionStatsError` com `Kind` em `missing`, `unsupported`, `transient` ou `protocol`, preservando a causa. `missing` vem do código estruturado `session_resume_missing` (emitido também pelo `get-session-stats` em `bridge/index.ts`) ou de conteúdo vazio; nunca de texto de erro. Conteúdo vazio deixa de ser sucesso sem stats.
 - Retry automático apenas para `transient`, com limite fixo.
 - Orientação para `/new` **somente** quando a falha significa que a sessão armazenada não pode ser retomada (kind `missing`). Para `unsupported`, `protocol` e falhas sem recuperação aplicável, a mensagem informa a falha e não recomenda `/new`.
 - Nenhum caminho apaga sessão, histórico ou arquivo de sessão.
@@ -30,15 +30,16 @@ Evidência verificada (base `721a1da`):
 
 ## Owner e extrações permitidas
 
-- Dono do erro tipado: `internal/bridge` (`bridge.go`, novo `session_stats_error.go`).
+- Dono do erro tipado: `internal/bridge` (`bridge.go`, novo `session_stats_error.go`). O código estruturado é emitido por `bridge/index.ts` (`statsFailureEvent`); o bundle embutido (`internal/bridge/bundle.js`, espelhado em `bundle.ts`) é regenerado por `make bridge`.
 - Donos das superfícies: `cmd/aurelia` (`tui_command_handler.go`, `tui_handler.go`) para a TUI; `internal/telegram/commands_status.go` (`cmdUsage`) para o Telegram; `internal/pipeline/session_lifecycle.go` para o consumidor do pipeline. A tarefa 1.1 confirma por grep o nome do comando Telegram que chama `cmdUsage`.
-- Extração permitida: um helper pequeno de mensagem em `cmd/aurelia` ou `internal/pipeline` (o dono que já expõe o consumidor), sem módulo novo de UI.
+- Extração permitida: o helper `SessionStatsMessage` (Kind → texto) fica em `internal/bridge/session_stats_error.go`, pacote que define `Kind` e que TUI e Telegram já importam, sem ciclo e sem módulo novo de UI.
 
 ## Invariantes
 
 - `get-session-stats` continua sem cache e com sessão temporária descartada.
 - Nenhum erro de stats remove, renomeia ou trunca histórico ou arquivo de sessão.
 - `/new` só é recomendado quando a sessão armazenada não pode ser retomada.
+- `missing` é decidido pelo código estruturado, nunca pelo texto de erro do bridge.
 - Mensagens não expõem caminho completo, segredos ou texto bruto do bridge.
 
 ## Non-goals
@@ -50,5 +51,5 @@ Evidência verificada (base `721a1da`):
 
 ## Impact
 
-- Código: `internal/bridge`, `cmd/aurelia`, `internal/telegram` (somente `commands_status.go`), `internal/pipeline` (consumidor).
+- Código: `internal/bridge` (`bridge.go`, `session_stats_error.go`), `bridge/index.ts` e o bundle embutido, `cmd/aurelia`, `internal/telegram` (somente `commands_status.go`), `internal/pipeline` (consumidor).
 - Usuário: mensagens de erro de uso/estatísticas distinguem retry de `/new`.
