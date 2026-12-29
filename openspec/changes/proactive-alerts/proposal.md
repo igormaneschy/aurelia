@@ -6,7 +6,7 @@ Igor quer que o Aurelia avise sobre eventos próximos e e-mails relevantes sem s
 
 ## What Changes
 
-- **Fase 0, piloto (depende de `cron-mcp-tool-grants`, depois de v0.73.5):** grant por ferramenta sobre a entrada MCP existente `google` (sem entrada nova no `mcp.json`, sem arquivo de agente), e um job de cron criado por `/cron add` com as três leituras. O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
+- **Fase 0, piloto (depende de `cron-mcp-tool-grants`, depois de v0.73.5):** grant por ferramenta sobre a entrada MCP existente `<server>` (sem entrada nova no `mcp.json`, sem arquivo de agente), e um job de cron criado por `/cron add` com as três leituras. O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
 - **Fase 1:** leitura determinística pela mesma entrada, sem modelo: regras fixas, chave estável, outbox persistente, texto fixo.
 - **Fase 2 (esboço):** e-mail por remetente ou etiqueta, com outra entrada filtrada de leitura de e-mail.
 - **Fase 3 (esboço):** resumo opcional por LLM, sem ferramentas.
@@ -40,7 +40,7 @@ Decididas por Igor em 29/12/2026 (aprovação do piloto e da entrada filtrada no
 
 | # | Decisão | Valor |
 |---|---|---|
-| 1 | Ferramentas de leitura do piloto | `google/calendar_list_calendars`, `google/calendar_list_events` e `google/calendar_get_event`; nenhuma outra |
+| 1 | Ferramentas de leitura do piloto | `<server>/calendar_list_calendars`, `<server>/calendar_list_events` e `<server>/calendar_get_event`; nenhuma outra |
 | 2 | Calendários | Só o principal |
 | 3 | Horário e duração | Uma execução por dia, às 07:00 no horário dele, por 7 dias |
 | 4 | Avisos repetidos durante o piloto | Aceitos; Igor anota cada repetição |

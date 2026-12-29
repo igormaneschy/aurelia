@@ -8,14 +8,14 @@ O sistema SHALL aceitar o grant `<servidor>/<ferramenta>`. Um grant `<servidor>`
 - **THEN** o hash da definição é igual ao gravado antes da mudança
 
 #### Scenario: grant por ferramenta
-- **WHEN** o job é criado com `--mcp-server google/calendar_list_events`
+- **WHEN** o job é criado com `--mcp-server <server>/calendar_list_events`
 - **THEN** a chamada de outra ferramenta do mesmo servidor é bloqueada
 
 ### Requirement: Chamada MCP de job de cron é allowlist exata
 O bridge MUST permitir uma chamada `mcp` de job de cron somente quando `tool` for exatamente uma ferramenta concedida para o `server` informado, com chaves limitadas a `tool`, `server` e `args`. Toda outra forma MUST ser bloqueada.
 
 #### Scenario: nome prefixado é bloqueado
-- **WHEN** o job chama `google_calendar_list_events` com grant de `calendar_list_events`
+- **WHEN** o job chama `<server>_calendar_list_events` com grant de `calendar_list_events`
 - **THEN** a chamada é bloqueada pelo bridge
 
 #### Scenario: nome de escrita é bloqueado
@@ -30,7 +30,7 @@ O bridge MUST permitir uma chamada `mcp` de job de cron somente quando `tool` fo
 O sistema MUST recusar, na criação e na aprovação, servidor inteiro junto com ferramenta do mesmo servidor, curinga com ferramenta, ferramenta vazia, barra na ferramenta e servidor não configurado.
 
 #### Scenario: servidor inteiro e ferramenta juntos
-- **WHEN** o job pede `google` e `google/calendar_list_events`
+- **WHEN** o job pede `<server>` e `<server>/calendar_list_events`
 - **THEN** a criação é recusada com mensagem clara
 
 #### Scenario: servidor não configurado

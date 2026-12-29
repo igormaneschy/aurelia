@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Pilot entry exposes only allowlisted read tools
-O sistema SHALL expor, no piloto, somente as três leituras de calendário concedidas por ferramenta na entrada `google`. O piloto MUST NOT depender de `includeTools`, que o adaptador ignora em `mcp.json`.
+O sistema SHALL expor, no piloto, somente as três leituras de calendário concedidas por ferramenta na entrada `<server>`. O piloto MUST NOT depender de `includeTools`, que o adaptador ignora em `mcp.json`.
 
 #### Scenario: chamada de ferramenta de escrita é recusada
 - **WHEN** o job chama uma ferramenta de criação de evento pelo grant do piloto com argumentos vazios

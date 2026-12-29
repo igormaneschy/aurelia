@@ -30,3 +30,9 @@ Estado: proposta. Nenhum código de produção ainda; outro executor altera os m
 - [ ] 5.2 Escritas recusadas pelo bridge; nenhuma no log — Verify: log sem nomes de escrita.
 - [ ] 5.3 Leitura permitida aparece no log do servidor concedido — Verify: log.
 - [ ] 5.4 Nunca enviar nome de escrita a servidor real — Verify: registro.
+
+## Seguimentos propostos (fora desta mudança, não marcados)
+
+- [ ] S.1 Avisar o dono quando uma aprovação deixa de casar (mudança de config do servidor).
+- [ ] S.2 Jobs `once` presos em estado pendente.
+- [ ] S.3 Data de término para jobs recorrentes (`/cron add` não tem).
