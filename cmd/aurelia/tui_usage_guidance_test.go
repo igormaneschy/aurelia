@@ -125,24 +125,6 @@ func usageStatsStub(t *testing.T, mode string) *bridge.Bridge {
 	return b
 }
 
-// usageSessionFixture stores a real session pointer backed by a real file in a
-// persistent store and returns the file content for later comparison.
-func usageSessionFixture(t *testing.T, chatID int64, threadID int, userID int64) (*session.Store, string, []byte) {
-	t.Helper()
-	dir := t.TempDir()
-	store, err := session.NewPersistentStore(filepath.Join(dir, "sessions.json"))
-	if err != nil {
-		t.Fatalf("NewPersistentStore: %v", err)
-	}
-	file := filepath.Join(dir, "session.jsonl")
-	content := []byte("{\"type\":\"session\"}\n")
-	if err := os.WriteFile(file, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store.SetSession(chatID, threadID, userID, file)
-	return store, file, content
-}
-
 // assertUsageGuidance checks the user-facing reply: /new only when the stored
 // session cannot be resumed, retry only when the failure may pass, and no raw
 // bridge text.
