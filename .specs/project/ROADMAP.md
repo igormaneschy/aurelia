@@ -84,6 +84,8 @@ Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feat
 
 **v0.74.0 entregue em 29/12/2026:** PR #157 (merge `cffefe4`, sobre `728b7c0`) publicou a v0.74.0, com a tag anotada `v0.74.0` no commit de merge. As changes [cron-mcp-tool-grants](../../openspec/changes/archive/2026-12-29-cron-mcp-tool-grants/tasks.md) e [cron-approval-notice](../../openspec/changes/archive/2026-12-29-cron-approval-notice/tasks.md) foram arquivadas e sincronizadas nas specs de mesmo nome. A validação real no Rune e no Telegram cobriu o privado; as tarefas não validadas seguem abertas nos arquivos. **O piloto de avisos proativos (L4-3) começa agora.**
 
+**Pronto localmente, para a próxima release:** `feature/ping-busy-cause` (commit `a922630`) mantém a causa de ocupação em `Ping` quando o prazo termina antes da nova tentativa; o teste de `Ping` sem prazo deixou de depender do tempo de partida do processo filho.
+
 **Próximos itens, nesta ordem:**
 1. Mensagens ricas: [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) (L4-2), em andamento, aprovado por Igor em 29/12/2026.
 2. Rune: um pedido de histórico que falha deixa o chat em "Carregando histórico…" e bloqueia envios; uma resposta pode ficar invisível até recarregar o chat. Distinto do item de segundo plano acima. Causa provável: `desktop-rune/src/bridge.rs`, que não limpa `loading_chat` quando o pedido falha.
