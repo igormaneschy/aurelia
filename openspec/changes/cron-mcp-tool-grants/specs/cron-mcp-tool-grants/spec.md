@@ -43,3 +43,15 @@ O cartão de revisão SHALL mostrar uma linha por ferramenta concedida. O prompt
 #### Scenario: cartão com grant por ferramenta
 - **WHEN** o cartão é gerado para um job com duas ferramentas concedidas
 - **THEN** o cartão tem duas linhas de ferramenta
+
+#### Scenario: toda superfície de aprovação mostra as ferramentas
+- **WHEN** um job pendente com grant por ferramenta aparece na resposta de criação, no cartão de ativação enviado depois, no detalhe do menu com Ativar, na tela atualizada após toque em Ativar, na revisão privada ou em grupo
+- **THEN** cada superfície mostra uma linha por ferramenta concedida, sem o hash de configuração MCP (só a revisão privada mostra o hash)
+
+#### Scenario: cartão com servidor inteiro e grant por ferramenta
+- **WHEN** o job tem um servidor inteiro e outro servidor com ferramentas listadas
+- **THEN** o cartão mostra o servidor inteiro e as ferramentas, e diz que os servidores por ferramenta aceitam só as listadas
+
+#### Scenario: lista longa retira Ativar sem cortar a lista
+- **WHEN** a lista de ferramentas faz o cartão passar do limite de uma mensagem
+- **THEN** o botão Ativar é omitido e nenhuma ferramenta é cortada do cartão

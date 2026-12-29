@@ -27,6 +27,8 @@ Estado: implementada localmente em `feature/cron-mcp-tool-grants` (sem push, sem
 - [x] 3.2 Prompt lista ferramentas permitidas (`runtime.go:538-548`) — Verify: teste de `buildMCPInstructions`.
   - Evidência: TestToolGrantInstructionsNameExactTools
 
+- [x] 3.3 Cartões de aprovação (resposta de criação, cartão enviado, detalhe com Ativar, tela atualizada, revisão privada, grupo) mostram uma linha por ferramenta sem o hash; regra de ferramenta única ou mista; quebra de linha antes de `Diretório`; Ativar omitido em lista longa, sem cortar — Verify: `go test ./internal/telegram -run 'ToolGrant|WholeServerCard|CwdLine|MixedGrant|ToolNamesAre|LongToolList|ConfirmCronCreationShows|GroupCardShows'`.
+
 ## 4. Decisões de Igor (tomadas em 2026-12-29)
 
 - [x] 4.1 Pergunta 1 (só `mcp` para jobs com grant por ferramenta) — Verify: decisão escrita.
