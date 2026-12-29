@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,14 +106,42 @@ func TestBridgePackageJSONCanBuildBundle(t *testing.T) {
 	if pkg.Engines["node"] != ">=22.19.0" {
 		t.Fatalf("Node engine must require >=22.19.0, got %q", pkg.Engines["node"])
 	}
-	if v, _ := pkg.Overrides["protobufjs"].(string); v != "7.6.5" {
-		t.Fatalf("protobufjs override must be 7.6.5, got %q", v)
+	if v, _ := pkg.Overrides["protobufjs"].(string); v != "7.6.6" {
+		t.Fatalf("protobufjs override must be 7.6.6, got %q", v)
 	}
 	if v, _ := pkg.Overrides["esbuild"].(string); v != "0.28.1" {
 		t.Fatalf("esbuild override must be 0.28.1, got %q", v)
 	}
 	if pkg.Dependencies["esbuild"] != "0.28.1" {
 		t.Fatalf("esbuild dependency must be 0.28.1, got %q", pkg.Dependencies["esbuild"])
+	}
+}
+
+// TestProtobufOverrideMatchesSourceManifest keeps the protobufjs override in the
+// installed template and in bridge/package.json equal. The override pins a
+// transitive dependency that carries security fixes, so a one-sided edit would
+// leave the test tree and the daemon on different protobufjs versions.
+func TestProtobufOverrideMatchesSourceManifest(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "bridge", "package.json"))
+	if err != nil {
+		t.Fatalf("read bridge/package.json: %v", err)
+	}
+	var manifest struct {
+		Overrides map[string]any `json:"overrides"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("bridge/package.json is invalid JSON: %v", err)
+	}
+	var installed struct {
+		Overrides map[string]any `json:"overrides"`
+	}
+	if err := json.Unmarshal([]byte(bridgePackageJSON), &installed); err != nil {
+		t.Fatalf("bridgePackageJSON is invalid JSON: %v", err)
+	}
+	want, _ := manifest.Overrides["protobufjs"].(string)
+	got, _ := installed.Overrides["protobufjs"].(string)
+	if want == "" || got != want {
+		t.Fatalf("protobufjs override differs: bridgePackageJSON %q, bridge/package.json %q", got, want)
 	}
 }
 
@@ -821,5 +850,53 @@ func TestEnsureBridgeInstallProbe(t *testing.T) {
 	}
 	if !isSourceHashCurrent(targetDir) {
 		t.Fatal("source hash was not refreshed by the rebuild")
+	}
+
+	// Upgrade path: a tree installed with the previous protobufjs override must
+	// reach the current one through EnsureBridge alone. The daemon passes no
+	// embedded bundle, so it reaches the stale-hash rebuild that this stage runs.
+	const currentOverride = `"protobufjs": "7.6.6"`
+	previous := strings.Replace(bridgePackageJSON, currentOverride, `"protobufjs": "7.6.5"`, 1)
+	if previous == bridgePackageJSON {
+		t.Fatal("bridgePackageJSON does not contain the protobufjs override under test")
+	}
+	readVersion := func(pkg string) string {
+		raw, err := os.ReadFile(filepath.Join(targetDir, "node_modules", pkg, "package.json"))
+		if err != nil {
+			t.Fatalf("read %s manifest: %v", pkg, err)
+		}
+		var m struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("parse %s manifest: %v", pkg, err)
+		}
+		return m.Version
+	}
+	if err := os.RemoveAll(filepath.Join(targetDir, "node_modules")); err != nil {
+		t.Fatalf("remove tree: %v", err)
+	}
+	if err := os.Remove(filepath.Join(targetDir, "package-lock.json")); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove lockfile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "package.json"), []byte(previous), 0600); err != nil {
+		t.Fatalf("write previous manifest: %v", err)
+	}
+	install := exec.Command("npm", "install", "--production", "--no-optional")
+	install.Dir = targetDir
+	if out, err := install.CombinedOutput(); err != nil {
+		t.Fatalf("previous install failed: %v\n%s", err, out)
+	}
+	if got := readVersion("protobufjs"); got != "7.6.5" {
+		t.Fatalf("previous tree has protobufjs %q, want 7.6.5", got)
+	}
+	if err := os.WriteFile(sourceHashPath(targetDir), []byte("previous-template"), 0600); err != nil {
+		t.Fatalf("write previous source hash: %v", err)
+	}
+	if _, err := EnsureBridge(targetDir, nil); err != nil {
+		t.Fatalf("upgrade EnsureBridge: %v", err)
+	}
+	if got := readVersion("protobufjs"); got != "7.6.6" {
+		t.Fatalf("upgrade did not converge: protobufjs %q, want 7.6.6", got)
 	}
 }

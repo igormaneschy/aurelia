@@ -43,7 +43,7 @@ const bridgePackageJSONTemplate = `{
     "node": ">=22.19.0"
   },
   "overrides": {
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "esbuild": "0.28.1"
   },
   "dependencies": {
