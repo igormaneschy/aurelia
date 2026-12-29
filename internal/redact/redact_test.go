@@ -68,3 +68,37 @@ func TestBotTokensReplacesPercentEncodedTokenExactly(t *testing.T) {
 		t.Fatalf("bare %%3A token: got %q, want %q", got, want)
 	}
 }
+
+// TestLogLineRedactsTokenAfterEscapes: a token after an escape in a finished line is redacted,
+// and the escape text stays. The digits of \u0007 must not merge with the token's digits.
+func TestLogLineRedactsTokenAfterEscapes(t *testing.T) {
+	tok := fakeToken(123456789, 35)
+	other := fakeToken(987654321, 35)
+	cases := map[string]string{
+		`x\u0007` + tok: `x\u0007` + TokenMarker,
+		`x\u001b` + tok: `x\u001b` + TokenMarker,
+		`x\x1b` + tok:   `x\x1b` + TokenMarker,
+		`a\n` + tok:     `a\n` + TokenMarker,
+		`a\t` + tok:     `a\t` + TokenMarker,
+		`a\b` + tok:     `a\b` + TokenMarker,
+		`a\f` + tok:     `a\f` + TokenMarker,
+		"/bot" + strings.Replace(tok, ":", "%3A", 1) + "/getMe": "/" + TokenMarker + "/getMe",
+		"a " + tok + " b " + other:                              "a " + TokenMarker + " b " + TokenMarker,
+		`{"u":"\n` + tok + `"}`:                                 `{"u":"\n` + TokenMarker + `"}`,
+	}
+	for in, want := range cases {
+		if got := LogLine(in); got != want {
+			t.Fatalf("LogLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestLogLineKeepsLinesWithoutTokens: text with escapes but no token is returned unchanged,
+// including a long line, so the cost stays linear in the line length.
+func TestLogLineKeepsLinesWithoutTokens(t *testing.T) {
+	for _, in := range []string{`plain \n text \u0041`, `/d/x.jsonl \x1b`, strings.Repeat(`a\n b=c/d `, 100000)} {
+		if got := LogLine(in); got != in {
+			t.Fatalf("LogLine changed a line without a token (len %d)", len(in))
+		}
+	}
+}

@@ -23,3 +23,38 @@ func BotTokens(s string) string {
 	}
 	return botToken.ReplaceAllString(s, TokenMarker)
 }
+
+// escapeSeq matches a backslash escape as a log line writes it: \uXXXX, \xXX, or a
+// backslash and one character.
+var escapeSeq = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)`)
+
+// LogLine returns a finished log line with every bot token replaced by TokenMarker. An
+// escape such as \n, \t, \b or \u001b ends in a word character, so a token after it has no
+// word boundary for botToken's leading \b and would pass. Matching therefore runs on a copy
+// where each escape is blanked to spaces of the same length, which keeps the byte offsets
+// of line valid. The copy is never written; the escapes in the output are unchanged.
+func LogLine(line string) string {
+	if !strings.ContainsAny(line, ":%") {
+		return line
+	}
+	shadow := line
+	if strings.Contains(line, `\`) {
+		shadow = escapeSeq.ReplaceAllStringFunc(line, func(m string) string {
+			return strings.Repeat(" ", len(m))
+		})
+	}
+	spans := botToken.FindAllStringIndex(shadow, -1)
+	if spans == nil {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	last := 0
+	for _, span := range spans {
+		b.WriteString(line[last:span[0]])
+		b.WriteString(TokenMarker)
+		last = span[1]
+	}
+	b.WriteString(line[last:])
+	return b.String()
+}
