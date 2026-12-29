@@ -25,6 +25,7 @@ type ApprovalReview struct {
 	DeniedTools      []string
 	MCPServers       []string
 	MCPConfigHash    string
+	MCPTools         map[string][]string
 	AllowMemoryAdmin bool
 	Model            string
 	Provider         string
@@ -102,6 +103,7 @@ func approvalReviewPresentation(p *preparedApprovalReview, token, digest string,
 	return &ApprovalReview{Token: token, Digest: digest, Job: job, Prompt: request.Prompt,
 		AllowedTools: request.Options.AllowedTools, DeniedTools: request.Options.DisallowedTools,
 		MCPServers: request.Options.Security.AllowedMCPServers, MCPConfigHash: request.Options.Security.MCPConfigHash,
+		MCPTools:         request.Options.Security.AllowedMCPTools,
 		AllowMemoryAdmin: job.AllowMemoryAdmin && request.Options.Security.Profile == string(security.ProfilePrivileged),
 		Model:            request.Options.Model, Provider: request.Options.Provider,
 		Security: *request.Options.Security, ExpiresAt: expires}

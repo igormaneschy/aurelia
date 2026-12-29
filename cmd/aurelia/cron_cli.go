@@ -269,8 +269,8 @@ func shortID(id string) string {
 func printCronUsage() error {
 	usage := []string{
 		"Usage:",
-		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
-		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <name>]... [--mcp-servers <a,b>] [--allow-memory-admin]",
+		"  aurelia cron add \"<cron-expr>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <servidor>[/<ferramenta>]]... [--mcp-servers <a,b>] [--allow-memory-admin]",
+		"  aurelia cron once \"<timestamp>\" \"<prompt>\" [--chat-id <id>] [--thread-id <id>] [--owner-user-id <id>] [--cwd <path>] [--mcp-server <servidor>[/<ferramenta>]]... [--mcp-servers <a,b>] [--allow-memory-admin]",
 		"  aurelia cron list [--chat-id <id>] [--owner-user-id <id>]",
 		"  aurelia cron del <job-id> [--owner-user-id <id>]",
 		"  aurelia cron pause <job-id> [--owner-user-id <id>]",

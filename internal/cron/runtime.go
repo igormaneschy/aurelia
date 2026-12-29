@@ -544,6 +544,9 @@ func buildMCPInstructions(job CronJob) string {
 	if len(job.MCPServers) == 0 {
 		return ""
 	}
+	if mcpGrantTools(job.MCPServers) != nil {
+		return buildMCPToolInstructions(job)
+	}
 	servers := strings.Join(job.MCPServers, ", ")
 	if len(job.MCPServers) == 1 && job.MCPServers[0] == mcpServerWildcard {
 		servers = "all configured servers"
