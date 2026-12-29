@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-12-22
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.11.0
+**Date:** 2026-12-29
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.12.0
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -146,6 +146,42 @@ Provider failures remain terminal `error` events, never a successful empty
 The bridge entry-point, model-runtime, session-resume and tool-hook surfaces
 are unchanged, and `sdk-surface.test.ts` passed against the 1.11.0
 declarations.
+
+## Upgrade notes: 1.11.0 → 1.12.0
+
+1.12.0 changes only user-facing text (Radius MCP install description, Google AI
+Ultra sign-in messages), the `bash` tool timeout message, and a `semver` bump
+to 7.8.6 (ReDoS fix in version range parsing). Its CHANGELOG lists no API
+change, and the bridge's imports (`createAgentSession`, `ImageContent`,
+`TextContent` and the other entry points in `sdk-surface.test.ts`) were
+re-verified by the gates below.
+
+## Static validation: 1.12.0 (2026-12-29)
+
+`scripts/sync-pi-sdk.sh --version 1.12.0 --force` moved both pins from 1.11.0 to
+1.12.0 (the npm registry's `latest` for both packages) and ran the bridge
+gate. The first `npm install` run exceeded a 15-minute tool timeout and was
+re-run to completion (exit 0). The full gate was then run with Node 26.14.0,
+the version CI pins; the local default Node 26.15.1 fails the `make validate`
+pin check, so it was not used for the gate.
+
+| Check | Evidence |
+|---|---|
+| Pins | `bridge/package.json` (`pi-ai`, `pi-coding-agent`) and `internal/bridge/pi_sdk.go` (`piSDKVersion`) both `1.12.0` |
+| Dependency install | `npm install` exit 0; `bridge/package-lock.json` changed (181 lines in the diff) |
+| Bundle | `bridge/bundle.js`, `internal/bridge/bundle.ts` and `internal/bridge/bundle.js` unchanged (the SDK stays external) |
+| Go boundary | `go build ./...`, `go vet ./...`, `go test ./... -short -count=1` exit 0 |
+| Full gate | `make validate` (Node 26.14.0) verdict PASS: openspec, lint, security, test-build, bridge-typecheck, tui-linux-amd64/arm64, tui-darwin-amd64/arm64 all OK |
+| Bridge suite | `ℹ tests 876, pass 876, fail 0` (109 suites) |
+| Daemon install probe | `AURELIA_BRIDGE_INSTALL_PROBE=1 go test ./internal/bridge/ -run TestEnsureBridgeInstallProbe -v` PASS (8.90 s) |
+| Diff hygiene | `git diff --check` exit 0 |
+| Structural diff | `quality_diff.py` exit 0; production lines 70 → 70, functions 2 → 2, no review files |
+
+The package template's engines, overrides and build script were not changed.
+`npm audit` reported 5 moderate vulnerabilities in the bridge's dependency
+tree during the probe; this run did not triage them and they are not fixed here.
+`internal/version` and `CHANGELOG.md` were intentionally left untouched for
+the reviewed release step. No live validation on the NAS was performed.
 
 ## Static validation: 1.11.0 (2026-12-22)
 
