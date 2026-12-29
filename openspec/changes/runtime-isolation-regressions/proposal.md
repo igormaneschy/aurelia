@@ -6,7 +6,7 @@ Achados da auditoria v0.72.1 ([relatório](../../../.specs/project/REVIEW_2026_1
 
 - **AUD-06 (aliasing de slice): reproduzido.** `appendUniqueTools` escrevia no array do perfil. Corrida de dados; sem lista de negações errada observada.
 - **AUD-09 (slog.Any e valores não textuais): reproduzido.** A redação por valor deixava vazar tokens em chaves, nomes de grupo, textos de erro de marshal e escapes na linha. Desenho corrigido: redação da linha final.
-- **Cron (novo, mesma classe de AUD-06):** `removeToolNames` e `appendToolNames` escreviam nas listas compartilhadas do agente. Reproduzido com testes determinísticos. Negação perdida não é alcançável com as listas atuais do agente; a escrita em `AllowedTools` é real.
+- **Cron (novo, mesma classe de AUD-06):** `removeToolNames` e `appendToolNames` escreviam na lista de negações do agente quando havia capacidade livre (endurecimento; nenhuma corrupção de produção observada). Reproduzido com testes determinísticos. Negação perdida não é alcançável com as listas atuais do agente. Endurecimento, não corrupção de produção.
 - **Sessão em logs do bridge (aprovado):** `query start` e `session not found` imprimiam o caminho completo do arquivo de sessão. Reproduzido.
 
 Cada trilha seguiu a regra de reproduzir antes de mudar a produção.

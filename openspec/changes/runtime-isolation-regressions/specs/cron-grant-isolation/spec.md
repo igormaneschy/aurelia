@@ -6,6 +6,8 @@ Garantir que a concessão de um job de cron não grave nas listas de ferramentas
 
 ### Requirement: Cron grants MUST NOT write into agent tool lists
 
+Trata-se de endurecimento: nenhuma corrupção de produção foi observada (ver design.md, trilha cron).
+
 Ao aplicar a concessão de um job, o sistema MUST NOT gravar em nenhum elemento, inclusive além do comprimento, das listas `AllowedTools` ou `DisallowedTools` recebidas do agente. A remoção de nomes e a adição de nomes MUST devolver listas novas, preservando nil e lista vazia não nula.
 
 #### Scenario: Spare capacity in an agent deny-list
@@ -27,3 +29,12 @@ Ao aplicar a concessão de um job, o sistema MUST NOT gravar em nenhum elemento,
 
 - **WHEN** a remoção ou a adição recebe nil ou lista vazia
 - **THEN** nil continua nil, e lista vazia não nula continua não nula
+
+### Requirement: Cron dispatch MUST NOT send an empty tool allowlist
+
+A preparação de um job MUST falhar quando a lista de ferramentas concedida ao pedido estiver vazia depois da concessão.
+
+#### Scenario: Observe agent with no granted tool
+
+- **WHEN** um agente observe declara `Bash` em `AllowedTools`, com cwd e sem concessão MCP
+- **THEN** a preparação do pedido retorna erro e nenhum pedido é enviado ao bridge
