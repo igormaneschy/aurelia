@@ -121,6 +121,13 @@ func TestApplyLifecycle_StatsErrorClasses(t *testing.T) {
 			want: "timeout",
 		},
 		{
+			name: "missing session",
+			fn: func(_ context.Context, _ bridge.RequestOptions) (*bridge.SessionStats, error) {
+				return nil, &bridge.SessionStatsError{Kind: bridge.SessionStatsMissing, Err: fmt.Errorf("session file gone")}
+			},
+			want: "session_missing",
+		},
+		{
 			name: "nil stats",
 			fn: func(_ context.Context, _ bridge.RequestOptions) (*bridge.SessionStats, error) {
 				return nil, nil

@@ -3,7 +3,9 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"github.com/igormaneschy/aurelia/internal/pipeline"
 	"log"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -136,8 +138,8 @@ func (bc *BotController) cmdUsage(chatID int64, threadID int, userID int64) (str
 		Resume:   sessionFile,
 	})
 	if err != nil || stats == nil {
-		log.Printf("usage: get-session-stats failed chat=%d thread=%d: %v", chatID, threadID, err)
-		return "📊 Não consegui ler o uso da sessão agora. Tente novamente em instantes.", nil
+		log.Printf("usage: get-session-stats failed chat=%d thread=%d session=%s kind=%s cause=%q", chatID, threadID, filepath.Base(sessionFile), bridge.SessionStatsKindOf(err), pipeline.RedactSessionErrorText(err, sessionFile))
+		return bridge.SessionStatsMessage(err), nil
 	}
 
 	return formatSessionUsage(stats), nil

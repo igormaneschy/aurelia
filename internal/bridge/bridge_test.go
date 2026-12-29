@@ -1377,6 +1377,9 @@ rl.on('close', () => process.exit(0));
 	if err == nil {
 		t.Fatal("expected error for missing session")
 	}
+	if got := SessionStatsKindOf(err); got != SessionStatsProtocol {
+		t.Fatalf("kind = %s, want protocol: an uncoded error is not classified missing", got)
+	}
 	if !strings.Contains(err.Error(), "session not found: /tmp/missing.jsonl") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1403,8 +1406,8 @@ rl.on('close', () => process.exit(0));
 	defer cancel()
 
 	stats, err := b.GetSessionStats(ctx, RequestOptions{})
-	if err != nil {
-		t.Fatalf("GetSessionStats() error: %v", err)
+	if got := SessionStatsKindOf(err); got != SessionStatsMissing {
+		t.Fatalf("GetSessionStats() error = %v, want kind missing for empty content", err)
 	}
 	if stats != nil {
 		t.Fatal("expected nil stats for empty content")

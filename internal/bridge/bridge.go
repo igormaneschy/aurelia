@@ -30,6 +30,10 @@ const (
 
 var errTooManyStreams = errors.New("bridge: too many active request streams")
 
+// errProcessExitedWithoutEvents is returned when a request stream closes with
+// no event. Stats classify it as transient.
+var errProcessExitedWithoutEvents = errors.New("bridge: process exited without producing any events")
+
 // MaxBridgeRequestBytes is the maximum size of a serialized Request written
 // to the bridge process stdin. The pipeline uses it as the budget when
 // downsampling attached images to fit the transport.
@@ -388,7 +392,7 @@ func (b *Bridge) executeSync(ctx context.Context, req Request, process *exec.Cmd
 	if last != nil {
 		return last, nil
 	}
-	return nil, fmt.Errorf("bridge: process exited without producing any events")
+	return nil, errProcessExitedWithoutEvents
 }
 
 // A non-nil process restricts automatic cancellation to the original child.
@@ -700,27 +704,12 @@ func stripHeavyOptions(opts RequestOptions) RequestOptions {
 }
 
 // GetSessionStats returns PI session statistics for the given session file.
-// Uses the get-session-stats bridge command. Returns nil stats without error
-// when session is missing or bridge doesn't support the command.
+// Failures are typed as *SessionStatsError; only transient ones are retried,
+// within the caller's context.
 func (b *Bridge) GetSessionStats(ctx context.Context, opts RequestOptions) (*SessionStats, error) {
-	ev, err := b.ExecuteSync(ctx, Request{
-		Command: "get-session-stats",
-		Options: stripHeavyOptions(opts),
+	return retrySessionStats(ctx, func(attemptCtx context.Context) (*SessionStats, error) {
+		return b.getSessionStatsOnce(attemptCtx, opts)
 	})
-	if err != nil {
-		return nil, fmt.Errorf("bridge: get-session-stats: %w", err)
-	}
-	if ev.Type == "error" {
-		return nil, fmt.Errorf("bridge: get-session-stats error: %s", ev.Message)
-	}
-	if ev.Content == "" {
-		return nil, nil
-	}
-	var stats SessionStats
-	if err := json.Unmarshal([]byte(ev.Content), &stats); err != nil {
-		return nil, fmt.Errorf("bridge: get-session-stats parse: %w", err)
-	}
-	return &stats, nil
 }
 
 // GetSessionHistory returns UI-safe user/assistant messages from a PI session.

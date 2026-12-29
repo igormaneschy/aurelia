@@ -380,6 +380,9 @@ func classifyLifecycleStatsError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "timeout"
 	}
+	if bridge.SessionStatsKindOf(err) == bridge.SessionStatsMissing {
+		return "session_missing"
+	}
 	return "bridge_error"
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -866,7 +867,7 @@ func fillTUIProjectUsage(ctx context.Context, a *app, chatID int64, threadID int
 		Resume:   sessionFile,
 	})
 	if err != nil || stats == nil {
-		log.Printf("tui: project state session stats error: %v", err)
+		log.Printf("tui: project state session stats failed session=%s kind=%s cause=%q", filepath.Base(sessionFile), bridge.SessionStatsKindOf(err), pipeline.RedactSessionErrorText(err, sessionFile))
 		return
 	}
 	payload.SessionInputTokens = stats.InputTokens
