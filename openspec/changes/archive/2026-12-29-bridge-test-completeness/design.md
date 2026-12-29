@@ -1,6 +1,6 @@
 ## Context
 
-`bridge/package.json` define o script `test` como `tsx --test --test-force-exit` seguido de 32 nomes de arquivo explícitos. Não há descoberta por glob. As contagens divergem: CI #140 com 874 testes em 108 arquivos; execução local e CI #139 com 876 em 109. Um `*.test.ts` existe dentro de `bridge/node_modules/@stablelib/base64/` e aparece na busca local. Ainda não é provado que essa é a causa, nem que o runner de CI o executaria. Ver [AUD-03](../../../.specs/project/REVIEW_2026_12_v0.72.1.md). Convenção registrada no ai-memory (página global `profile/testing/use-npm-test-everywhere-and-register-new-test-files-in-bridg.md`): novo arquivo de teste do bridge é registrado em `bridge/package.json`.
+`bridge/package.json` define o script `test` como `tsx --test --test-force-exit` seguido de 32 nomes de arquivo explícitos. Não há descoberta por glob. As contagens divergem: CI #140 com 874 testes em 108 arquivos; execução local e CI #139 com 876 em 109. Um `*.test.ts` existe dentro de `bridge/node_modules/@stablelib/base64/` e aparece na busca local. Ainda não é provado que essa é a causa, nem que o runner de CI o executaria. Ver [AUD-03](../../../../.specs/project/REVIEW_2026_12_v0.72.1.md). Convenção registrada no ai-memory (página global `profile/testing/use-npm-test-everywhere-and-register-new-test-files-in-bridg.md`): novo arquivo de teste do bridge é registrado em `bridge/package.json`.
 
 ## Goals / Non-Goals
 

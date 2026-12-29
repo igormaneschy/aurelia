@@ -2,7 +2,7 @@
 
 ## Why
 
-O relatório v0.72.1 ([AUD-03](../../../.specs/project/REVIEW_2026_12_v0.72.1.md)) registra que `bridge/package.json` lista os testes do bridge à mão. A lista atual tem 32 arquivos e coincide com os 32 `*.test.ts` de primeiro nível fora de `node_modules` (verificado por leitura na base `721a1da`). Mesmo assim, o CI #140 rodou 874 testes em 108 arquivos, enquanto a execução local e o CI #139 rodaram 876 em 109. A causa não está comprovada. Hoje um teste novo fora da lista passa sem falhar, e A3 (`audit-summary-integrity`) vai criar `bridge/audit-summary-contract.test.ts`, que precisa ser detectado.
+O relatório v0.72.1 ([AUD-03](../../../../.specs/project/REVIEW_2026_12_v0.72.1.md)) registra que `bridge/package.json` lista os testes do bridge à mão. A lista atual tem 32 arquivos e coincide com os 32 `*.test.ts` de primeiro nível fora de `node_modules` (verificado por leitura na base `721a1da`). Mesmo assim, o CI #140 rodou 874 testes em 108 arquivos, enquanto a execução local e o CI #139 rodaram 876 em 109. A causa não está comprovada. Hoje um teste novo fora da lista passa sem falhar, e A3 (`audit-summary-integrity`) vai criar `bridge/audit-summary-contract.test.ts`, que precisa ser detectado.
 
 ## What Changes
 
