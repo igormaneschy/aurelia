@@ -644,6 +644,22 @@ var pingDefaultBusyWait = 30 * time.Second
 // wraps both the context error and errTooManyStreams, so "busy" can be told
 // apart from "not responding".
 func (b *Bridge) Ping(ctx context.Context) error {
+	return b.pingWith(ctx, b.ExecuteSync)
+}
+
+func pingReply(ev *Event) error {
+	switch {
+	case ev.Type == "error":
+		return fmt.Errorf("bridge: ping returned error: %s", ev.Message)
+	case ev.Type != "pong":
+		return fmt.Errorf("bridge: ping expected pong, got %q", ev.Type)
+	}
+	return nil
+}
+
+// pingWith runs the ping loop with attempt as the single probe. Ping passes
+// ExecuteSync; tests script the attempts through it.
+func (b *Bridge) pingWith(ctx context.Context, attempt func(context.Context, Request) (*Event, error)) error {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, pingDefaultBusyWait)
@@ -651,20 +667,19 @@ func (b *Bridge) Ping(ctx context.Context) error {
 	}
 	retry := time.NewTimer(pingBusyRetryInterval)
 	defer retry.Stop()
+	var busy error
 	for {
-		ev, err := b.ExecuteSync(ctx, Request{Command: "ping"})
+		ev, err := attempt(ctx, Request{Command: "ping"})
 		if err == nil {
-			if ev.Type == "error" {
-				return fmt.Errorf("bridge: ping returned error: %s", ev.Message)
-			}
-			if ev.Type != "pong" {
-				return fmt.Errorf("bridge: ping expected pong, got %q", ev.Type)
-			}
-			return nil
+			return pingReply(ev)
 		}
 		if !errors.Is(err, errTooManyStreams) {
+			if busy != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return fmt.Errorf("bridge: ping failed: probe slot still busy: %w: %w", ctx.Err(), busy)
+			}
 			return fmt.Errorf("bridge: ping failed: %w", err)
 		}
+		busy = err
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("bridge: ping failed: probe slot still busy: %w: %w", ctx.Err(), err)

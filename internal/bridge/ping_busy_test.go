@@ -80,8 +80,10 @@ func TestPingWithoutDeadlineIsBoundedWhileProbeSlotBusy(t *testing.T) {
 	go func() { done <- b.Ping(context.Background()) }()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errTooManyStreams) {
-			t.Fatalf("Ping error = %v, want the bound and the busy-slot cause", err)
+		// Whether a busy result arrives before the bound depends on child start time,
+		// so only the bound is asserted here; the busy cause is covered by the scripted tests.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Ping error = %v, want the bound", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Ping without a deadline never returned while the probe slot stayed busy")
@@ -117,5 +119,42 @@ func TestPingObtainsProbeSlotWhenHolderDeadlineEnds(t *testing.T) {
 	case <-drained:
 	case <-waitCtx.Done():
 		t.Fatal("the holder's event stream did not close at its deadline")
+	}
+}
+
+// The retry timer can fire after the deadline has passed. The next attempt then
+// fails with the bare context error before it sees the slot, and the busy result
+// of the earlier attempt must still be reported. The attempts are scripted, so no
+// timer race decides the outcome.
+func TestPingKeepsBusyCauseWhenDeadlineEndsBeforeNextAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	attempt := func(c context.Context, _ Request) (*Event, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errTooManyStreams
+		}
+		cancel()
+		return nil, c.Err()
+	}
+	err := (&Bridge{}).pingWith(ctx, attempt)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, errTooManyStreams) {
+		t.Fatalf("Ping error = %v, want the context cause and the busy-slot cause", err)
+	}
+}
+
+// Without an earlier busy result, a context error stays a plain context error:
+// the probe slot was never seen busy.
+func TestPingReturnsBareContextErrorWithoutBusyResult(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempt := func(c context.Context, _ Request) (*Event, error) {
+		cancel()
+		return nil, c.Err()
+	}
+	err := (&Bridge{}).pingWith(ctx, attempt)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errTooManyStreams) {
+		t.Fatalf("Ping error = %v, want the context cause without the busy-slot cause", err)
 	}
 }
