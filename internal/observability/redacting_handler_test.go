@@ -141,7 +141,7 @@ type innerURL struct{ URL string }
 
 type outerPtr struct{ Inner *innerURL }
 
-type textMarshalToken struct{ n int }
+type textMarshalToken struct{}
 
 func (textMarshalToken) MarshalText() ([]byte, error) { return []byte(tokenText()), nil }
 
@@ -149,7 +149,7 @@ type plainTextMarshal struct{}
 
 func (plainTextMarshal) MarshalText() ([]byte, error) { return []byte("plain text"), nil }
 
-type jsonMarshalToken struct{ n int }
+type jsonMarshalToken struct{}
 
 func (jsonMarshalToken) MarshalJSON() ([]byte, error) { return []byte(strconv.Quote(tokenText())), nil }
 
