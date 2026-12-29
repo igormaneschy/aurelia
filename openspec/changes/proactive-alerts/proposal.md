@@ -6,7 +6,7 @@ Igor quer que o Aurelia avise sobre eventos próximos e e-mails relevantes sem s
 
 ## What Changes
 
-- **Fase 0, piloto (sem código de aplicação):** uma entrada nova em `mcp.json`, com `includeTools` restrito a leitura de calendário, e um job de cron aprovado que recebe só essa entrada. O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
+- **Fase 0, piloto (sem código de aplicação):** uma entrada nova em `mcp.json`, com `includeTools` restrito a leitura de calendário, e um job de cron aprovado cuja lista final de ferramentas é só `mcp` (gate antes da aprovação: utilitárias web e de memória negadas, ver `design.md`). O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
 - **Fase 1:** leitura determinística pela mesma entrada, sem modelo: regras fixas, chave estável, outbox persistente, texto fixo.
 - **Fase 2 (esboço):** e-mail por remetente ou etiqueta, com outra entrada filtrada de leitura de e-mail.
 - **Fase 3 (esboço):** resumo opcional por LLM, sem ferramentas.
@@ -31,7 +31,7 @@ Fases 2 a 4 exigem aprovação própria. O critério de entrada da Fase 2 está 
 
 - Conectores novos, OAuth novo, credencial nova.
 - Qualquer escrita: enviar ou responder e-mail, criar, alterar ou apagar eventos, arquivos ou memória.
-- Shell, navegação web e busca no job do piloto.
+- Shell, navegação web, busca e leitura de memória no job do piloto (a lista final deve ser só `mcp`).
 - Resumo por LLM e push na Fase 1.
 
 ## Decisões do piloto
@@ -44,6 +44,6 @@ Decididas por Igor em 29/12/2026 (aprovação do piloto e da entrada filtrada no
 | 2 | Calendários | Só o principal |
 | 3 | Horário e duração | Uma execução por dia, às 07:00 no horário dele, por 7 dias |
 | 4 | Avisos repetidos durante o piloto | Aceitos; Igor anota cada repetição |
-| 5 | Ferramentas nativas do job | Agente de piloto sem ferramentas nativas e sem utilitárias web (ver `design.md`) |
+| 5 | Ferramentas nativas do job | Agente de piloto cuja lista final é só `mcp`: utilitárias web e de memória negadas (ver `design.md`) |
 
 Decisões 4 e 5 entram com o padrão recomendado; Igor confirma antes de o job ser criado.

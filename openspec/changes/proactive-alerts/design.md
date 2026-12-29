@@ -13,7 +13,7 @@ Leitura do código do repositório (worktree em `7b00415`) e do NAS (somente lei
 **Utilitárias web que o bridge soma a toda requisição (lido).** `bridge/index.ts:1218-1223` (`EXTENSION_UTILITY_TOOLS`: `mcp`, `code_search`, `fetch_content`, `get_search_content`); soma em `bridge/index.ts:1282-1286`, salvo quando negadas. A validação de cron aceita essas utilitárias (`internal/cron/approval_tools.go:14-20`). A única checagem de web é contra URL privada ou vazia (`bridge/index.ts:2118-2124`). Logo, uma fonte pública pode ser buscada por `fetch_content`: um canal de saída com texto de agenda não confiável. **Isso derruba a configuração sem agente.**
 
 **Ferramentas nativas por configuração (lido).**
-- Sem agente e sem cwd: a lista de ferramentas nativas vira `[Glob, LS]` (`internal/cron/runtime.go:474-476`). Write, Edit e Bash são removidos sem cwd (`runtime.go:461-467`). WebFetch e WebSearch só existem em `execute_safe` e `privileged` (`internal/security/profiles.go:67-71`). Ferramentas de escrita de memória só existem em `edit_project`, `execute_safe` e `privileged` (`internal/security/extension_tools.go:61-70`).
+- Sem agente e sem cwd: a lista de ferramentas nativas vira `[Glob, LS]` (`internal/cron/runtime.go:474-476`). **Correção:** esse ramo também muda o perfil efetivo para `read_only` (`runtime.go:474-477`), que concede as sete ferramentas de leitura de memória (`extension_tools.go:61-70`, `ProfileExtensionTools`). Write, Edit e Bash são removidos sem cwd (`runtime.go:461-467`). WebFetch e WebSearch só existem em `execute_safe` e `privileged` (`internal/security/profiles.go:67-71`). Ferramentas de escrita de memória só existem em `edit_project`, `execute_safe` e `privileged` (`internal/security/extension_tools.go:61-70`).
 - Agente com lista vazia ou sem lista cai no padrão do SDK, como registra o gotcha de `nil`/vazio (`runtime.go:474`). Por isso o agente do piloto precisa de lista não vazia.
 - Nome de ferramenta fora de `knownToolNames` gera aviso, não erro (`internal/agents/registry.go:202-205`). `mcp` e as utilitárias passam.
 
@@ -24,10 +24,9 @@ Leitura do código do repositório (worktree em `7b00415`) e do NAS (somente lei
 2. **Agente agendado.** Um arquivo de agente com campo `schedule` (`internal/agents/types.go:8`) cria o job com `AgentName` (`cmd/aurelia/app.go:993`). Os agentes são carregados no início (`cmd/aurelia/app.go:134`, `agents.Load`): **criar o arquivo exige reinício**, que Igor não aprovou. A aprovação de mudança de agente passa por `app.go:1020-1026`.
 
 **Lista efetiva de ferramentas (derivada do código; não executada num job).**
-- **(i) Sem agente (`/cron add`):** `Glob`, `LS` + `mcp`, `code_search`, `fetch_content`, `get_search_content`. **Inaceitável** (web).
-- **(ii) Agente que nega só Glob e LS** (opção do pedido): lista vazia após a negação, depois soma `mcp`, `code_search`, `fetch_content`, `get_search_content`. **Pior ainda**: continua com web.
-- **(iii) Agente recomendado:** `capability_profile: observe`, `allowed_tools: [mcp]`, `disallowed_tools: [fetch_content, code_search, get_search_content]` → **só `mcp`**. Sem Glob, LS, Bash, Write, Edit, WebFetch, WebSearch nem memória (perfil `observe` não tem ferramentas de extensão, `extension_tools.go:63-64`).
-
+- **(i) Sem agente (`/cron add`), verificado** por teste temporário sobre `prepareJobRequest` e `translateAllowedTools`: `find` e `ls` (nomes traduzidos de `Glob` e `LS`), as sete `memory_*` de leitura, `mcp`, `code_search`, `fetch_content`, `get_search_content`. **Inaceitável**: web e leitura de memória na lista final.
+- **(ii) Agente sem perfil e sem `allowed_tools`, com negação completa**, verificado da mesma forma: **só `mcp`**. Negadas: `Glob`, `LS`, `Read`, `Grep`, `code_search`, `fetch_content`, `get_search_content`, `web_search`, `WebFetch`, `WebSearch` e as sete `memory_*` de leitura. A lista intermediária do Go (`[mcp]`) é não vazia, então o ramo que parte de todas as ferramentas internas (`bridge/index.ts:1274`) não é alcançado.
+- **Agente do piloto = opção (ii).** A negação de Glob e LS sozinha não basta (a lista fica vazia e as utilitárias web voltam); a negação completa acima é obrigatória. Antes de aprovar o job, a lista final no NAS deve ser `[mcp]` (gate G5).
 **Arquivo compartilhado.** `mcp.json` no NAS é symlink para o diretório de configuração do PI CLI (lido). Editá-lo muda também a configuração do PI CLI naquele host.
 
 **Fuso horário.** A chave não está em `app.json` (busca sem resultado). O fuso de cada job vem da conversa que o cria (`internal/telegram/cron_handlers.go:30`, `:154`), e a revisão de aprovação mostra `Fuso:` (`internal/telegram/cron_approval.go`). **Não consultei a fonte persistida** (bootstrap em `internal/telegram/bootstrap.go:133`); não chutei o nome do fuso.
@@ -36,26 +35,37 @@ Leitura do código do repositório (worktree em `7b00415`) e do NAS (somente lei
 
 1. **Entrada filtrada** (já decidida): mesma `command`, `args` e `cwd` da entrada de agenda; `includeTools` com as três leituras de calendário; sem `excludeTools`. **Não reaplicada**: depende dos gates.
 2. **Gates G1 a G4**, pendentes. O harness de chamadas carregou o adapter e iniciou os servidores configurados (incluindo um que tentou abrir navegador), mas não concluiu as chamadas. **Antes de repetir**, o harness precisa ser corrigido e o início de servidores não relacionados deve ser isolado. Gate G2: `calendar_create_event` e `gmail_send` com argumentos vazios devem ser recusados como "não encontrada", nunca chegar ao servidor.
-3. **Agente de piloto** (arquivo novo, exige reinício; ver instalação abaixo): `capability_profile: observe`, `allowed_tools: [mcp]`, `disallowed_tools: [fetch_content, code_search, get_search_content]`, `schedule` diário às 07:00, grant MCP da entrada filtrada (nome do campo do agente a confirmar em `internal/agents/types.go`). Sem cwd.
+3. **Agente de piloto** (opção ii; arquivo novo, exige reinício; ver instalação abaixo): sem `capability_profile` e sem `allowed_tools`, com a negação completa; `schedule` diário às 07:00; sem cwd. O grant MCP da entrada filtrada vai no job.
 4. **Silêncio:** execução sem evento termina `ignored` (`internal/cron/runtime.go:240-241`); a resposta vazia não gera mensagem.
 5. **Operação de 7 dias:** Igor marca cada aviso como útil ou não útil, anota repetições e registra o custo de cada execução (`internal/cron/types.go:68-87`).
 
 **Reversibilidade:** remover o arquivo do agente e reiniciar, ou pausar o job; restaurar o backup de `mcp.json` remove a entrada.
 
-**Instalação do agente (não instalado):**
+**Instalação do agente (não instalado, opção ii):** arquivo `agenda-diaria.md` no diretório de agentes do NAS (caminho a confirmar; carregado por `agents.Load`, `cmd/aurelia/app.go:134`).
 
 ```
 ---
 name: agenda-diaria
 description: Avisa os eventos de hoje do calendário principal; silencioso quando não há nada
-capability_profile: observe
-allowed_tools:
-  - mcp
-disallowed_tools:
-  - fetch_content
-  - code_search
-  - get_search_content
 schedule: "0 7 * * *"
+disallowed_tools:
+  - Glob
+  - LS
+  - Read
+  - Grep
+  - code_search
+  - fetch_content
+  - get_search_content
+  - web_search
+  - WebFetch
+  - WebSearch
+  - memory_query
+  - memory_read_page
+  - memory_recent
+  - memory_status
+  - memory_briefing
+  - memory_explore
+  - memory_read_session_observations
 ---
 <corpo: o prompt abaixo>
 ```
@@ -88,3 +98,6 @@ Inalterada em relação à versão anterior, exceto que a chamada determinístic
 - **Fuso horário** do job: definido pela conversa de criação; valor não lido por mim.
 - **Custo e repetição:** cada execução é um turno completo; sem deduplicação entre execuções.
 - **Texto de evento** é não confiável; a única saída é o chat do dono, mas o conteúdo do aviso pode ser enganado por instrução injetada.
+## Gate da lista final (antes de aprovar o job)
+
+No NAS, com o agente instalado e reiniciado, a lista final enviada à sessão deve ser exatamente `[mcp]`. Verificação local (29/12/2026, teste temporário não commitado): opção (ii) deu `[mcp]`; opção (i) deu `find`, `ls`, `memory_*`, `mcp`, `code_search`, `fetch_content`, `get_search_content`. Se a verificação no NAS não der `[mcp]`, o job não é aprovado.

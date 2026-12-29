@@ -12,7 +12,8 @@ Estado: planejamento. Igor aprovou a entrada filtrada no NAS, com backup. Ela fo
 - [ ] 0.4 Gate G2: `calendar_create_event` e `gmail_send` com argumentos vazios são recusados como "não encontrada", sem chegar ao servidor — Verify: registro de saída (não executado).
 - [ ] 0.5 Gate G3: a entrada normal continua com todas as ferramentas — Verify: registro (não executado).
 - [ ] 0.6 Gate G4: `calendar_list_calendars` pela entrada filtrada funciona sem novo login; só sucesso e contagem — Verify: registro (não executado).
-- [ ] 0.7 Agente de piloto criado pelo Igor (arquivo + reinício, ambos ainda não aprovados) com `allowed_tools: [mcp]` e utilitárias web negadas — Verify: lista efetiva confirmada por teste.
+- [x] 0.7a Lista final verificada por teste temporário, não commitado: opção (ii) dá `[mcp]`; opção (i) dá web e memória (ver `design.md`) — 29/12/2026 — Verify: saída registrada em `design.md`.
+- [ ] 0.7 Agente de piloto (opção ii, sem `capability_profile` nem `allowed_tools`, negação completa) criado pelo Igor, com reinício aprovado — Verify: gate G5 no NAS: lista final exatamente `[mcp]`, antes de aprovar o job.
 - [ ] 0.8 Teste de silêncio: execução sem eventos termina `ignored`, sem mensagem — Verify: status da execução.
 - [ ] 0.9 Piloto de 7 dias, uma execução por dia às 07:00: Igor marca útil ou não útil e anota repetições; custo registrado — Verify: registro.
 - [ ] 0.10 Decisão de sair do piloto pelo critério da Fase 2 — Verify: decisão escrita de Igor.

@@ -11,12 +11,12 @@ O sistema SHALL expor, na entrada de piloto, somente as ferramentas de leitura d
 - **WHEN** a entrada de piloto é listada
 - **THEN** aparecem apenas as ferramentas da allowlist
 
-### Requirement: Pilot job holds no shell, web or memory-write tools
-O job do piloto MUST NOT receber Bash, Write, Edit, WebFetch, WebSearch, nem as ferramentas utilitárias de web `fetch_content`, `code_search` e `get_search_content`, nem ferramentas de escrita de memória. Essas utilitárias são somadas pelo bridge a toda requisição, salvo negação explícita do agente.
+### Requirement: Pilot job final tool list is only the filtered MCP gateway
+A lista final de ferramentas do job do piloto, após o bridge, MUST ser somente `mcp`. Ela MUST NOT conter Glob, LS, Read, Grep, Bash, Write, Edit, WebFetch, WebSearch, `fetch_content`, `code_search`, `get_search_content` nem ferramentas de memória. O bridge soma `mcp`, `code_search`, `fetch_content` e `get_search_content` a toda allowlist não vazia, salvo negação explícita (`bridge/index.ts:1221-1290`); a verificação da lista final é gate antes da aprovação do job.
 
 #### Scenario: job sem cwd e sem agente
-- **WHEN** o job roda com o agente de piloto (`allowed_tools: [mcp]`, utilitárias web negadas, sem cwd)
-- **THEN** a lista de ferramentas nativas não contém Bash, Write, Edit, WebFetch, WebSearch nem ferramentas de escrita de memória
+- **WHEN** o job roda com o agente de piloto (sem `capability_profile`, sem `allowed_tools`, negação completa de Glob, LS, leitura, web e memória; sem cwd; entrada filtrada concedida)
+- **THEN** a lista final enviada à sessão é exatamente `[mcp]`, verificada antes da aprovação do job
 
 ### Requirement: Pilot is silent when there is nothing to report
 O job do piloto SHALL terminar sem mensagem quando não houver evento na janela.
