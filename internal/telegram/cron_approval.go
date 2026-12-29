@@ -141,26 +141,38 @@ func (bc *BotController) handleCronApproval(c telebot.Context) error {
 	return c.Edit("Agendamento aprovado. Ele executará conforme o agendamento e as permissões revisadas.")
 }
 
-// webAccessLine states the web tools the job has. The bridge adds its utility tools to every
-// allowlist unless they are denied, so a name is available when it is not denied.
+// webAccessLine states what the job can reach on the network. The bridge adds its web utility tools
+// to every allowlist unless they are denied, so a name is available when it is not denied. An MCP
+// grant or Bash reaches the network whatever the web tools are, so the line names them when granted.
 func webAccessLine(review *cron.ApprovalReview) string {
 	denied := make(map[string]bool, len(review.DeniedTools))
 	for _, name := range review.DeniedTools {
 		denied[name] = true
 	}
-	var available []string
+	var web []string
+	bash := false
 	for _, name := range review.AllowedTools {
 		if strings.HasPrefix(name, "Web") {
-			available = append(available, name)
+			web = append(web, name)
+		}
+		if name == "Bash" {
+			bash = true
 		}
 	}
 	for _, name := range cron.WebToolNames {
 		if !denied[name] {
-			available = append(available, name)
+			web = append(web, name)
 		}
 	}
-	if len(available) == 0 {
-		return "Rede: nenhuma ferramenta web disponível; o job não acessa a rede."
+	line := "Rede: nenhuma ferramenta web disponível."
+	if len(web) > 0 {
+		line = "Rede: ferramentas web disponíveis " + strings.Join(web, ", ") + "; elas acessam a rede."
 	}
-	return "Rede: ferramentas web disponíveis " + strings.Join(available, ", ") + "; elas acessam a rede."
+	if len(review.MCPServers) > 0 {
+		line += " Servidores MCP concedidos podem acessar a rede."
+	}
+	if bash {
+		line += " Bash pode acessar a rede."
+	}
+	return line
 }

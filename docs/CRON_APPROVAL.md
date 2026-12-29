@@ -48,7 +48,7 @@ Jobs de cron podem receber um grant explícito de MCP por servidor. Sem
 `mcp_servers`, o proxy `mcp` continua negado. Com a lista, a revisão mostra os
 servidores resolvidos e o hash da configuração; toda chamada `mcp` precisa
 nomear um servidor permitido. Ações mutáveis do gateway (install, auth,
-save-script) e scripts (`mcp__script__*`) ficam bloqueadas. Sem `WebFetch` concedido, o bridge recebe `code_search`, `fetch_content` e `get_search_content` negadas e o job não acessa a rede. Com `WebFetch`, essas três ficam disponíveis e têm acesso à rede. A linha `Rede:` da revisão lista as ferramentas web que o job tem de fato.
+save-script) e scripts (`mcp__script__*`) ficam bloqueadas. Sem `WebFetch` concedido, o bridge recebe `code_search`, `fetch_content` e `get_search_content` negadas e o job não acessa a rede. Com `WebFetch`, essas três ficam disponíveis e têm acesso à rede. A linha `Rede:` da revisão lista as ferramentas web que o job tem de fato; quando há grant MCP ou Bash, ela diz que esses também acessam a rede.
 
 O grant MCP é por servidor: aprovar um servidor aprova todas as tools que ele
 expõe. O hash cobre os entries dos servidores permitidos no `mcp.json`; mudar
