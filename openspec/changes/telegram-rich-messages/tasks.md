@@ -1,36 +1,46 @@
 # Tarefas — telegram-rich-messages
 
-Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`, sem push, sem deploy e sem validação no Telegram.
+Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`, sem push, sem deploy e sem integração do daemon ao vivo.
 
 ## 1. Gate de viabilidade
-- [x] 1.1 Parâmetros, limites, tags de `html`, quebra de linha e campos de `InputRichMessage` lidos na página oficial em 2026-12-29. `blocks` e `markdown` não são usados. — Verify: design, seção "Fontes verificadas".
-- [x] 1.2 Teste com `httptest` e `telebot.NewBot(Offline)`: payload com thread id e html, e erros 4xx classificados. — Verify: `go test ./internal/telegram -run 'TestSendRichMessagePayload|TestRichRefusal|TestRichMethod|TestRichFlood' -count=1`.
+- [x] 1.1 Parâmetros, limites, tags, atributos e quebras de linha lidos na página oficial em 2026-12-29 (design, "Fontes verificadas").
+- [x] 1.2 Teste com `httptest` e `telebot.NewBot(Offline)` para payload, thread e classificação 4xx.
 - [ ] 1.3 Suporte mínimo de cliente: decisão de Igor pendente. Até lá a flag fica desligada.
-- [x] 1.4 `resendPendingDelivery` lido (`delivery_recovery.go:67`): reenvia as partes pendentes a partir de `NextPart`; resultado incerto só com `/recuperar confirmar` (`:33-40`).
+- [x] 1.4 `resendPendingDelivery` lido (`delivery_recovery.go:67`): reenvia partes pendentes; incerto só com `/recuperar confirmar` (`:33-40`).
 
 ## 2. Renderizador e adaptador
-- [x] 2.1 `internal/telegram/markdown_rich.go` (allowlist, limites, `<br>` para quebras, tabela, lista de tarefas, títulos, código, links http/https) e `markdown.go` (`newMarkdownWith`). — Verify: `go test ./internal/telegram -run 'TestRich' -count=1`.
-- [x] 2.2 `internal/telegram/rich_send.go`: `sendRichMessage` sobre `Raw`; `sendRichReply(ctx, target, md)` com redação, regra de conteúdo, fallback em 4xx e espera do 429. Desvio: não implementa `messageSender` (design, decisão 4).
-- [x] 2.3 Incerteza sem reenvio: conexão caída e resposta ilegível. — Verify: `TestRichDroppedConnectionIsUncertainAndNotResent`, `TestRichUnreadableResponseIsUncertain`.
-- [x] 2.4 Cinco amostras (clássico e rico) em `internal/telegram/testdata/rich/`. — Verify: `TestRichSamplesMatchGolden`.
-- [x] 2.5 Quebras de linha sem `\n` fora de `pre`/`code`. — Verify: `TestRichNewlinesOnlyInsidePre`, `TestRichSoftAndHardBreaksUseBR`.
-- [x] 2.6 Regra de conteúdo (design, decisão 9). — Verify: `TestRichWorthSendingRule`, `TestRichTriggersUseOneRichMessage`, `TestRichPlainReplyKeepsClassicRequest`.
-- [x] 2.7 429 espera o `retry_after` antes do envio clássico; cancelamento na espera não envia. — Verify: `TestRichRateLimitWaitsBeforeClassic`, `TestRichRateLimitCancelledWaitLeavesClassicToReport`.
-- [x] 2.8 Redação no ponto de entrada rico. — Verify: `TestRichPayloadIsRedacted`.
-- [x] 2.9 Contexto cancelado não envia nada pelo rico. — Verify: `TestRichCancelledContextSendsNothing`.
+- [x] 2.1 `markdown_rich.go` (allowlist, limites, `<br>`, pilha de details, títulos h3–h6, código, links http/https) e `markdown.go` (`newMarkdownWith`).
+- [x] 2.2 `rich_send.go`: `sendRichMessage` sobre `Raw`; `sendRichReply` com redação, regra de conteúdo, fallback 4xx, espera do 429 e sanitização do erro.
+- [x] 2.3 Incerteza sem reenvio: conexão caída, resposta ilegível e pânico em `Raw`.
+- [x] 2.4 Amostras (clássico e rico) em `testdata/rich/`; `TestRichSamplesMatchGolden`.
+- [x] 2.5 Quebras de linha com `<br>`; nenhum `\n` fora de `pre`/`code`.
+- [x] 2.6 Regra de conteúdo (decisão 9).
+- [x] 2.7 429: espera antes do envio clássico; cancelamento na espera não envia. Orçamento compartilhado documentado (decisão 24).
+- [x] 2.8 Redação no ponto de entrada rico.
+- [x] 2.9 Contexto cancelado não envia nada pelo rico.
+- [x] 2.10 Pilha de `details`/`summary` (decisão 17), elementos vazios (decisão 19), NUL e UTF-8 (decisão 20), entidades (decisão 21).
+- [x] 2.11 Títulos h3–h6 (decisão 15); amostras regeneradas: `comparison-table`, `step-list-code`, `long-collapsible`, `daily-agenda` (uma linha de título cada).
 
 ## 3. Integração
-- [x] 3.1 `output.go` chama `trySendRich` (definido em `rich_send.go`) antes do caminho clássico. Flag desligada não chama o método novo. — Verify: `TestRichFlagOffSendsTodaysClassicRequest`, `TestRichFlagOnSendsOneRichMessage`.
-- [x] 3.2 Incerteza no chat: partes clássicas pendentes, sem reenvio, só com `/recuperar confirmar`. — Verify: `TestRichUncertainChatReplyStoresPendingAndResendsOnlyOnConfirm`.
-- [x] 3.3 `/usage` como tabela (`rich_usage.go`) com envio rico (`bot_middleware.go`). — Verify: `TestUsageTableRendersAsRichTable`.
-- [ ] 3.4 Resultados de cron (`internal/cron/delivery.go`): não feito (design, decisão 12).
-- [x] 3.5 `rich_messages` em `AppConfig`, padrão desligado. — Verify: `go test ./internal/config -run TestRichMessagesDefaultOff -count=1`.
+- [x] 3.1 `output.go` chama `trySendRich` (em `rich_send.go`) antes do caminho clássico.
+- [x] 3.2 Incerteza no chat: partes clássicas pendentes, sem reenvio, só com `/recuperar confirmar`.
+- [x] 3.3 `/usage` como tabela com envio rico. Sem entrada `/recuperar` (nota).
+- [x] 3.4 `rich_messages` em `AppConfig`, padrão desligado.
+- [x] 3.5 Resultados de cron em sucesso via `RichResultSender` (decisão 16). Falhas, aviso de aprovação e cards não mudaram.
 
-## 4. Validação
-- [x] 4.1 Checks locais: build, vet, `-short`, race (telegram e config), golangci-lint, openspec, `git diff --check` e bridge inalterado. — Verify: resultados no relatório da sessão.
-- [ ] 4.2 Validação viva com a flag ligada, no Telegram e no Rune: depois do deploy, com Igor.
-- [ ] 4.3 Respostas longas em mensagens ricas com divisão por bloco (design, follow-ups).
+## 4. Evidência
+- [x] 4.1 Formato aceito pela API real do Telegram: as cinco amostras retornaram HTTP 200 (relatado por Igor, 2026-12-29).
+- [x] 4.2 Revisão visual no celular por Igor: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Uma mudança pedida: títulos menores (tarefa 2.11).
+- [ ] 4.3 Integração do daemon com a flag ligada: não testada ao vivo.
+- [ ] 4.4 Cron ao vivo com resultado em tabela: não testado.
+- [ ] 4.5 Rune: fora desta mudança, não testado.
+
+## 5. Validação local
+- [x] 5.1 Build, vet, `-short`, race (telegram, config, cron), golangci-lint, openspec strict, `git diff --check` e bridge inalterado. Resultados no relatório da sessão.
+- [x] 5.2 Mutações: itens 1, 2 e 6 revertidos um a um, com o teste que falha (relatório).
 
 ## Seguimentos
-- [ ] S.1 Confirmar se `<hr>` conta como bloco na contagem de 500 (design, follow-ups).
-- [ ] S.2 Cron e cards de aprovação e ativação com HTML rico (fora desta mudança).
+- [ ] S.1 Respostas longas em várias mensagens ricas (decisão em aberto).
+- [ ] S.2 Confirmar se `br` e `hr` contam como bloco (design, em aberto).
+- [ ] S.3 Orçamento único de espera para 429 (decisão 24).
+- [ ] S.4 Aviso de aprovação e cards de aprovação e ativação com HTML rico (fora desta mudança).
