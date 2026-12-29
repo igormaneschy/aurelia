@@ -49,3 +49,9 @@
 - Reescrever em Go: rejeitado; amplia a superfície sem resolver o drift.
 - Fixture escrita à mão como contrato: rejeitado; não detecta mudança do writer.
 - Ler diretórios automaticamente: rejeitado; mistura execuções e exige decisão do operador.
+
+## Validação no NAS (v0.73.3)
+
+- Publicado na v0.73.3 (PR #150, tag `v0.73.3`). Após o deploy, o script foi executado no NAS sobre o log real `audit-enforcement.log` com o `awk` do sistema (mawk): 78 registros lidos, 68 legados, 0 malformados, 0 incompatíveis, 0 truncados. Código 0.
+- Arquivo inexistente: código 1, saída padrão vazia e sem totais. Em stderr: `audit-summary: cannot read <arquivo>`.
+- Aviso de rotação não exercitado no NAS: não havia cópia rotacionada do log no momento da validação. O comportamento é coberto pelos testes de shell (tarefa 3.2).
