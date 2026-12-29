@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.4] - 2026-12-29
+
+### Changed
+- **Bridge:** Upgraded the PI SDK (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`) from 1.11.0 to 1.12.0, with no bridge logic changes.
+- **Tests:** The bridge test suite now fails when a test file is not registered to run. Two timing-sensitive Go tests were made deterministic.
+
+### Fixed
+- **Cron:** Scheduled jobs no longer fail before starting when another bridge health check is in progress.
+
+### Security
+- **Bridge:** Updated the pinned `protobufjs` from 7.6.5 to 7.6.6 to address two moderate advisories.
+
 ## [0.73.3] - 2026-12-29
 
 ### Changed
