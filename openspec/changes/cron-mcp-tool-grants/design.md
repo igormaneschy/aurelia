@@ -155,3 +155,9 @@ O nome do servidor também é recusado quando é uma chave do protótipo de obje
 **Grant corrompido.** Um `mcp_servers` que não decodifica vira "sem grant" (`store_scan.go:42-50`): sem `mcp` no request e com aprovação que deixa de casar, nunca com servidor inteiro.
 
 **Cartão.** O aviso é escolhido antes da formatação (argumento do `fmt.Sprintf`), e não substituído no texto final; um prompt que cita o aviso não é alterado.
+
+## Limites (segunda rodada, 2026-12-29)
+
+1. **Servidor cujos nomes de ferramenta já começam com o próprio nome** (`server-a_*`) só pode ser concedido inteiro. Um grant por ferramenta desse servidor colide com o nome exibido de outra ferramenta, e a aprovação não vê os nomes crus do servidor vivo.
+2. **Fallback de `-` e `_`** (`proxy-modes.ts:212-215`): se uma ferramenta concedida deixa de existir no servidor e outra ferramenta difere dela só por `-` ou `_`, o adaptador pode executar essa outra. O Go refusa grants cujo nome, comparado com `-` e `_` iguais, começa com o prefixo de exibição; o caso de ferramenta ausente não é coberto.
+3. **`toolPrefix` global** (em `mcp-adapter.json`) fica fora do hash de aprovação. O hash cobre o `toolPrefix` dentro da entrada do `mcp.json`.

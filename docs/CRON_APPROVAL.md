@@ -58,6 +58,8 @@ formas, outros nomes e campos desconhecidos são bloqueados. Um servidor não po
 inteiro e por ferramenta ao mesmo tempo; a criação recusa a combinação. A restrição a um
 calendário específico é só regra do prompt: o grant não olha argumentos.
 
+Limites do grant por ferramenta: (1) um servidor cujos nomes de ferramenta já começam com o próprio nome só pode ser concedido inteiro (`server-a`), porque o nome exibido colide com o de outra ferramenta; (2) se uma ferramenta concedida deixar de existir no servidor e outra ferramenta diferir dela só por `-` ou `_`, o adaptador pode executar essa outra; (3) um `toolPrefix` definido globalmente fica fora do hash de aprovação; só o `toolPrefix` dentro da entrada do `mcp.json` está coberto.
+
 O grant MCP por servidor O hash cobre os entries dos servidores permitidos no `mcp.json`; mudar
 qualquer um deles invalida a aprovação. Aprovações gravadas antes desta versão
 são descartadas na primeira abertura do store e todos os jobs voltam a
