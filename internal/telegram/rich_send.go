@@ -41,10 +41,15 @@ type richTarget struct {
 	threadID int
 }
 
-// sendRichMessage posts one rich message and returns its id. A success whose
-// body cannot be read or has no id is an error, so the caller never records an
-// unreliable outbound id as delivered.
-func sendRichMessage(caller richRawCaller, chatID int64, threadID int, html string) (int64, error) {
+// sendRichMessage posts one rich message and returns its id. A success whose body cannot be read or
+// has no id is an error, so the caller never records an unreliable outbound id as delivered. A panic
+// inside Raw becomes an error too: the request may have reached Telegram, so it is uncertain.
+func sendRichMessage(caller richRawCaller, chatID int64, threadID int, html string) (msgID int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			msgID, err = 0, fmt.Errorf("rich message request panicked: %v", r)
+		}
+	}()
 	payload := richMessagePayload{ChatID: chatID, ThreadID: threadID,
 		Rich: richInput{HTML: html, SkipEntityDetection: true}}
 	data, err := caller.Raw("sendRichMessage", payload)
@@ -56,8 +61,8 @@ func sendRichMessage(caller richRawCaller, chatID int64, threadID int, html stri
 			MessageID int64 `json:"message_id"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return 0, fmt.Errorf("rich message response unreadable: %w", err)
+	if jsonErr := json.Unmarshal(data, &resp); jsonErr != nil {
+		return 0, fmt.Errorf("rich message response unreadable: %w", jsonErr)
 	}
 	if resp.Result.MessageID == 0 {
 		return 0, errors.New("rich message response without message id")
@@ -80,6 +85,8 @@ func sendRichReply(ctx context.Context, t richTarget, markdown string) (pipeline
 		return pipelinepkg.DeliveryResult{}, false, nil
 	}
 	msgID, err := sendRichMessage(t.caller, t.chatID, t.threadID, doc.HTML)
+	// Rich boundary: no bot token or API host in any returned or logged error (telegram_errors.go).
+	err = sanitizeTelegramError("", err)
 	if err == nil {
 		return pipelinepkg.DeliveryResult{State: pipelinepkg.DeliveryStateDelivered,
 			TotalParts: 1, ConfirmedParts: 1, OutboundMessageID: msgID}, true, nil
