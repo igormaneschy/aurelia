@@ -64,3 +64,9 @@
 - Validação viva do daemon, do cron e do Rune; suporte mínimo de clientes (tarefa 1.3).
 - Aviso de aprovação e cards de aprovação e ativação com HTML rico (fora desta mudança).
 - `segmentValue` fica: `text.Segment.Value` tem receptor ponteiro e `lines.At(i)` não é endereçável; o parâmetro por valor torna a chamada válida.
+
+## Rodada 4: aberturas da revisão de 056de6f
+
+25. **Âncoras aninhadas.** Dentro de um link ou de uma imagem, outro link, autolink ou imagem emite só o texto; sem texto, emite a URL escapada. Nenhum `a` sai dentro de outro `a`. Testes: `TestRichLinkedImageHasNoNestedAnchor` (vermelho antes da correção), `TestRichAutoLinkInsideLinkShowsTextOnly` (vermelho), `TestRichEmptyImageInsideLinkShowsURLText` (já passava: a URL sai como texto sem `<a>` interno, guarda). O oráculo `richWellFormed` recusa `a` aninhado e o gerador inclui imagens e autolinks dentro de links. Mutação: remover `r.anchors == 0` da abertura do `<a>` faz `TestRichLinkedImageHasNoNestedAnchor` e `TestRichPropertyOutputIsWellFormed` falharem; restaurado byte a byte.
+26. **details sem summary.** `details` sem `summary` é recusado e o envio segue o caminho clássico, porque a página só mostra `details` com `summary`. Teste: `TestRichRefusesDetailsWithoutSummary` (vermelho antes da correção: `<details><p>texto</p></details>` era aceito).
+27. **Cron: 429 e incerteza.** O envio rico de resultado de cron espera no máximo 60 s em 429, e essa espera não pode ser cancelada: `SendRichResult` não recebe contexto e `sendRichOrClassic` usa `context.Background()` (`rich_send.go:125`). No chat, a espera respeita o contexto da resposta. Resultado incerto de cron é registrado como falha de entrega: `Deliver` devolve erro, nada é reenviado e não há entrada em `/recuperar`, porque o cron não tem essa fila. O chat, ao contrário, mantém `/recuperar confirmar` (decisão 7).
