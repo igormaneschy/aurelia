@@ -13,12 +13,17 @@ import (
 )
 
 func newTelegramMarkdown() goldmark.Markdown {
+	return newMarkdownWith(&telegramRenderer{})
+}
+
+// newMarkdownWith builds the GFM converter shared by the classic and rich renderers.
+func newMarkdownWith(nodeRenderer renderer.NodeRenderer) goldmark.Markdown {
 	return goldmark.New(
 		goldmark.WithExtensions(extension.GFM),
 		goldmark.WithRenderer(
 			renderer.NewRenderer(
 				renderer.WithNodeRenderers(
-					util.Prioritized(&telegramRenderer{}, 100),
+					util.Prioritized(nodeRenderer, 100),
 				),
 			),
 		),
