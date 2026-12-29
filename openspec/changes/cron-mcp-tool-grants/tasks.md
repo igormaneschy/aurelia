@@ -47,6 +47,6 @@ Estado: implementada localmente em `feature/cron-mcp-tool-grants` (sem push, sem
 
 ## Seguimentos propostos (fora desta mudança, não marcados)
 
-- [ ] S.1 Avisar o dono quando uma aprovação deixa de casar (mudança de config do servidor).
+- [ ] S.1 Avisar o dono quando uma aprovação deixa de casar (mudança de config do servidor). Tratado na change `cron-approval-notice`.
 - [ ] S.2 Jobs `once` presos em estado pendente.
 - [ ] S.3 Data de término para jobs recorrentes (`/cron add` não tem).

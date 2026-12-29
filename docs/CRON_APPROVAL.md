@@ -140,3 +140,17 @@ reiniciado ou morto durante o run, o arranque seguinte marca a execução como
 `interrupted` antes de o scheduler começar. Um job `once` é desativado e não
 volta a correr; um job recorrente mantém o próximo agendamento. O
 `last_status`/`last_error` do job refletem o estado interrompido.
+
+## Aviso quando a aprovação deixa de valer
+
+Quando um job devido não pode rodar porque a aprovação que ele tinha deixou de casar, o dono recebe uma mensagem no Telegram, uma vez por invalidação:
+
+> Aurelia não executou o job <id>: a aprovação dele deixou de valer. Para revisar e ativar de novo, abra /cron, escolha o job e toque em Revisar.
+
+Para um `once` cujo horário já passou, a mensagem diz que o job precisa ser recriado com `/cron once`, porque o horário já não aceita aprovação.
+
+- **Quando é gerado:** quando a definição do job muda, quando a política do grant muda, ou quando o cwd aprovado falha de forma definitiva e o grant é revogado. Não é gerado para job que nunca foi aprovado, para revogação feita pelo próprio dono, nem para falha transitória de cwd.
+- **Quando é enviado:** só com o job ativo e devido (`next_run_at` já passou). Uma edição feita antes da execução prevista espera essa hora.
+- **Destino:** o chat e o tópico do job, se o bot ainda aceitar esse grupo; caso contrário, a conversa privada do dono. Após 3 falhas seguidas no grupo, a mensagem vai para a conversa privada.
+- **Retentativas:** não há desistência. O intervalo dobra a partir de 1 minuto e para em 1 hora. O log registra a primeira falha e cada nova tentativa no teto. Envio, nova aprovação ou exclusão do job encerram o aviso.
+- **Limites:** rebaixar para um binário anterior restaura o gatilho antigo, e os avisos de edição deixam de ser gerados até o binário novo abrir o banco de novo. Um job recorrente vencido, aprovado horas depois, roda uma vez no próximo tick (até 15 s); as execuções perdidas não são repostas.

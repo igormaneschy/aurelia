@@ -48,6 +48,7 @@ Base: `origin/main` `7b00415`. Branch de planejamento: `docs/roadmap-lote-4`. Lo
 | L4-2 | P2 (proposta) | [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) | Mensagens ricas com fallback HTML registrado e sem duplicidade. Tamanho M. Primeira tarefa: gate de viabilidade do `Bot.Raw`. Drafts ficam fora. |
 | L4-3 | P2/P3 (proposta) | [proactive-alerts](../../openspec/changes/proactive-alerts/proposal.md) | Avisos proativos em fases. Fase 0: piloto com grant por ferramenta sobre a entrada MCP de agenda existente (`cron-mcp-tool-grants`, depois de v0.73.5) e um job de cron aprovado, se os gates passarem (inclui lista final só com `mcp`). Fase 1: leitura determinística. Fases 2 a 4 só com aprovação. Tamanho L. |
 | L4-3b | P2 (proposta) | [cron-mcp-tool-grants](../../openspec/changes/cron-mcp-tool-grants/proposal.md) | Grant de MCP por ferramenta para jobs de cron, aplicado pelo bridge. Vem logo depois de v0.73.5 e é pré-requisito do piloto L4-3. Tamanho M. |
+| L4-3c | P2 (proposta) | [cron-approval-notice](../../openspec/changes/cron-approval-notice/proposal.md) | Aviso ao dono quando um job devido não roda porque a aprovação deixou de valer (S.1 de `cron-mcp-tool-grants`). Tamanho S. |
 
 **Estado:** nenhuma change deste lote está aprovada. A execução depende de aprovação do dono do projeto.
 
