@@ -68,8 +68,18 @@ func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfi
 		opts.AllowedTools = appendToolNames(opts.AllowedTools, "mcp")
 	}
 
+	// Without WebFetch the bridge would still add its web utility tools (network access) to the
+	// allowlist, so deny them. The grant is unchanged when WebFetch is kept.
+	if !containsToolName(opts.AllowedTools, "WebFetch") {
+		opts.DisallowedTools = appendToolNames(opts.DisallowedTools, WebToolNames...)
+	}
+
 	return validateCronTools(opts.AllowedTools)
 }
+
+// WebToolNames are the bridge's web utility tools (EXTENSION_UTILITY_TOOLS without mcp). The
+// bridge adds them to every allowlist unless denied, so a job without WebFetch denies them.
+var WebToolNames = []string{"code_search", "fetch_content", "get_search_content"}
 
 // validateCronTools rejects tool names that were not granted by the profile,
 // the extension-tool map or the explicit MCP grant. This preserves the closed
