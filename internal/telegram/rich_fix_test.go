@@ -203,6 +203,9 @@ func richWellFormed(html string) error {
 		if richVoidTags[name] {
 			continue
 		}
+		if name == "a" && richHasOpen(stack, "a") {
+			return fmt.Errorf("nested <a>")
+		}
 		stack = append(stack, richOpenTag{name: name, bodyStart: loc[1]})
 	}
 	if len(stack) != 0 {
@@ -221,6 +224,8 @@ var richPropertyFragments = []string{
 	"<summary>s</summary>", "</summary>", "<details><summary></details></summary>", "<details>",
 	"\n\n", "\n", "***", "---", "- \n", "#\n", "```\n```\n", "Olá 🎉 ação", "\x00", "\xff",
 	"&copy;", "&lt;b&gt;", "&#39;", "&amp;", "a < b & c", "&lt;/details&gt;",
+	"[![a](https://img.example/i.png)](https://x.example)", "[see <https://a.example>](https://b.example)",
+	"[![](https://img.example/i.png)](https://x.example)",
 }
 
 func TestRichPropertyOutputIsWellFormed(t *testing.T) {
@@ -251,4 +256,14 @@ func TestRichPropertyOutputIsWellFormed(t *testing.T) {
 // summary, even when a later, well-formed details would hide the crossing from a counter.
 func TestRichRefusesDetailsClosedInsideSummary(t *testing.T) {
 	richMustRefuse(t, "<details><summary></details>\n\n<details>\n<summary>b</summary>\n\nx\n\n</details>")
+}
+
+// richHasOpen reports whether an element with the name is still open.
+func richHasOpen(stack []richOpenTag, name string) bool {
+	for _, open := range stack {
+		if open.name == name {
+			return true
+		}
+	}
+	return false
 }

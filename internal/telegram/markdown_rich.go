@@ -82,6 +82,7 @@ func normalizeRichText(s string) string {
 
 // richRenderer emits only allowlisted tags and counts what Telegram bounds.
 type richRenderer struct {
+	anchors int // open links and images; an inner one shows only its text
 	blocks, depth, maxDepth, maxCols int
 	inside                           int // open list, quote, table, link, image, emphasis, strikethrough or heading
 	invalid                          bool
@@ -371,7 +372,7 @@ func (r *richRenderer) openDetails() {
 }
 
 func (r *richRenderer) closeDetails() {
-	if r.inside > 0 || len(r.disc) == 0 || r.disc[len(r.disc)-1].inSummary {
+	if r.inside > 0 || len(r.disc) == 0 || r.disc[len(r.disc)-1].inSummary || r.disc[len(r.disc)-1].summaries == 0 {
 		r.invalid = true
 	}
 	if len(r.disc) == 0 {
@@ -561,10 +562,14 @@ func (r *richRenderer) renderAnchor(w util.BufWriter, n ast.Node, dest []byte, e
 	}
 	r.nest(entering)
 	r.container(entering)
-	if safeRichURL(dest) {
-		if entering {
+	if entering {
+		if r.anchors == 0 && safeRichURL(dest) {
 			_, _ = w.WriteString(`<a href="` + string(util.EscapeHTML(dest)) + `">`)
-		} else {
+		}
+		r.anchors++
+	} else {
+		r.anchors--
+		if r.anchors == 0 && safeRichURL(dest) {
 			_, _ = w.WriteString("</a>")
 		}
 	}
@@ -577,7 +582,7 @@ func (r *richRenderer) renderAutoLink(w util.BufWriter, src []byte, n ast.Node, 
 	}
 	link := n.(*ast.AutoLink)
 	label := util.EscapeHTML(link.Label(src))
-	if safeRichURL(link.URL(src)) {
+	if safeRichURL(link.URL(src)) && r.anchors == 0 {
 		_, _ = w.WriteString(`<a href="` + string(util.EscapeHTML(link.URL(src))) + `">` + string(label) + "</a>")
 	} else {
 		_, _ = w.Write(label)
