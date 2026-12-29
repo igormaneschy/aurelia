@@ -71,28 +71,40 @@ Nenhuma bloqueante. O resultado da investigação registra a causa da divergênc
 
 ## Fix: busy probe slot (agreed by Igor on 2026-12-29)
 
-This section supersedes the 2b verdict above (`B`, no fix). Owner: `cron-runtime-resilience` (delta in `specs/cron-runtime-resilience/spec.md`), because the observable failure is a due cron occurrence that is not run.
+This section supersedes the 2b verdict above. Owner: `cron-runtime-resilience` (delta in `specs/cron-runtime-resilience/spec.md`).
 
-**Change (`internal/bridge/bridge.go`, `Ping`):** while the ping gets `errTooManyStreams`, it retries every `pingBusyRetryInterval` (10 ms) until ctx ends. Other errors return at once. When ctx ends while the slot is busy, the error wraps `ctx.Err()` and `errTooManyStreams`. A ctx without a deadline is bounded by `pingDefaultBusyWait` (30 s), which equals the longest caller deadline in the daemon (cron liveness, `cronLivenessTimeout`). The timer is reused with `Reset`. The probe slot budget, the event buffer, the scheduler and the cron error handling are unchanged.
+**Scope.** The wait covers a probe slot held by another health check, up to the caller's deadline. At the deadline the job still fails, and a `once` job is still deactivated on a failed occurrence (follow-up 6.6, open). The 30 s bound applies only to a caller without a deadline. Every production caller sets one: cron liveness 30 s, TUI status 3 s, TUI project state 2 s, Telegram `/status` 3 s, pipeline liveness probe 5 s (`livenessProbeTimeout`).
 
-**Probe deadlines:** the pipeline liveness probe (`internal/pipeline/liveness_timeout.go:195`) uses `livenessProbeTimeout` (5 s); TUI status 2 s and 3 s; Telegram `/status` 3 s; cron liveness 30 s. Each caller sets a deadline, so every wait is bounded by its caller.
+**Change (`internal/bridge/bridge.go`, `Ping`).** While the error is `errTooManyStreams`, retry every `pingBusyRetryInterval` (10 ms) until ctx ends. Other errors return at once. When ctx ends while the slot is busy, the error wraps `ctx.Err()` and `errTooManyStreams`. A ctx without a deadline is bounded by `pingDefaultBusyWait` (30 s, the longest caller deadline). The timer is reused with `Reset`.
 
-**Wedged bridge:** a ping held by a stuck probe slot returns when its context ends, with an error that names the busy slot. The liveness probe therefore returns at its 5 s deadline with an error, and the watchdog treats that as a failed probe (existing behaviour, `TestLivenessTimeout_DeadBridgeCancelsAtFirstExpiry`). Proof at bridge level: `TestPingReturnsAtDeadlineWhileProbeSlotStaysBusy`.
+**Slot release when the holder's ctx ends (verified).** The forwarding goroutine of a request takes its `ctx.Done()` branch (`internal/bridge/bridge.go:592`, and `forward` at `bridge.go:537-541`). That calls `cancelPending` (`bridge.go:534`), which calls `detachPending`, which calls `stream.close()` (`internal/bridge/pending.go:80`). `close()` releases the budget for a probe stream (`internal/bridge/event_buffer.go:362-375`, `releaseProbeStream`) and closes the event channel. This happens whether or not the child answers. A late answer for the detached ID is dropped because the stream is no longer pending. Test: `TestPingObtainsProbeSlotWhenHolderDeadlineEnds`. This test characterises existing behaviour, so it passes before and after the fix; it is not a red test.
 
-**Locks:** `Ping` holds no lock between attempts. The scheduler's `mu` guards only counters (`scheduler.go:97-102`) and is not held during the run. No caller pings while holding a lock.
+**Wedged bridge and the watchdog.** A ping held by a stuck slot returns at its caller's deadline with an error. The pipeline probe has a 5 s deadline, so an unanswered probe is classified as dead, which matches `concepts/liveness-idle-watchdog.md` (no response means `process_death`). A slot held for the full 5 s therefore still classifies as wedged, the same outcome as before for a stuck bridge. Nothing in that page contradicts the fix.
 
-**User-visible effects (not measured in a running daemon):** `/status` and the TUI status now wait up to their deadline (2 s or 3 s) when the slot is busy, instead of failing in about 20 ms. The quick failure had reported "offline" falsely. A due cron job waiting on a busy slot holds its scheduler semaphore slot for up to 30 s.
+**Locks.** `Ping` holds no lock between attempts. The scheduler's `mu` guards only counters (`internal/cron/scheduler.go:97-102`) and is not held during the run.
 
-**Tests (red first):** `internal/bridge/ping_busy_test.go` (red: 2 of 3 original tests failed with `too many active request streams` at about 20 ms; the cancelled-context test passed before the fix, because a cancelled context returns `context.Canceled` before the first attempt, so it guards the prompt-return path rather than proving red). `internal/cron/scheduler_busy_probe_test.go` (red on the pre-fix `bridge.go`: `bridge did not report a request with state "active:"`). The cron test's fake (`internal/bridge/testdata/probe_hold.cjs`) holds the first ping and answers a `get-state` command; a `release` command was tried first and rejected by the bridge allowlist, which is a harness bug, not a product finding.
+**User-visible effects (not measured in a running daemon).** `/status` and the TUI status wait up to their deadline (2 s or 3 s) when the slot is busy, instead of failing in about 20 ms. A due cron job waiting on a busy slot holds its scheduler semaphore slot for up to 30 s.
 
-**Reproduction of TestSchedulerRecordsCanceledExecution (`-race`, 60 runs, same command before and after):**
+**Evidence, by test name.**
 
-| Load | Before (HEAD `bridge.go`) | After |
+- `TestSchedulerRunsDueJobWhenProbeSlotIsBusy` (cron): red on the pre-fix `bridge.go` (`internal/bridge` at `da64265`): `bridge did not report a request with state "done:"`, meaning the query was never sent. Green on the fix in 2.04 s. Its assertions: `RunDueJobs` returns nil; one execution with status success; `last_status` success; the job inactive with `next_run_at` cleared; the bridge reports `done:<id>`, which the fake sets only when it receives the query.
+- `TestPingWaitsForBusyProbeSlotRelease` and `TestPingReturnsAtDeadlineWhileProbeSlotStaysBusy` (bridge): red on the pre-fix code, failing with `too many active request streams` at about 20 ms. Green on the fix.
+- `TestPingCancelledWhileProbeSlotBusyReturnsPromptly` (bridge): passes before the fix, because a context cancelled before the first attempt returns `context.Canceled`. It guards the prompt-return path; it is not a red test.
+- `TestPingWithoutDeadlineIsBoundedWhileProbeSlotBusy` (bridge): bounded return with both causes, green on the fix.
+- `TestPingObtainsProbeSlotWhenHolderDeadlineEnds` (bridge): characterises the release above; passes before and after.
+
+**Failure rates of `TestSchedulerRecordsCanceledExecution`** (`-race`, 60 runs, same command before and after; the rates belong to this test, not to the new cron test):
+
+| Load | Before (`da64265` `bridge.go`) | After (fix) |
 |---|---|---|
 | 4 burners | 6/60 | 0/60 |
 | 32 burners (4× cores) | 21/60 | 0/60 |
 | no burners | not measured | 0/100 |
 
-The ping loop in the test does not starve the job: the retry gets the slot in the gaps between the test's round trips, so the test was not changed.
+The ping loop of that test does not starve the job: the retry obtains the slot in the gaps between the test's round trips, so the test itself was not changed.
 
-**Follow-up (not in this change):** a `once` job is deactivated on any finished failed execution, including a transient pre-start failure (`internal/cron/scheduler.go:207-209`, `job.Active = false`, `job.NextRunAt = nil`). The fix removes the busy-slot cause; the deactivation policy is open.
+**Self-review exception.** `internal/bridge/bridge.go` was already above the 500-line hard limit before this change (812 lines at `e26e73f`). It grows to 827 lines (+15 net, +23/−8 including comments). `Ping` cyclomatic complexity goes from 8 to 9, within the limit of 10. Accepted: the change is a single method, and a separate file would be a cosmetic split.
+
+**Follow-up (open, not in this change, task 6.6).** A `once` job is deactivated on any finished failed execution, including a transient pre-start failure (`internal/cron/scheduler.go:207-209`: `job.Active = false`, `job.NextRunAt = nil`). A completed once job is inactive with its next run cleared (asserted by the cron test).
+
+Also flagged by the same review: `internal/pipeline/liveness_timeout_test.go` (511 lines before the A4 change, 528 after, the growth being the bounded-wait helper). Test-only; accepted with that reason. Moving the helper below the doc comment (commit `test(pipeline): restore liveness test doc comment`) does not change the line count.

@@ -37,6 +37,6 @@ Nenhuma. O runner `tsx --test` e o contrato de testes existentes não mudam.
 
 ## Addendum 2: busy probe slot fix (agreed by Igor on 2026-12-29)
 
-- Fix the production defect behind `TestSchedulerRecordsCanceledExecution`: `Bridge.Ping` gave up after about 20 ms when the single probe slot was busy, so a due cron job whose liveness check met the slot was not run. Owner: `cron-runtime-resilience`. Planned for the next release; no version bump in this change.
-- Scope: `Bridge.Ping` only (retry until the caller's deadline; bounded by 30 s when no deadline). No change to the slot budget, the event buffer, the scheduler or cron error handling.
-- Follow-up recorded, not fixed: a `once` job is deactivated on any pre-start failure.
+- Production defect behind `TestSchedulerRecordsCanceledExecution`: `Bridge.Ping` gave up after about 20 ms when the single probe slot was held by another health check, so a due cron job whose liveness check met the slot was failed and not run. Owner: `cron-runtime-resilience`. Planned for the next release; no version bump in this change.
+- Scope: the wait covers a slot held by another health check, up to the caller's deadline. At the deadline the job still fails, and a `once` job is still deactivated (follow-up 6.6, open). The 30 s bound applies only to a caller without a deadline.
+- Production change limited to `Bridge.Ping`. No change to the slot budget, the event buffer, the scheduler or cron error handling.

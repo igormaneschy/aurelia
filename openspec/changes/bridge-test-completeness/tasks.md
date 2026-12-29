@@ -37,9 +37,12 @@
 
 ## 6. Fix: busy probe slot (agreed by Igor on 2026-12-29)
 
-- [x] 6.1 Red bridge tests: `internal/bridge/ping_busy_test.go` (two of three failed with `too many active request streams` before the fix). Evidence: `go test ./internal/bridge -run TestPing` on the pre-fix code.
-- [x] 6.2 Red cron test: `internal/cron/scheduler_busy_probe_test.go` failed on the pre-fix `bridge.go` (`active:` never reported). Evidence: run in a scratch copy with `git show HEAD:internal/bridge/bridge.go`.
-- [x] 6.3 `Bridge.Ping` retries `errTooManyStreams` until the caller's deadline; no-deadline bound 30 s; wrapped error. Evidence: `go test ./internal/bridge -run TestPing -count=1` passes 4/4; `go vet` exit 0.
-- [x] 6.4 Failure rates for `TestSchedulerRecordsCanceledExecution`: see the table in design.md, Fix. Evidence: 6/60 to 0/60 (4 burners), 21/60 to 0/60 (32 burners), 0/100 (no burners).
-- [x] 6.5 Spec delta `cron-runtime-resilience` added; design non-goal updated. Evidence: `openspec validate bridge-test-completeness --strict`.
-- [ ] 6.6 Follow-up (open, not in this change): a `once` job is deactivated on any pre-start failure (`internal/cron/scheduler.go:207-209`).
+- [x] 6.1 Red bridge tests: `TestPingWaitsForBusyProbeSlotRelease` and `TestPingReturnsAtDeadlineWhileProbeSlotStaysBusy` failed on the pre-fix code (`too many active request streams` at about 20 ms). `TestPingCancelledWhileProbeSlotBusyReturnsPromptly` passed before the fix (guard, not red).
+- [x] 6.2 Red cron test: `TestSchedulerRunsDueJobWhenProbeSlotIsBusy` failed on the pre-fix `bridge.go` (`did not report a request with state "done:"`); green on the fix (2.04 s).
+- [x] 6.3 `Bridge.Ping` retries `errTooManyStreams` until the caller's deadline; 30 s bound without a deadline; wrapped error. Evidence: `go test ./internal/bridge -run TestPing -count=1 -short` passes.
+- [x] 6.4 Rates of `TestSchedulerRecordsCanceledExecution`: table in design.md, Fix section (6/60 to 0/60 at 4 burners; 21/60 to 0/60 at 32 burners; 0/100 without burners).
+- [x] 6.5 Slot release when the holder's ctx ends, traced to file:line in design.md; `TestPingObtainsProbeSlotWhenHolderDeadlineEnds` passes.
+- [x] 6.6 Follow-up (OPEN, not in this change): a `once` job is deactivated on any pre-start failure (`internal/cron/scheduler.go:207-209`).
+- [x] 6.7 Scope narrowed in proposal, design, spec and tasks: the wait is for a slot held by another health check, up to the caller's deadline; at the deadline the job still fails.
+- [x] 6.8 Self-review exception recorded for `internal/bridge/bridge.go` (812 to 827 lines; `Ping` CCN 8 to 9).
+- [x] 6.9 No `t.Parallel` in `internal/bridge`, so the test that changes `pingDefaultBusyWait` cannot run concurrently with another Ping test.

@@ -1,24 +1,34 @@
 ## ADDED Requirements
 
-### Requirement: A busy bridge probe slot MUST NOT fail a due cron job
+### Requirement: The cron liveness check MUST wait for a probe slot held by another health check
 
-The cron liveness check before a job MUST wait for a busy bridge probe slot until its own deadline ends, instead of failing the occurrence on the first busy response. A once job whose liveness check meets a busy slot MUST run, and MUST NOT be deactivated without running.
+When another health check holds the bridge probe slot, the cron liveness check MUST wait for the slot until its own deadline ends, instead of failing the occurrence on the first busy response. A job whose liveness check obtains the slot before that deadline MUST run.
 
-#### Scenario: Slot released during the wait
+#### Scenario: Slot freed before the deadline
 
-- **WHEN** a due once job starts while another probe holds the bridge probe slot, and the slot is released before the liveness deadline
-- **THEN** the liveness check succeeds and the job is queried
+- **WHEN** a due once job starts while another health check holds the probe slot, and that holder ends before the liveness deadline
+- **THEN** the liveness check obtains the slot, the job is queried, and the execution completes with status success
 
-#### Scenario: Slot never released
+#### Scenario: Slot still busy at the deadline
 
 - **WHEN** the probe slot stays busy until the liveness deadline ends
-- **THEN** the check returns an error that wraps the context error and the busy-slot cause, so logs distinguish "busy" from "not responding"
+- **THEN** the liveness check fails with an error that wraps the context error and the busy-slot cause, and the job fails as it did before this change (a once job is still deactivated; the deactivation policy is an open follow-up)
 
-### Requirement: The bridge ping MUST be bounded
+#### Scenario: Completed once job
 
-The bridge ping MUST return when its context ends. When the caller sets no deadline, the ping MUST apply a bound of 30 seconds, so that a wedged bridge cannot block a caller indefinitely.
+- **WHEN** a once job completes with status success
+- **THEN** the job is inactive with its next run cleared
+
+### Requirement: The bridge ping MUST be bounded by its caller and MUST release the probe slot when the caller's context ends
+
+The bridge ping MUST return when its context ends. When the caller sets no deadline, the ping MUST apply a 30-second bound. When a probe holder's context ends, the holder MUST release the probe slot even if the bridge never answers, so that a waiting ping can obtain it.
+
+#### Scenario: Holder deadline frees the slot
+
+- **WHEN** a probe holder's context ends while its ping is unanswered
+- **THEN** the probe slot is released and a waiting ping obtains it once the slot is free
 
 #### Scenario: Caller without a deadline
 
-- **WHEN** the ping is called with a context that has no deadline and the probe slot stays busy
+- **WHEN** the ping is called without a deadline and the probe slot stays busy
 - **THEN** the ping returns after 30 seconds with an error that wraps the deadline and the busy-slot cause
