@@ -124,6 +124,24 @@ func TestLivenessTimeout_DeadBridgeCancelsAtFirstExpiry(t *testing.T) {
 // the idle window AND the escalation stage: after activity resumes, a fresh
 // silence starts again at the warning stage instead of jumping to urgent or
 // canceling immediately.
+// awaitWarnings waits until the recorder holds want warnings. It is bounded
+// by the timeout and fails with the observed warnings, so a stage that never
+// restarts (a missing reset) cannot pass by waiting forever.
+func awaitWarnings(t *testing.T, rec *livenessRecorder, want int, timeout time.Duration) []string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		_, warns, _ := rec.snapshot()
+		if len(warns) >= want {
+			return warns
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("warns = %v, want %d warning(s) within %v", warns, want, timeout)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestLivenessTimeout_EventsResetEscalation(t *testing.T) {
 	ch := make(chan bridge.Event, 16)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -131,7 +149,9 @@ func TestLivenessTimeout_EventsResetEscalation(t *testing.T) {
 
 	rec := &livenessRecorder{}
 	canceled := make(chan struct{})
-	policy := livenessPolicy{idle: 20 * time.Millisecond, urgentLead: 20 * time.Millisecond, cancelLead: 20 * time.Millisecond}
+	// The idle stage is short; the urgent lead is long enough that a missing
+	// reset can never reach urgent inside the bounded waits below.
+	policy := livenessPolicy{idle: 20 * time.Millisecond, urgentLead: 500 * time.Millisecond, cancelLead: 20 * time.Millisecond}
 
 	out := livenessIdleTimeoutWrapper(ctx, ch, policy, func() {
 		close(canceled)
@@ -141,18 +161,15 @@ func TestLivenessTimeout_EventsResetEscalation(t *testing.T) {
 		notify: func(severity string, _ time.Duration) { rec.addNotify(severity) },
 	})
 
-	// First silence reaches the warning stage.
-	time.Sleep(25 * time.Millisecond)
-	_, warns, _ := rec.snapshot()
-	if len(warns) != 1 || warns[0] != "warning" {
+	// First silence reaches the warning stage, and it is the warning, not urgent.
+	if warns := awaitWarnings(t, rec, 1, 2*time.Second); warns[0] != "warning" {
 		t.Fatalf("warns = %v, want [warning] after first idle expiry", warns)
 	}
 
-	// Activity resumes: event resets window and stage. The escalation must
+	// Activity resumes: the event resets window and stage. The escalation must
 	// restart at warning (never urgent/cancel while events keep flowing).
 	ch <- bridge.Event{Type: "assistant", Content: "still here"}
-	time.Sleep(25 * time.Millisecond)
-	_, warns, _ = rec.snapshot()
+	warns := awaitWarnings(t, rec, 2, 2*time.Second)
 	if len(warns) != 2 || warns[1] != "warning" {
 		t.Fatalf("warns = %v, want second [warning] after reset (stage must restart)", warns)
 	}
