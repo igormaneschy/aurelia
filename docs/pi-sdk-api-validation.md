@@ -1,7 +1,7 @@
 # PI SDK API Validation
 
-**Date:** 2026-12-22
-**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.11.0
+**Date:** 2026-12-29
+**PI SDK Version:** `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` v1.12.0
 **Validated by:** installed `dist/*.d.ts` + `tsc --noEmit`, `bridge/sdk-surface.test.ts`
 (entry-points, offline `ModelRuntime.create()`, HTTP dispatcher), the bridge test
 suite, and the Go boundary tests.
@@ -50,7 +50,7 @@ catches any tree whose installed version differs for another reason.
 ## Required runtime
 
 - Node.js `>=22.19.0` is required by the published coding-agent package.
-- The bridge package declares that engine and pins `protobufjs` to `7.6.5` through an npm override.
+- The bridge package declares that engine and pins `protobufjs` to `7.6.6` through an npm override.
 - The build remains ESM and preserves the `createRequire` banner for PI dependencies with dynamic `require()`.
 
 ## Model runtime boundary
@@ -146,6 +146,70 @@ Provider failures remain terminal `error` events, never a successful empty
 The bridge entry-point, model-runtime, session-resume and tool-hook surfaces
 are unchanged, and `sdk-surface.test.ts` passed against the 1.11.0
 declarations.
+
+## Upgrade notes: 1.11.0 → 1.12.0
+
+1.12.0's CHANGELOG lists user-facing text (Radius MCP install description, Google AI Ultra sign-in messages), a `bash` timeout fix and a `semver` bump to 7.8.6 (ReDoS fix). It lists no API change. Comparing the published packages (`npm pack` and the dist files, no code executed) shows three changes beyond the CHANGELOG:
+
+- `@earendil-works/pi-coding-agent`: `dist/core/preferred-providers.d.ts` was removed. Its three exports (`PREFERRED_PROVIDER_IDS`, `isPreferredProvider`, `compareProviders`) now live in `@earendil-works/pi-ai` at `dist/providers/preferred.d.ts`. No reference to them was found in the bridge, the Go daemon or the installed extensions (`pi-mcp-adapter`, `pi-web-access`).
+- `@earendil-works/pi-ai`: `dist/auth/types.d.ts` gained an optional field `verificationUriComplete?: string`, an additive change. `lazy-oauth.d.ts`, `lazy-bedrock-provider.d.ts` and the coding agent's `dist/core/client-identity.d.ts` changed only in comments; `utils/version.d.ts` carries the new version string. The provider catalog JSON under `dist/providers/data` changed; it was not compared entry by entry.
+- `dist/core/tools/bash.js` (coding agent): the timeout now starts from when `spawn()` returns, so by reading the diff a timeout can fire earlier by the setup time that follows `spawn()`. The bridge and the Go code contain neither the old nor the new message text.
+
+Unchanged in the dist files: `session-manager.js`, `agent-session.js`, `settings-manager.js` and `compaction/compaction.js`.
+
+The bridge's imports still typecheck against 1.12.0 (`tsc --noEmit`, exit 0). The bridge imports only types from `pi-ai` (`ImageContent`, `TextContent`, `AssistantMessage`). The installed extensions import only type names from `pi-ai` and `pi-coding-agent`, and all of them are still declared in 1.12.0.
+
+## Static validation: 1.12.0 (2026-12-29)
+
+Both SDK pins and the bridge dev dependency `@earendil-works/pi-agent-core` are 1.12.0 in `bridge/package.json`; `piSDKVersion` in `internal/bridge/pi_sdk.go` is 1.12.0. The dev pin of `pi-agent-core` had stayed at 1.11.0 since commit `260ae66`; it was moved with npm in `d854045`. `scripts/sync-pi-sdk.sh` does not handle that pin, so it can drift again: a follow-up.
+
+**Gate status.** The full validation (`make validate`, Node 26.14.0, verdict PASS) was run on the original branch `feature/pi-sdk-1.12.0` (`fb9a85f`), before the merge into `stable/0.73.4`. It has not been repeated on the release branch; it must be repeated on `stable/0.73.4` before release.
+
+**protobufjs override: 7.6.5 → 7.6.6.** The override is set to 7.6.6 in `bridge/package.json` and in the daemon template (`internal/bridge/setup.go`), and the lockfile was regenerated with npm. `TestProtobufOverrideMatchesSourceManifest` fails if the two differ. The lockfile contains a single `protobufjs`, at 7.6.6.
+
+| Advisory | protobufjs affected range | Patched in | 7.6.5 | 7.6.6 |
+|---|---|---|---|---|
+| GHSA-j3f2-48v5-ccww (DoS, infinite loop in `.proto` option parsing) | `>=7.5.0 <=7.6.4` (and `>=8.0.0 <=8.6.5`) | 7.6.5 | not affected | not affected |
+| GHSA-vr58-973w-rrxh (unbounded recursion in `Any.fromObject`) | `<=7.6.5` (and `>=8.0.0 <=8.7.2`) | 7.6.6 | affected | not affected |
+| GHSA-85hq-9rm8-3w8q (malformed input decoded across field and message boundaries) | `<=7.6.5` (and `>=8.0.0 <=8.7.2`) | 7.6.6 | affected | not affected |
+
+The reason for the original 7.6.5 pin (GHSA-j3f2-48v5-ccww) still holds at 7.6.6. Ranges are from the GitHub advisory API. The 7.6.5 → 7.6.6 package diff touches `src/decoder.js`, `src/reader.js`, `src/wrappers.js` (bounds checks and a depth limit in `fromObject`), the `dist/` bundles and `package.json`'s version field; the dependency list and install scripts are unchanged. Reachability in our code is not verified.
+
+**Upgrade convergence.** The daemon reaches `EnsureBridge` with `EmbeddedBundleJS` empty, so it takes the stale-hash branch. The variable has no `go:embed`, nothing in the repository assigns it, and `cmd/aurelia/app.go:366` passes it, so `EnsureBridge` receives nil. `computeSourceHash` covers the installed manifest, so a changed PI SDK version or protobufjs override makes the bundle stale. That runs `npm install` with the new manifest over the existing tree, hidden lockfile included.
+
+`TestEnsureBridgeInstallProbe` (opt-in) checks this in place. Each upgrade stage starts from the state an install of the previous manifest leaves on disk (`node_modules`, `package-lock.json`, the hidden lockfile, `bundle.js`, `.source-hash`), deletes nothing, asserts the previous versions, and then runs `EnsureBridge`:
+
+- From the v0.73.3 state (PI 1.11.0, protobufjs 7.6.5 override) to the current one: every PI SDK package and every protobufjs copy in the tree is at 1.12.0 and 7.6.6, nested copies included.
+- Override only (PI 1.12.0 unchanged, protobufjs 7.6.5 to 7.6.6): converges through the same stale-hash rebuild. The production code was not changed.
+- Fresh install, drift repair and rebuild after a lost source hash: unchanged from before.
+
+The upgrade stages also assert that every `@earendil-works/*` copy in the tree is at the target version (nested copies included; the packages are lockstep in 1.11.0 and 1.12.0, so no exception is needed), that `bundle.js` no longer holds the previous placeholder, and that `.source-hash` changed. Result on the working tree this commit records: PASS, 23.07 s, with `HOME` isolated, load 9.7 at the end. An earlier run of the same stages at a load of about 130 took 149.87 s and also passed. The probe calls `EnsureBridge` directly; it does not run the daemon.
+
+**Failed npm install on the daemon (follow-up, not changed in this release).** From the code, not run: `setupBridge` (`cmd/aurelia/app.go:366`) logs `bridge auto-setup failed` and continues, so the daemon still starts. `EnsureBridge` writes the new `package.json` before `npm install`, and returns `npm install failed` before it writes `bundle.js` or `.source-hash`. So after a failed upgrade the old `bundle.js` stays in `~/.aurelia/bridge`, the tree may be partly updated, and the stored hash is still the old one. The next start sees the stale hash and retries `npm install`. Nothing restores the previous daemon binary automatically: `make deploy` keeps a timestamped backup, and restoring it is manual. Whether npm rolls back a partial install, and whether the bridge runs against a half-updated tree, were not tested. The EnsureBridge side is covered by `TestEnsureBridge_OfflineInstallFailureKeepsHashStale` (`internal/bridge/setup_test.go:590`), which uses a failing fake npm: EnsureBridge returns an error, the source hash stays stale, the old `bundle.js` stays, and no `.tmp` residue is left. It does not cover the daemon process.
+
+**Checks on `stable/0.73.4`, final tree** (this release branch with the test commit on top of `8316c46`; no production change in that commit). Exit codes:
+
+| Check | Exit | Result |
+|---|---|---|
+| `npm ci` (bridge) | 0 | — |
+| `npm ls protobufjs` | 0 | `protobufjs@7.6.6 overridden` under `@google/genai@3.6.1` |
+| `npm run typecheck` | 0 | — |
+| `npm test`, `env -i HOME PATH` | 0 | 899 tests, 899 pass, 0 fail, 0 skipped. Wall 35 s; 1-minute load 8.7 at start and 35 at end, because another process ran `npm test` in a parallel worktree. An earlier run on an idle host at load 6 also passed 899/899 (22 s). Two runs under a load of about 255 failed on timing bounds, not on protobuf. |
+| `npm audit` (lockfile at 7.6.6) | 0 | 0 findings (before: 5 moderate) |
+| `make bridge` | 0 | no change to the bundle files |
+| `go build ./...` | 0 | — |
+| `go vet ./...` | 0 | — |
+| `go test ./internal/bridge/ -short -count=1` | 0 | ok, 75.2 s, load about 40 |
+| `golangci-lint run ./internal/bridge/...` | 1 | only `internal/bridge/compaction.go:128:8` errcheck, which is pre-existing |
+| `openspec validate --specs --strict` | 0 | 22 passed, 0 failed |
+| `git diff --check` | 0 | — |
+| Install probe, three scenarios (opt-in, `HOME` isolated) | 0 | PASS, 23.07 s, load 9.7 at the end; every `@earendil-works/*` copy and protobufjs checked |
+
+**Dependency tree (recorded on `feature/pi-sdk-1.12.0`, `fb9a85f`; not re-run on this branch).** An isolated install from the daemon template and the bridge's `npm ls` resolve the same versions of `pi-agent-core`, `pi-ai`, `pi-telemetry` and `pi-coding-agent` (all 1.12.0). `pi-agent-core` is nested under `pi-coding-agent` in the daemon tree; the bridge tree deduplicates it.
+
+**Model catalog** (recorded on `feature/pi-sdk-1.12.0`; not re-run on this branch) (`pi-ai` `dist/providers/data`, IDs only, read as JSON). 13 files changed; `deepseek.json` is unchanged. Removed IDs: amazon-bedrock (12), huggingface (2), opencode and opencode-go (`subq-savant-1.4-free`), openrouter (5), vercel-ai-gateway (2). Every catalog-backed constant in the repository is present in both versions. The default `kimi-k2-thinking` (`defaultLLMModel`, `config.go`) is absent from the `kimi-coding` catalog in both versions, so this bump did not cause it. Removed IDs appear in this repository only in test fixtures. `pi --list-models` parity was not run.
+
+No live validation on the NAS was performed. `internal/version` and `CHANGELOG.md` were left untouched for the reviewed release step.
 
 ## Static validation: 1.11.0 (2026-12-22)
 

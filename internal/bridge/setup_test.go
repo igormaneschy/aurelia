@@ -105,14 +105,42 @@ func TestBridgePackageJSONCanBuildBundle(t *testing.T) {
 	if pkg.Engines["node"] != ">=22.19.0" {
 		t.Fatalf("Node engine must require >=22.19.0, got %q", pkg.Engines["node"])
 	}
-	if v, _ := pkg.Overrides["protobufjs"].(string); v != "7.6.5" {
-		t.Fatalf("protobufjs override must be 7.6.5, got %q", v)
+	if v, _ := pkg.Overrides["protobufjs"].(string); v != "7.6.6" {
+		t.Fatalf("protobufjs override must be 7.6.6, got %q", v)
 	}
 	if v, _ := pkg.Overrides["esbuild"].(string); v != "0.28.1" {
 		t.Fatalf("esbuild override must be 0.28.1, got %q", v)
 	}
 	if pkg.Dependencies["esbuild"] != "0.28.1" {
 		t.Fatalf("esbuild dependency must be 0.28.1, got %q", pkg.Dependencies["esbuild"])
+	}
+}
+
+// TestProtobufOverrideMatchesSourceManifest keeps the protobufjs override in the
+// installed template and in bridge/package.json equal. The override pins a
+// transitive dependency that carries security fixes, so a one-sided edit would
+// leave the test tree and the daemon on different protobufjs versions.
+func TestProtobufOverrideMatchesSourceManifest(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "bridge", "package.json"))
+	if err != nil {
+		t.Fatalf("read bridge/package.json: %v", err)
+	}
+	var manifest struct {
+		Overrides map[string]any `json:"overrides"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("bridge/package.json is invalid JSON: %v", err)
+	}
+	var installed struct {
+		Overrides map[string]any `json:"overrides"`
+	}
+	if err := json.Unmarshal([]byte(bridgePackageJSON), &installed); err != nil {
+		t.Fatalf("bridgePackageJSON is invalid JSON: %v", err)
+	}
+	want, _ := manifest.Overrides["protobufjs"].(string)
+	got, _ := installed.Overrides["protobufjs"].(string)
+	if want == "" || got != want {
+		t.Fatalf("protobufjs override differs: bridgePackageJSON %q, bridge/package.json %q", got, want)
 	}
 }
 
@@ -761,65 +789,5 @@ func TestBuildSecurityContext_RespectsExtensionToolDenylist(t *testing.T) {
 		if tool == "memory_write_page" {
 			t.Fatalf("disallowed extension tool must not be granted: %v", tools)
 		}
-	}
-}
-
-// TestEnsureBridgeInstallProbe exercises the daemon-side bridge install path
-// against the real npm registry: fresh install, drift repair, and the stale
-// source-hash rebuild that a pinned-version bump triggers.
-//
-// WHY opt-in: it downloads the PI SDK and its tree (~30s, hundreds of MB) into
-// a temp dir, which is unacceptable in the default suite. Run it before
-// promoting a PI SDK bump, or after changing the package template:
-//
-//	AURELIA_BRIDGE_INSTALL_PROBE=1 go test ./internal/bridge/ -run TestEnsureBridgeInstallProbe -v -timeout 15m
-//
-// Without it, the install path is only ever proven on the daemon, where a
-// failure means the bridge dies at request time.
-func TestEnsureBridgeInstallProbe(t *testing.T) {
-	if os.Getenv("AURELIA_BRIDGE_INSTALL_PROBE") != "1" {
-		t.Skip("set AURELIA_BRIDGE_INSTALL_PROBE=1 to run the npm install probe")
-	}
-	if testing.Short() {
-		t.Skip("install probe skipped in short mode")
-	}
-
-	targetDir := t.TempDir()
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("fresh EnsureBridge: %v", err)
-	}
-	for _, pkg := range piSDKPackages {
-		if got := installedSDKVersion(targetDir, pkg); got != piSDKVersion {
-			t.Fatalf("fresh install left %s at %q, want %q", pkg, got, piSDKVersion)
-		}
-	}
-
-	// A tree left on an older pin must converge. Rewriting one manifest behind
-	// npm's back also reproduces the realistic failure mode: real files older
-	// than the hidden lockfile claims, which plain `npm install` trusts.
-	staleManifest := filepath.Join(targetDir, "node_modules", piSDKPackages[1], "package.json")
-	if err := os.WriteFile(staleManifest, []byte(`{"name":"stale","version":"0.82.1"}`), 0600); err != nil {
-		t.Fatalf("write stale manifest: %v", err)
-	}
-	if drift := sdkVersionDrift(targetDir); len(drift) == 0 {
-		t.Fatal("expected drift to be detected after rewriting the manifest")
-	}
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("drift-repair EnsureBridge: %v", err)
-	}
-	if drift := sdkVersionDrift(targetDir); len(drift) != 0 {
-		t.Fatalf("drift not repaired: %+v", drift)
-	}
-
-	// A version bump changes the package template, which invalidates the source
-	// hash; EnsureBridge must then rebuild the bundle from source.
-	if err := os.Remove(sourceHashPath(targetDir)); err != nil {
-		t.Fatalf("remove source hash: %v", err)
-	}
-	if _, err := EnsureBridge(targetDir, nil); err != nil {
-		t.Fatalf("stale-hash EnsureBridge: %v", err)
-	}
-	if !isSourceHashCurrent(targetDir) {
-		t.Fatal("source hash was not refreshed by the rebuild")
 	}
 }

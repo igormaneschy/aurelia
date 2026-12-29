@@ -28,3 +28,15 @@ Nenhuma. O runner `tsx --test` e o contrato de testes existentes não mudam.
 - `bridge/test-discovery.test.ts` (novo): guarda e teste negativo.
 - Nenhum código de produção, nenhuma mudança de CI, NAS, bridge bundle ou memória.
 - Coordenação: A3 também registra um teste em `bridge/package.json`; a guarda acusa a omissão em qualquer ordem de merge.
+
+## Addendum: flaky Go tests (agreed by Igor on 2026-12-29)
+
+- Fix `TestLivenessTimeout_EventsResetEscalation` (`internal/pipeline/liveness_timeout_test.go`): replace fixed 25 ms sleeps with bounded waits on observed warnings, and separate the urgent lead from the idle stage. Measured before: 1/200 failures with `-race` quiet, 2/200 under load; after: 0/200 and 0/200 on the same command.
+- Investigate `TestSchedulerRecordsCanceledExecution` (`internal/cron`): reproduced with `-race` (1/60 quiet, 16/60 under load). Cause not proven in this change; if it is a production defect it must be reported, not patched by timeout increase.
+
+
+## Addendum 2: busy probe slot fix (agreed by Igor on 2026-12-29)
+
+- Production defect behind `TestSchedulerRecordsCanceledExecution`: `Bridge.Ping` gave up after about 20 ms when the single probe slot was held by another health check, so a due cron job whose liveness check met the slot was failed and not run. Owner: `cron-runtime-resilience`. Planned for the next release; no version bump in this change.
+- Scope: the wait covers a slot held by another health check, up to the caller's deadline. At the deadline the job still fails, and a `once` job is still deactivated (follow-up 6.6, open). The 30 s bound applies only to a caller without a deadline.
+- Production change limited to `Bridge.Ping`. No change to the slot budget, the event buffer, the scheduler or cron error handling.

@@ -630,12 +630,28 @@ func (b *Bridge) cancelRequest(ctx context.Context, requestID string, process *e
 	return nil
 }
 
+// pingBusyRetryInterval is the wait between attempts while the probe slot is busy.
+const pingBusyRetryInterval = 10 * time.Millisecond
+
+// pingDefaultBusyWait bounds Ping when the caller set no deadline. It equals the
+// longest caller deadline in the daemon (the cron liveness probe, 30 s).
+var pingDefaultBusyWait = 30 * time.Second
+
 // Ping verifies the bridge process can start and respond to a ping command.
-// A concurrent liveness probe can briefly occupy the reserved probe slot; the
-// ping retries that transient condition before reporting the bridge unhealthy.
+// The ping takes the single probe slot. While another probe holds it, Ping
+// retries every pingBusyRetryInterval until the slot frees or ctx ends. Any
+// other error returns at once. When ctx ends while the slot is busy, the error
+// wraps both the context error and errTooManyStreams, so "busy" can be told
+// apart from "not responding".
 func (b *Bridge) Ping(ctx context.Context) error {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, pingDefaultBusyWait)
+		defer cancel()
+	}
+	retry := time.NewTimer(pingBusyRetryInterval)
+	defer retry.Stop()
+	for {
 		ev, err := b.ExecuteSync(ctx, Request{Command: "ping"})
 		if err == nil {
 			if ev.Type == "error" {
@@ -646,17 +662,16 @@ func (b *Bridge) Ping(ctx context.Context) error {
 			}
 			return nil
 		}
-		lastErr = err
 		if !errors.Is(err, errTooManyStreams) {
 			return fmt.Errorf("bridge: ping failed: %w", err)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("bridge: ping failed: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+			return fmt.Errorf("bridge: ping failed: probe slot still busy: %w: %w", ctx.Err(), err)
+		case <-retry.C:
 		}
+		retry.Reset(pingBusyRetryInterval)
 	}
-	return fmt.Errorf("bridge: ping failed: %w", lastErr)
 }
 
 // RotateSessionResult holds the result of a rotate-session command.

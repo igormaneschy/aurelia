@@ -49,3 +49,12 @@ Esta mudança MUST manter o runner `tsx --test --test-force-exit` e MUST NOT alt
 
 - **WHEN** a mudança é aplicada
 - **THEN** nenhum arquivo em `.github/workflows/` aparece no diff
+
+### Requirement: Timing-sensitive tests MUST wait on observed events with bounded timeouts
+
+Go tests that depend on watchdog or timer stages MUST NOT rely on fixed sleeps that are shorter than the stage windows. They MUST wait on an observed event with a bounded timeout, and the waited-for stage MUST be long enough that a missing reset cannot be mistaken for success.
+
+#### Scenario: Missing stage reset fails the test
+
+- **WHEN** the event does not reset the watchdog stage
+- **THEN** the bounded wait for the restarted warning expires and the test fails with the observed warnings
