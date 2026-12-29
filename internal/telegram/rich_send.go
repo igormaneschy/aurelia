@@ -82,6 +82,35 @@ func sendRichOrClassic(bot *telebot.Bot, chat *telebot.Chat, text string, thread
 	return SendTextWithThread(bot, chat, text, threadID)
 }
 
+// trySendRich sends the reply as one rich message when rich_messages is on and the
+// sender can post raw requests. A refusal (handled=false) leaves the classic path to
+// send; an uncertain result keeps the classic parts pending for /recuperar and never resends here.
+func (o telegramPipelineOutput) trySendRich(sender messageSender, req pipelinepkg.DeliveryRequest, text string) (pipelinepkg.DeliveryResult, bool, error) {
+	raw, ok := sender.(richRawCaller)
+	if !ok || !o.bc.richMessagesEnabled() {
+		return pipelinepkg.DeliveryResult{}, false, nil
+	}
+	result, handled, err := sendRichReply(raw, req.ChatID, req.ThreadID, text)
+	if !handled {
+		return result, false, nil
+	}
+	scope := deliveryScope{ChatID: req.ChatID, ThreadID: req.ThreadID, UserID: req.UserID}
+	store := o.bc.deliveryStore()
+	if err == nil {
+		store.discard(scope)
+		return result, true, nil
+	}
+	chunks := splitHTML(MarkdownToHTML(text), telegramMessageLimit)
+	store.put(scope, &pendingDelivery{
+		RunID: req.RunID, Parts: chunks, NextPart: 1, TotalParts: len(chunks),
+		Uncertain: true, Reason: result.Reason,
+	})
+	return pipelinepkg.DeliveryResult{
+		State: pipelinepkg.DeliveryStateUncertain, Uncertain: true,
+		TotalParts: len(chunks), Reason: result.Reason,
+	}, true, err
+}
+
 // richMessagesEnabled reports whether the rich_messages flag is on; it is off by default.
 func (bc *BotController) richMessagesEnabled() bool {
 	return bc != nil && bc.config != nil && bc.config.RichMessages
