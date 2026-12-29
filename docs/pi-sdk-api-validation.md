@@ -149,12 +149,15 @@ declarations.
 
 ## Upgrade notes: 1.11.0 → 1.12.0
 
-1.12.0 changes only user-facing text (Radius MCP install description, Google AI
-Ultra sign-in messages), the `bash` tool timeout message, and a `semver` bump
-to 7.8.6 (ReDoS fix in version range parsing). Its CHANGELOG lists no API
-change, and the bridge's imports (`createAgentSession`, `ImageContent`,
-`TextContent` and the other entry points in `sdk-surface.test.ts`) were
-re-verified by the gates below.
+1.12.0's CHANGELOG lists user-facing text (Radius MCP install description, Google AI Ultra sign-in messages), a `bash` timeout fix and a `semver` bump to 7.8.6 (ReDoS fix). It lists no API change. Comparing the published packages (`npm pack` and the dist files, no code executed) shows three changes beyond the CHANGELOG:
+
+- `@earendil-works/pi-coding-agent`: `dist/core/preferred-providers.d.ts` was removed. Its three exports (`PREFERRED_PROVIDER_IDS`, `isPreferredProvider`, `compareProviders`) now live in `@earendil-works/pi-ai` at `dist/providers/preferred.d.ts`. No reference to them was found in the bridge, the Go daemon or the installed extensions (`pi-mcp-adapter`, `pi-web-access`).
+- `@earendil-works/pi-ai`: `dist/auth/types.d.ts` gained an optional field `verificationUriComplete?: string`, an additive change. `lazy-oauth.d.ts`, `lazy-bedrock-provider.d.ts` and the coding agent's `dist/core/client-identity.d.ts` changed only in comments; `utils/version.d.ts` carries the new version string. The provider catalog JSON under `dist/providers/data` changed; it was not compared entry by entry.
+- `dist/core/tools/bash.js` (coding agent): the timeout now starts from when `spawn()` returns, so by reading the diff a timeout can fire earlier by the setup time that follows `spawn()`. The bridge and the Go code contain neither the old nor the new message text.
+
+Unchanged in the dist files: `session-manager.js`, `agent-session.js`, `settings-manager.js` and `compaction/compaction.js`.
+
+The bridge's imports still typecheck against 1.12.0 (`tsc --noEmit`, exit 0). The bridge imports only types from `pi-ai` (`ImageContent`, `TextContent`, `AssistantMessage`). The installed extensions import only type names from `pi-ai` and `pi-coding-agent`, and all of them are still declared in 1.12.0.
 
 ## Static validation: 1.12.0 (2026-12-29)
 
