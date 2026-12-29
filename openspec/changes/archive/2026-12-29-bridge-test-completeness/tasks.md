@@ -2,7 +2,7 @@
 
 ## 1. Investigação (sem alterar contagem nem lista)
 
-- [ ] 1.1 Comparar as duas últimas entradas marcadas HARD da saída do CI #140 (874/108) e da execução local (876/109) — Files: nenhum (somente leitura de log) — Done: tabela com nome e status de cada entrada, registrada em `design.md` — Verify: `cd bridge && npm test 2>&1 | tail -n 60` e o log do CI #140 — Reqs: Decisions 1 — BLOCKED: logs of CI #139/#140 are not listed by gh (see design.md Findings)
+- [ ] 1.1 Comparar as duas últimas entradas marcadas HARD da saída do CI #140 (874/108) e da execução local (876/109) — Files: nenhum (somente leitura de log) — Done: tabela com nome e status de cada entrada, registrada em `design.md` — Verify: `cd bridge && npm test 2>&1 | tail -n 60` e o log do CI #140 — Reqs: Decisions 1 — BLOCKED: logs of CI #139/#140 are not listed by gh (see design.md Findings). New evidence (2026-12-29): on one tree, `npm test` gave 883 tests with a restricted PATH and 903 with the normal PATH, because the bash command table depends on the commands available; this is a plausible cause of the old 874/876 difference, not a proven one. Still open.
 - [x] 1.2 Verificar se o `*.test.ts` de `bridge/node_modules/` entra em alguma descoberta por glob e se o runner de CI o executaria — Files: nenhum — Done: resultado registrado como comprovado ou como hipótese em `design.md` — Verify: `find bridge -name '*.test.ts' -not -path '*/node_modules/*' | wc -l` e `find bridge -name '*.test.ts' | wc -l` — Reqs: Decisions 1 — evidence: explicit test list in bridge/package.json; guard discoveredTests is top-level only (test: ignores node_modules), npm test 903 pass
 - [x] 1.3 Registrar em `design.md` a causa comprovada, ou o que foi descartado e o que falta para comprovar — Files: `openspec/changes/bridge-test-completeness/design.md` (edit) — Done: nenhuma afirmação de causa sem evidência de comando — Verify: leitura do arquivo — Reqs: Requirement "Registered test files MUST match discovered test files" — evidence: design.md Findings section (commands and file:line cited)
 
@@ -42,7 +42,7 @@
 - [x] 6.3 `Bridge.Ping` retries `errTooManyStreams` until the caller's deadline; 30 s bound without a deadline; wrapped error. Evidence: `go test ./internal/bridge -run TestPing -count=1 -short` passes.
 - [x] 6.4 Rates of `TestSchedulerRecordsCanceledExecution`: table in design.md, Fix section (6/60 to 0/60 at 4 burners; 21/60 to 0/60 at 32 burners; 0/100 without burners).
 - [x] 6.5 Slot release when the holder's ctx ends, traced to file:line in design.md; `TestPingObtainsProbeSlotWhenHolderDeadlineEnds` passes.
-- [ ] 6.6 Follow-up (OPEN, not in this change): a `once` job is deactivated on any pre-start failure (`internal/cron/scheduler.go:207-209`).
+- [ ] 6.6 Follow-up (OPEN, not in this change): a `once` job is deactivated on any pre-start failure (`internal/cron/scheduler.go:207-209`). Still open here; tracked as a follow-up in ROADMAP (A4 follow-ups), not closed by this change.
 - [x] 6.7 Scope narrowed in proposal, design, spec and tasks: the wait is for a slot held by another health check, up to the caller's deadline; at the deadline the job still fails.
 - [x] 6.8 Self-review exception recorded for `internal/bridge/bridge.go` (812 to 827 lines; `Ping` CCN 8 to 9).
 - [x] 6.9 No `t.Parallel` in `internal/bridge`, so the test that changes `pingDefaultBusyWait` cannot run concurrently with another Ping test.
