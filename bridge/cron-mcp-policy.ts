@@ -3,7 +3,7 @@
 // through to the plain rules in index.ts, which this module does not change.
 import type { PolicyDecision } from "./tool-policy-stage";
 
-export type CronMCPToolGrants = Record<string, string[]>;
+export type CronMCPToolGrants = ReadonlyMap<string, readonly string[]>;
 
 export type ParsedToolGrants =
   | { ok: true; grants: CronMCPToolGrants | undefined }
@@ -19,11 +19,15 @@ const MALFORMED = "malformed MCP tool grant: refused for cron";
 export function parseCronMCPToolGrants(raw: unknown, servers: readonly string[]): ParsedToolGrants {
   if (raw === undefined) return { ok: true, grants: undefined };
   if (!isPlainObject(raw) || Object.keys(raw).length === 0) return { ok: false, reason: MALFORMED };
-  const grants: CronMCPToolGrants = {};
-  for (const [server, tools] of Object.entries(raw)) {
+  // A Map keeps names such as "__proto__" as their own keys.
+  const entries = Object.entries(raw);
+  const grants = new Map<string, string[]>();
+  for (const [server, tools] of entries) {
     if (!servers.includes(server) || !isValidToolList(tools)) return { ok: false, reason: MALFORMED };
-    grants[server] = [...tools];
+    grants.set(server, [...tools]);
   }
+  // Every raw entry must survive parsing; a dropped server would fall back to plain rules.
+  if (grants.size !== entries.length) return { ok: false, reason: MALFORMED };
   return { ok: true, grants };
 }
 
@@ -56,12 +60,12 @@ export function judgeToolGrantedCall(
   const named = [input.server, input.connect, input.instructions].filter(
     (value): value is string => typeof value === "string",
   );
-  if (!named.some((name) => Object.hasOwn(grants, name))) return undefined;
+  if (!named.some((name) => grants.has(name))) return undefined;
   const server = typeof input.server === "string" ? input.server : "";
-  if (!servers.includes(server) || !Object.hasOwn(grants, server)) {
+  if (!servers.includes(server) || !grants.has(server)) {
     return block("MCP calls naming a tool-granted server must name that server with server");
   }
-  const tools = grants[server] ?? [];
+  const tools = grants.get(server) ?? [];
   const keys = Object.keys(input);
   if (keys.includes("describe")) return judgeDescribe(input, keys, tools);
   return judgeCall(input, keys, server, tools);
@@ -69,15 +73,17 @@ export function judgeToolGrantedCall(
 
 // judgeCall allows one exact granted tool, by its raw name or <server>_<tool>.
 // args is data for that tool, never a route to another one.
-function judgeCall(input: Record<string, unknown>, keys: string[], server: string, tools: string[]): PolicyDecision {
+function judgeCall(input: Record<string, unknown>, keys: string[], server: string, tools: readonly string[]): PolicyDecision {
   const extra = keys.find((key) => !CALL_FIELDS.has(key));
   if (extra !== undefined) return block(`MCP field not allowed for a tool-granted server: ${extra}`);
   if (typeof input.tool !== "string") {
     return block("MCP call for a tool-granted server must name one tool with tool");
   }
   const tool = input.tool;
-  if (!tools.some((granted) => tool === granted || tool === `${server}_${granted}`)) {
-    return block("tool is not granted for this server");
+  // Only the raw granted name: the adapter resolves displayed names first, so a
+  // prefixed name can reach another tool.
+  if (!tools.includes(tool)) {
+    return block("tool is not granted for this server; call the granted tool by its exact raw name");
   }
   if (input.args !== undefined && !isPlainObject(input.args)) {
     return block("MCP args for a tool-granted server must be a JSON object");
@@ -87,7 +93,7 @@ function judgeCall(input: Record<string, unknown>, keys: string[], server: strin
 
 // judgeDescribe allows describe only for an exact granted tool name. The
 // server is already fixed by the caller, so describe cannot reach another one.
-function judgeDescribe(input: Record<string, unknown>, keys: string[], tools: string[]): PolicyDecision {
+function judgeDescribe(input: Record<string, unknown>, keys: string[], tools: readonly string[]): PolicyDecision {
   if (!keys.every((key) => DESCRIBE_FIELDS.has(key))) {
     return block("describe for a tool-granted server takes only describe and server");
   }

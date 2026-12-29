@@ -20,7 +20,6 @@ function cronCtx(extra: Record<string, unknown>): SecurityContext {
 describe("tool-granted MCP calls: allowed exact forms", () => {
   const allowed: [string, Record<string, unknown>][] = [
     ["the granted raw name", { server: "google", tool: "calendar_list_events" }],
-    ["the exact prefixed name <server>_<tool>", { server: "google", tool: "google_calendar_list_events" }],
     ["granted args as an object", { server: "google", tool: "calendar_list_events", args: { calendarId: "primary" } }],
     // args are data for the granted tool; a nested tool key does not route the call.
     ["a nested tool key inside args", { server: "google", tool: "calendar_list_events", args: { tool: "calendar_create_event" } }],
@@ -36,6 +35,7 @@ describe("tool-granted MCP calls: bypass attempts are blocked", () => {
     ["another tool of the granted server", { server: "google", tool: "calendar_create_event" }],
     ["the prefixed name of another tool", { server: "google", tool: "google_calendar_create_event" }],
     ["a prefixed name with a suffix", { server: "google", tool: "google_calendar_list_events_extra" }],
+    ["the prefixed name <server>_<tool> (display names win in the adapter)", { server: "google", tool: "google_calendar_list_events" }],
     ["another prefix for the granted tool", { server: "google", tool: "leitura_calendar_list_events" }],
     ["changed case of the granted name", { server: "google", tool: "Calendar_List_Events" }],
     ["trailing space in the tool name", { server: "google", tool: "calendar_list_events " }],
@@ -66,7 +66,7 @@ describe("tool-granted MCP calls: bypass attempts are blocked", () => {
 
 describe("whole-server grants keep the plain rules", () => {
   it("leaves a call to a whole-server grant to the plain path", () => {
-    assert.equal(judgeToolGrantedCall({ server: "vault", tool: "anything" }, { google: ["calendar_list_events"] }, servers), undefined);
+    assert.equal(judgeToolGrantedCall({ server: "vault", tool: "anything" }, new Map([["google", ["calendar_list_events"]]]), servers), undefined);
   });
   it("allows any tool of a whole-server grant through evaluateToolPolicy", () => {
     const decision = evaluateToolPolicy("mcp", { server: "vault", tool: "calendar_create_event" }, cronCtx({}));
@@ -106,4 +106,28 @@ describe("other tool routes stay closed for cron", () => {
       ["mcp"],
     );
   });
+});
+
+describe("tool-granted call details", () => {
+  it("tells the model to use the exact raw name when given the prefixed form", () => {
+    const decision = evaluateToolPolicy("mcp", { server: "google", tool: "google_calendar_list_events" }, cronCtx({ allowed_mcp_tools: grants }));
+    assert.equal(decision.decision, "block");
+    assert.match(decision.reason ?? "", /exact raw name/);
+  });
+  it("blocks a null args value", () => assert.equal(judge({ server: "google", tool: "calendar_list_events", args: null }), "block"));
+  it("blocks server given as an array", () => assert.equal(judge({ server: ["google"], tool: "calendar_list_events" }), "block"));
+  it("blocks a non-string connect on a tool-granted server", () => assert.equal(judge({ server: "google", tool: "calendar_list_events", connect: 5 }), "block"));
+});
+
+describe("reserved object-prototype names are granted only as their own keys", () => {
+  const raw = JSON.parse('{"__proto__":["calendar_list_events"],"constructor":["calendar_get_event"],"toString":["x_tool"]}');
+  const ctx = cronCtx({ allowed_mcp_servers: ["__proto__", "constructor", "toString"], allowed_mcp_tools: raw });
+  it("allows the granted tool on __proto__", () =>
+    assert.equal(evaluateToolPolicy("mcp", { server: "__proto__", tool: "calendar_list_events" }, ctx).decision, "allow"));
+  it("blocks another tool on __proto__", () =>
+    assert.equal(evaluateToolPolicy("mcp", { server: "__proto__", tool: "calendar_create_event" }, ctx).decision, "block"));
+  it("blocks an ungranted tool on constructor", () =>
+    assert.equal(evaluateToolPolicy("mcp", { server: "constructor", tool: "calendar_list_events" }, ctx).decision, "block"));
+  it("blocks an ungranted tool on toString", () =>
+    assert.equal(evaluateToolPolicy("mcp", { server: "toString", tool: "calendar_list_events" }, ctx).decision, "block"));
 });

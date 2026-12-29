@@ -86,11 +86,13 @@ var MALFORMED = "malformed MCP tool grant: refused for cron";
 function parseCronMCPToolGrants(raw, servers) {
   if (raw === void 0) return { ok: true, grants: void 0 };
   if (!isPlainObject(raw) || Object.keys(raw).length === 0) return { ok: false, reason: MALFORMED };
-  const grants = {};
-  for (const [server, tools] of Object.entries(raw)) {
+  const entries = Object.entries(raw);
+  const grants = /* @__PURE__ */ new Map();
+  for (const [server, tools] of entries) {
     if (!servers.includes(server) || !isValidToolList(tools)) return { ok: false, reason: MALFORMED };
-    grants[server] = [...tools];
+    grants.set(server, [...tools]);
   }
+  if (grants.size !== entries.length) return { ok: false, reason: MALFORMED };
   return { ok: true, grants };
 }
 function isValidToolList(value) {
@@ -106,12 +108,12 @@ function judgeToolGrantedCall(input, grants, servers) {
   const named = [input.server, input.connect, input.instructions].filter(
     (value) => typeof value === "string"
   );
-  if (!named.some((name) => Object.hasOwn(grants, name))) return void 0;
+  if (!named.some((name) => grants.has(name))) return void 0;
   const server = typeof input.server === "string" ? input.server : "";
-  if (!servers.includes(server) || !Object.hasOwn(grants, server)) {
+  if (!servers.includes(server) || !grants.has(server)) {
     return block("MCP calls naming a tool-granted server must name that server with server");
   }
-  const tools = grants[server] ?? [];
+  const tools = grants.get(server) ?? [];
   const keys = Object.keys(input);
   if (keys.includes("describe")) return judgeDescribe(input, keys, tools);
   return judgeCall(input, keys, server, tools);
@@ -123,8 +125,8 @@ function judgeCall(input, keys, server, tools) {
     return block("MCP call for a tool-granted server must name one tool with tool");
   }
   const tool = input.tool;
-  if (!tools.some((granted) => tool === granted || tool === "".concat(server, "_").concat(granted))) {
-    return block("tool is not granted for this server");
+  if (!tools.includes(tool)) {
+    return block("tool is not granted for this server; call the granted tool by its exact raw name");
   }
   if (input.args !== void 0 && !isPlainObject(input.args)) {
     return block("MCP args for a tool-granted server must be a JSON object");
