@@ -31,6 +31,25 @@ O ciclo anterior (v0.65.3–v0.69.0) foi encerrado e arquivado. A tabela define 
 
 **Fase 4 — somente backlog, sem implementação agendada:** Long-flow UX v2, favoritos/histórico de `/cwd` e Multi-SDK condicionado à necessidade demonstrada de outro motor. Fases B–D de Multi-SDK permanecem adiadas; a fase A foi removida em 08/11/2026. Nenhuma otimização de runtime é agendada antes da medição AUR-108 e de evidência posterior à baseline AUR-005.
 
+## Lote 4 — planejamento 29/12/2026 (proposto; implementação não aprovada)
+
+Base: `origin/main` `7b00415`. Branch de planejamento: `docs/roadmap-lote-4`. Lote só de documentação: nenhuma implementação, dependência, versão, CHANGELOG, deploy, consulta ao NAS ou edição de memória.
+
+**Origem:** pedido do dono do projeto em 29/12/2026: respostas em voz pt-BR, cards mais ricos e alertas proativos. Cada item tem change própria, proposta e não aprovada.
+
+**Preservado:** todo o histórico acima. A decisão de 09/12/2026 (`decisions/aurelia-autonomia-prd-descartado.md`, ai-memory) continua válida para o PRD de autonomia e para as changes `personal-email-watch` e `personal-connectors`: nenhuma delas é aprovada, retomada ou reaproveitada. A change de alertas cita essa decisão e começa do zero. Motivo da rejeição, declarado pelo dono em 29/12/2026: ele queria testar antes o uso de e-mail via MCP.
+
+**Ordem proposta (sem aprovação):** a investigação do Rune que deixa de mostrar resultados de segundo plano vem primeiro. Ela já está nos follow-ups do Lote 3 e não tem change nova. Depois, as três changes abaixo, nesta ordem.
+
+| Ordem | Prioridade | OpenSpec | Escopo e critério de saída |
+|---|---|---|---|
+| L4-0 | P2 (proposta) | sem change nova; follow-up do Lote 3 sobre o Rune que deixa de mostrar resultados de segundo plano | Investigar por que o Rune não atualiza após horas aberto e ocluso. Hipóteses do follow-up, nenhuma confirmada. Critério: causa reproduzida ou descartada com evidência. |
+| L4-1 | P2 (proposta) | [telegram-voice-replies](../../openspec/changes/telegram-voice-replies/proposal.md) | Resposta em voz pt-BR, por pedido, sempre junto do texto; falha de voz não bloqueia o texto. Tamanho M. Primeira tarefa: amostras para escolha do provedor. |
+| L4-2 | P2 (proposta) | [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) | Mensagens ricas com fallback HTML registrado e sem duplicidade. Tamanho M. Primeira tarefa: gate de viabilidade do `Bot.Raw`. Drafts ficam fora. |
+| L4-3 | P2/P3 (proposta) | [proactive-alerts](../../openspec/changes/proactive-alerts/proposal.md) | Avisos proativos em fases. Fase 0: piloto sem código com cron existente, se os gates passarem. Fase 1: leitura determinística. Fases 2 a 4 só com aprovação. Tamanho L. |
+
+**Estado:** nenhuma change deste lote está aprovada. A execução depende de aprovação do dono do projeto.
+
 ## Lote 3 — planejamento 27/12/2026 (base v0.72.1 `721a1da`)
 
 Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feature/plan-operational-reliability`. Lote de documentação: nenhuma implementação, commit, deploy, consulta ao NAS ou edição de memória. Relatório dos nove achados: [REVIEW_2026_12_v0.72.1.md](REVIEW_2026_12_v0.72.1.md) (complementa [REVIEW_2026_12.md](REVIEW_2026_12.md), que permanece inalterado).
