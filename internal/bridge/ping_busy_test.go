@@ -87,3 +87,35 @@ func TestPingWithoutDeadlineIsBoundedWhileProbeSlotBusy(t *testing.T) {
 		t.Fatal("Ping without a deadline never returned while the probe slot stayed busy")
 	}
 }
+
+// The holder's first ping is never answered. Only its own deadline ends it. That
+// must free the probe slot, so a Ping that waited behind it succeeds afterwards.
+func TestPingObtainsProbeSlotWhenHolderDeadlineEnds(t *testing.T) {
+	b := New("testdata", "probe_hold.cjs")
+	t.Cleanup(b.Stop)
+	holderCtx, stopHolder := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stopHolder()
+	events, err := b.Execute(holderCtx, Request{Command: "ping"})
+	if err != nil {
+		t.Fatalf("hold the probe slot: %v", err)
+	}
+	waitCtx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if err := b.Ping(waitCtx); err != nil {
+		t.Fatalf("Ping behind the holder: %v", err)
+	}
+	if holderCtx.Err() == nil {
+		t.Fatal("Ping got the slot before the holder's deadline ended")
+	}
+	drained := make(chan struct{})
+	go func() {
+		for range events {
+		}
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-waitCtx.Done():
+		t.Fatal("the holder's event stream did not close at its deadline")
+	}
+}

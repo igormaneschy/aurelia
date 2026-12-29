@@ -2,23 +2,21 @@ package cron
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
 )
 
-// A due once job whose liveness ping meets a busy probe slot must still run.
-// The slot is held by the fake's first ping; the release is a timer event, and
-// the assertions are on the outcome (the query reached the bridge, and the
-// execution was not failed by the liveness check).
+// A due once job whose liveness ping meets a busy probe slot must run to
+// completion. The holder's first ping is never answered and ends at its own
+// two-second deadline, which frees the slot for the scheduler's liveness ping.
+// The assertions check the outcome: the bridge received the query (it reports
+// done:<id>), the execution succeeded, and the completed once job is inactive
+// with its next run cleared.
 func TestSchedulerRunsDueJobWhenProbeSlotIsBusy(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
-	jobCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	b := bridge.New("../bridge/testdata", "probe_hold.cjs")
 	t.Cleanup(b.Stop)
 	store := newTestCronStore(t)
@@ -30,34 +28,42 @@ func TestSchedulerRunsDueJobWhenProbeSlotIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Execute(ctx, bridge.Request{Command: "ping"}); err != nil {
+	holdCtx, releaseHold := context.WithTimeout(ctx, 2*time.Second)
+	defer releaseHold()
+	if _, err := b.Execute(holdCtx, bridge.Request{Command: "ping"}); err != nil {
 		t.Fatalf("hold the probe slot: %v", err)
 	}
-	time.AfterFunc(100*time.Millisecond, func() {
-		_, _ = b.ExecuteSync(ctx, bridge.Request{Command: "get-state"})
-	})
 
 	finished := make(chan error, 1)
 	go func() {
-		_, err := scheduler.RunDueJobs(jobCtx)
+		_, err := scheduler.RunDueJobs(ctx)
 		finished <- err
 	}()
-	waitForCronBridgeState(t, ctx, b, "active:")
-	cancel()
+	waitForCronBridgeState(t, ctx, b, "done:")
 	select {
 	case err := <-finished:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("RunDueJobs() = %v, want context.Canceled", err)
+		if err != nil {
+			t.Fatalf("RunDueJobs() = %v, want nil", err)
 		}
 	case <-ctx.Done():
-		t.Fatal("scheduler did not return after cancellation")
+		t.Fatal("scheduler did not finish the job")
 	}
 
 	executions, err := store.ListExecutionsByJob(ctx, job.ID)
 	if err != nil || len(executions) != 1 {
 		t.Fatalf("ListExecutionsByJob(%s) = %+v, %v; want one execution", job.ID, executions, err)
 	}
-	if exec := executions[0]; strings.Contains(exec.ErrorMessage, "liveness") {
-		t.Fatalf("execution failed at the liveness check instead of running: %+v", exec)
+	if exec := executions[0]; exec.Status != ExecutionStatusSuccess {
+		t.Fatalf("execution status = %q (error %q), want %q", exec.Status, exec.ErrorMessage, ExecutionStatusSuccess)
+	}
+	stored, err := store.GetJob(ctx, job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetJob(%s) = %+v, %v", job.ID, stored, err)
+	}
+	if stored.LastStatus != ExecutionStatusSuccess {
+		t.Fatalf("last_status = %q, want %q", stored.LastStatus, ExecutionStatusSuccess)
+	}
+	if stored.Active || stored.NextRunAt != nil {
+		t.Fatalf("completed once job: active=%v next_run_at=%v, want inactive with next run cleared", stored.Active, stored.NextRunAt)
 	}
 }
