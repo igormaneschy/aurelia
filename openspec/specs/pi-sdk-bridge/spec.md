@@ -22,7 +22,7 @@ pelo pacote.
 - **GIVEN** um checkout da change sem `node_modules` do bridge
 - **WHEN** as dependências são instaladas usando o `package.json` e o lockfile
 - **THEN** ambos os pacotes PI resolvem para `piSDKVersion`
-- **AND** `protobufjs` resolve para versão corrigida `>=7.6.5`
+- **AND** `protobufjs` resolve para versão corrigida `>=7.6.6` (7.6.5 não corrige GHSA-vr58-973w-rrxh nem GHSA-85hq-9rm8-3w8q)
 - **AND** o typecheck do bridge passa
 
 #### Scenario: daemon installation uses the same contract
