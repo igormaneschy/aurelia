@@ -242,3 +242,72 @@ func TestRedactingHandlerKeepsNonTextValuesWithoutToken(t *testing.T) {
 		}
 	}
 }
+
+// countingJSON counts MarshalJSON calls through a shared counter.
+type countingJSON struct{ Calls *int }
+
+func (c countingJSON) MarshalJSON() ([]byte, error) {
+	*c.Calls++
+	return []byte(`"x"`), nil
+}
+
+// probeError is an error with an exported field that would marshal through countingJSON.
+type probeError struct{ Hook countingJSON }
+
+func (probeError) Error() string { return "probe failed" }
+
+// TestRedactingHandlerDoesNotMarshalPlainErrors: the wrapped handler writes an error through
+// Error (JSON) or %+v (text), so the wrapper must not call MarshalJSON on it in either format.
+func TestRedactingHandlerDoesNotMarshalPlainErrors(t *testing.T) {
+	calls := 0
+	var buf bytes.Buffer
+	for format, logger := range formats(&buf) {
+		buf.Reset()
+		logger.Info("err", "err", probeError{Hook: countingJSON{Calls: &calls}})
+		if calls != 0 {
+			t.Fatalf("%s: plain error was marshalled %d times", format, calls)
+		}
+	}
+}
+
+// TestRedactingHandlerDoesNotMarshalValuesInTextMode: text output never calls json.Marshal,
+// so the wrapper must not run a value's MarshalJSON in text mode.
+func TestRedactingHandlerDoesNotMarshalValuesInTextMode(t *testing.T) {
+	calls := 0
+	var buf bytes.Buffer
+	logger := slog.New(redactingHandler{inner: slog.NewTextHandler(&buf, nil)})
+	logger.Info("value", "v", struct{ Hook countingJSON }{Hook: countingJSON{Calls: &calls}})
+	if calls != 0 {
+		t.Fatalf("text mode marshalled the value %d times", calls)
+	}
+}
+
+type panicJSON struct{}
+
+func (panicJSON) MarshalJSON() ([]byte, error) { panic("marshal json") }
+
+type panicText struct{}
+
+func (panicText) MarshalText() ([]byte, error) { panic("marshal text") }
+
+// TestRedactingHandlerSurvivesTypedNilAndPanickingMethods: a typed nil error or Stringer and
+// panicking MarshalJSON or MarshalText must not panic the logger in either format.
+func TestRedactingHandlerSurvivesTypedNilAndPanickingMethods(t *testing.T) {
+	var nilE *nilErr
+	var nilS *nilStringer
+	values := []any{nilE, nilS, panicJSON{}, panicText{}}
+	var buf bytes.Buffer
+	for format, logger := range formats(&buf) {
+		for _, v := range values {
+			buf.Reset()
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("%s: logging %T panicked: %v", format, v, r)
+					}
+				}()
+				logger.Info("v", "v", v)
+			}()
+		}
+	}
+}
