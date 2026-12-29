@@ -8,8 +8,9 @@ import (
 	"github.com/igormaneschy/aurelia/internal/security"
 )
 
-// grantOpts is a request built the way the cron runtime builds one from an agent: the
-// allow and deny lists are the agent's own slices, shared by reference.
+// grantOpts is a request built the way the cron runtime builds one from an agent. The deny
+// list is the agent's own slice, passed by reference (runtime.go:362). The runtime replaces the
+// allow list before the grant (runtime.go:517); the helper still must not write into it.
 func grantOpts(allowed, denied []string) *bridge.RequestOptions {
 	return &bridge.RequestOptions{
 		AllowedTools:    allowed,
@@ -51,8 +52,9 @@ func TestCronGrantsDoNotOverwriteEachOthersDenials(t *testing.T) {
 	}
 }
 
-// TestCronGrantLeavesAgentAllowListUnchanged: the agent's own allow-list must read the same
-// after a job removes a name from its copy.
+// TestCronGrantLeavesAgentAllowListUnchanged: hardening of the helper contract. Removing a name
+// must not write the input allow-list. Production does not share it (runtime.go:517), so this
+// is not a production corruption.
 func TestCronGrantLeavesAgentAllowListUnchanged(t *testing.T) {
 	agentAllowed := []string{"Read", "mcp", "Write"}
 	if err := applyCronCapabilityGrant(grantOpts(agentAllowed, nil), CronJob{}, ""); err != nil {
