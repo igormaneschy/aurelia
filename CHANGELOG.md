@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.3] - 2026-12-29
+
+### Changed
+- **Security:** The audit summary now reports which files were read, warns when a rotated copy is missing from a single-file run, and counts legacy, incompatible and truncated records separately. It adds a program by composition table and prints names outside the known lists as `other`.
+
+### Fixed
+- **Security:** The audit summary no longer prints totals when a file cannot be read completely.
+- **Logging:** Session failure and rotation logs now show only the session file name, not its directory.
 ## [0.73.2] - 2026-12-29
 
 ### Fixed
