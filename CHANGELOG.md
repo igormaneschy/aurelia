@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.73.5] - 2026-12-29
+
+### Fixed
+- **Bridge:** Log lines, including the one written at the start of each reply, now show only the session file name, not its directory.
+- **Cron:** A job left with no allowed tool is now refused before it reaches the bridge.
+- **Pipeline and cron:** Building a request no longer writes into the tool deny-list shared by a profile or agent.
+
+### Security
+- **Observability:** Telegram bot tokens are now redacted from the whole log line, including nested values, field names and errors.
+- **Cron:** Jobs whose profile does not allow web access no longer receive web search and page-fetch tools. Affected jobs need a new approval.
+- **Chat:** The `observe` profile no longer falls back to the default tools when a project is linked.
+
 ## [0.73.4] - 2026-12-29
 
 ### Changed
