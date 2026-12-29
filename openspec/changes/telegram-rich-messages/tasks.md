@@ -5,7 +5,7 @@ Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`
 ## 1. Gate de viabilidade
 - [x] 1.1 Parâmetros, limites, tags, atributos e quebras de linha lidos na página oficial em 2026-12-29 (design, "Fontes verificadas").
 - [x] 1.2 Teste com `httptest` e `telebot.NewBot(Offline)` para payload, thread e classificação 4xx.
-- [ ] 1.3 Suporte mínimo de cliente: decisão de Igor pendente. Até lá a flag fica desligada.
+- [ ] 1.3 Suporte mínimo de cliente: decisão do mantenedor pendente. Até lá a flag fica desligada.
 - [x] 1.4 `resendPendingDelivery` lido (`delivery_recovery.go:67`): reenvia partes pendentes; incerto só com `/recuperar confirmar` (`:33-40`).
 
 ## 2. Renderizador e adaptador
@@ -29,8 +29,8 @@ Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`
 - [x] 3.5 Resultados de cron em sucesso via `RichResultSender` (decisão 16). Falhas, aviso de aprovação e cards não mudaram.
 
 ## 4. Evidência
-- [x] 4.1 Formato aceito pela API real do Telegram: as cinco amostras retornaram HTTP 200 (relatado por Igor, 2026-12-29).
-- [x] 4.2 Revisão visual no celular por Igor: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Uma mudança pedida: títulos menores (tarefa 2.11).
+- [x] 4.1 Formato aceito pela API real do Telegram: as cinco amostras retornaram HTTP 200 (relatado pelo mantenedor, 2026-12-29).
+- [x] 4.2 Revisão visual no celular pelo mantenedor: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Uma mudança pedida: títulos menores (tarefa 2.11).
 - [ ] 4.3 Integração do daemon com a flag ligada: não testada ao vivo.
 - [ ] 4.4 Cron ao vivo com resultado em tabela: não testado.
 - [ ] 4.5 Rune: fora desta mudança, não testado.

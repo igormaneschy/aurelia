@@ -43,4 +43,4 @@ Respostas longas, `/usage`, resultados de agendamentos e cards de fonte dependem
 - **Desvio 2:** o fallback vale para qualquer erro 4xx definitivo, não só para `isFormattingRejected`. Os textos de erro do método novo são desconhecidos.
 - Feito: renderizador com allowlist, adaptador, fallback, incerteza sem reenvio, flag `rich_messages` desligada, respostas do chat e `/usage`.
 - Não feito: resultados de cron, divisão de respostas longas, escolha de rico por conteúdo, validação viva.
-- Ponto aberto para Igor: suporte mínimo de clientes (tarefa 1.3).
+- Ponto aberto para o mantenedor: suporte mínimo de clientes (tarefa 1.3).

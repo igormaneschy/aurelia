@@ -9,10 +9,10 @@
   - Inline: `b`, `i`, `s`, `code`, `a` com `href` http ou https; `br`; `input type="checkbox"` (com `checked`), só como primeiro filho de `li`.
   - Não usados: `blocks`, `markdown`, mídia, `tg-*`, `img`, `aside`, `cite`, `blockquote expandable`.
 
-## Evidência de formato ao vivo (relatada por Igor em 2026-12-29)
+## Evidência de formato ao vivo (relatada pelo mantenedor em 2026-12-29)
 
 - As cinco amostras foram aceitas pela API real do Telegram: HTTP 200 em todas.
-- Igor revisou o resultado no celular: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Pediu uma mudança: títulos menores (decisão 15).
+- o mantenedor revisou o resultado no celular: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Pediu uma mudança: títulos menores (decisão 15).
 - Integração do daemon não testada ao vivo: a flag segue desligada e nenhuma requisição passou pelo daemon. Cron ao vivo e Rune continuam pendentes.
 
 ## Contexto do código (verificado)
@@ -38,7 +38,7 @@
 12. **Superfícies.** Feito: respostas do chat, `/usage` (tabela) e resultados de cron em sucesso (decisão 16). Não feito: falhas de cron, aviso de aprovação, cards de aprovação e ativação, digests, edições e progresso.
 13. **Edições, progresso e ids.** `Edit` clássico é mantido. `OutboundMessageID` vem de `message_id`. `message_thread_id` explícito quando houver (gotcha `telegram-threadid-explicit`). O Rune não passa por este caminho.
 14. **Flag.** `rich_messages` em `AppConfig`, padrão desligado. Com a flag desligada as requisições são as de hoje (`TestRichFlagOffSendsTodaysClassicRequest`, `TestCronFlagOffIsTodaysRequest`).
-15. **Títulos.** Markdown nível 1 e 2 vira `h3`; nível 3, `h4`; nível 4, `h5`; níveis 5 e 6, `h6`. Motivo: pedido de Igor depois de ver o resultado no celular. Testes: `TestRichHeadingLevelsMapToH3ToH6`, `TestRichHeadingsUseNumberedTags`. As amostras com títulos foram regeneradas (ver tarefas).
+15. **Títulos.** Markdown nível 1 e 2 vira `h3`; nível 3, `h4`; nível 4, `h5`; níveis 5 e 6, `h6`. Motivo: pedido do mantenedor depois de ver o resultado no celular. Testes: `TestRichHeadingLevelsMapToH3ToH6`, `TestRichHeadingsUseNumberedTags`. As amostras com títulos foram regeneradas (ver tarefas).
 16. **Cron.** `internal/cron` define uma interface pequena, `RichResultSender`, sem importar telegram. `Deliver` usa o caminho rico só no sucesso (cabeçalho e saída juntos). Falhas continuam pelo `send` de hoje. `botChatSender.SendRichResult` decide: flag desligada chama `SendWithThread` (idêntico a hoje); flag ligada chama `sendRichOrClassic`, com a mesma regra de conteúdo, redação, fallback e incerteza. O cabeçalho `📋 Resultado agendamento (<id>):` não aciona o rico sozinho, porque é um parágrafo sem estrutura. Aviso de aprovação (`cron_notice_dispatch.go`), cards de aprovação e ativação (`cron_approval.go`, `cron_activation.go`), digests, fingerprints e agendamento não passam por este caminho e não mudaram. Testes: `TestCronResultPlainStaysClassic`, `TestCronResultTableIsOneRichMessageWithThread`, `TestCronFailureStaysClassicWithFlagOn`, `TestCronUncertainRichIsNotRepeated`, `TestCronRefusalFallsBackOnce`, `TestCronFlagOffIsTodaysRequest`, `TestDeliverSuccessUsesRichResultSender`, `TestDeliverFailureNeverUsesRichResultSender`.
 17. **Details (uma pilha).** `details` e `summary` só no nível de bloco: inline recusa. `summary` só como primeiro filho do `details` aberto, uma vez, sem bloco antes nem dentro. `details` que abre ou fecha dentro de container Markdown (lista, citação, tabela, link, ênfase, título) recusa. Fechamento cruzado (inclusive `details` fechado com `summary` aberto) recusa. Não fechado recusa. Testes: `TestRichRefuses*`, `TestRichAcceptsWellFormedDetails`, `TestRichPropertyOutputIsWellFormed` (com pilha real de tags).
 18. **Contagem.** `details` conta como bloco (a página lista blocos de details). `br` e `hr` contam, por conservadorismo: a página não os lista como blocos. Um bloco HTML cru conta 1 quando tem texto visível fora de `summary`. Texto cru inline não conta. Profundidade (16) conta listas, citações, tabelas, details, links, imagens e ênfase. Testes: `TestRichCountsDetailsAsBlock`, `TestRichDetailsLimitCountsEachSection`, `TestRichDepthCountsNestedDetails`, `TestRichCountsBreaksAsBlocks`, `TestRichCountsRuleAsBlock`.
@@ -51,7 +51,7 @@
 
 ## Riscos
 
-- Clientes antigos podem não mostrar o HTML rico. Mitigação: flag desligada e validação com o cliente de Igor.
+- Clientes antigos podem não mostrar o HTML rico. Mitigação: flag desligada e validação com o cliente do mantenedor.
 - Recusa 4xx que chegue depois de o Telegram ter criado a mensagem não é possível pela documentação; se acontecer, o reenvio clássico duplicaria a resposta.
 - Cancelamento durante `Raw` não interrompe a requisição.
 
