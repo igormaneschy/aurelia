@@ -42,7 +42,7 @@ Cada item marcado foi reproduzido por um comando desta rodada. Itens não marcad
 
 - [x] 7.1 Vermelho do bridge: `sessionToolAllowlist` devolvia `undefined` para observe com cwd e para denylist sem allowlist (2 casos, `bridge/session-tool-allowlist.test.ts`, `npx tsx --test` saiu com 1).
 - [x] 7.2 Verde do bridge: os 5 casos passam; `npm test` com 919 de 919 passam; `npm run typecheck` sai com 0.
-- [x] 7.3 Chamadores com contexto de segurança listados em design.md (trilha do bridge). Chat sem diretório perde WebSearch, WebFetch e `mcp`: mudança de comportamento registrada.
+- [x] 7.3 Chamadores com contexto de segurança listados em design.md (trilha do bridge). Chat sem diretório deixa de receber as ferramentas listadas em design.md (trilha do bridge): mudança de comportamento registrada.
 - [x] 7.4 Vermelho web: `TestCronJobWithoutWebFetchDeniesWebToolNames` falhou (`code_search denied 0 times`) antes da correção; verde depois.
 - [x] 7.5 Fingerprint golden `26e2e16e…` para requisição sem negação web: teste verde antes e depois da mudança.
 - [x] 7.6 Cartão: `TestCronApprovalCardStatesWebAccessForEachCase` vermelho antes e verde depois; linha `Rede:` nos dois casos.
