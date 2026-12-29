@@ -1,0 +1,3 @@
+[security] {"timestamp":"2026-12-28T09:00:00.000Z","decision":"allow","tool_name":"bash","reason":"","rule":"","profile":"execute_safe","cwd":"/work/project","redacted":true}
+[security] {"timestamp":"2026-12-28T09:01:00.000Z","decision":"block","tool_name":"bash","reason":"x","rule":"sensitive_path","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"maybe-secret-value","program":"cat","composition":"simple"}
+[security] {"timestamp":"2026-12-28T09:02:00.000Z","decision":"would_block","tool_name":"bash","reason":"shell composition","rule":"composition","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded","program":"ls","composition":"pipe"}

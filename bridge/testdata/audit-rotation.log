@@ -1,0 +1,1 @@
+[security] {"timestamp":"2026-12-29T07:00:00.000Z","decision":"block","tool_name":"bash","reason":"destructive command blocked","rule":"destructive","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"enforced","program":"git","composition":"simple"}

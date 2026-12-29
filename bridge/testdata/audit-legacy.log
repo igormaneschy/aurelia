@@ -1,0 +1,4 @@
+[security] {"timestamp":"2026-12-28T08:00:00.000Z","decision":"block","tool_name":"bash","reason":"destructive command blocked","rule":"destructive","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"enforced","program":"git"}
+[security] {"timestamp":"2026-12-28T08:01:00.000Z","decision":"would_block","tool_name":"read","reason":"path outside working directory","rule":"outside_cwd","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded"}
+[security] {"timestamp":"2026-12-28T08:02:00.000Z","decision":"would_block","tool_name":"bash","reason":"shell composition","rule":"composition","profile":"execute_safe","cwd":"","redacted":true,"enforcement":"recorded","program":"ls","composition":"pipe"}
+[security] {"timestamp":"2026-12-28T08:03:00.000Z","decision":"block","tool_name":"bash","rule":"exfiltration","profile":"execute_safe","enforcement":"enforced","program":"curl","composition":"simple","redacted":true,"audit_truncated":true}
