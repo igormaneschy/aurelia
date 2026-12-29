@@ -1,37 +1,54 @@
-# Design — telegram-rich-messages (revisado em 2026-12-29)
+# Design — telegram-rich-messages (revisado em 2026-12-29, rodada 2)
 
 ## Fontes verificadas (2026-12-29)
 
 - Bot API, https://core.telegram.org/bots/api, lida em 2026-12-29: "Rich Message Formatting Options", "Rich Message Limits", "Rich HTML style", `sendRichMessage` e `InputRichMessage`.
-- Limites: texto de até 32768 caracteres UTF-8; até 500 blocos (itens de lista, linhas de tabela, citações e `details` contam); até 16 níveis; até 20 colunas; até 50 mídias.
+- Limites: texto de até 32768 caracteres UTF-8; até 500 blocos, incluindo blocos aninhados, itens de lista, linhas de tabela, citações e blocos `details` (lista literal da página); até 16 níveis; até 20 colunas; até 50 mídias.
+- Quebra de linha: a página diz que, no estilo HTML, o texto com quebras de linha no código-fonte aparece "na mesma linha". Os exemplos usam `<br>` dentro de citações. Por isso o renderizador emite `<br>` para quebras suaves e fortes e nunca emite `\n` fora de `pre`/`code`.
+- Células de tabela: a página lista cada célula como um texto separado. Não há quebra suave dentro de uma célula em Markdown GFM, então nenhuma célula recebe `<br>`.
+- `<br>` e `<hr>` não aparecem na lista de blocos contados. `<hr>` continua contando como bloco, porque o código já o contava (decisão conservadora). Confirmação pendente: ver pontos em aberto.
 - `sendRichMessage`: `chat_id`, `message_thread_id`, `rich_message` (obrigatório), `reply_parameters`, `reply_markup`, `disable_notification`, `protect_content`. Retorna a `Message`.
 - `InputRichMessage`: exatamente um de `html`, `markdown` ou `blocks`; `skip_entity_detection` é opcional.
-- Tags de `html` que usamos: h1 a h6, p, ul/ol/li, `input type="checkbox"`, table/tr/th/td (`bordered`, `align`), details/summary, blockquote, pre/code com `class="language-…"`, hr, b, i, s, code e a (só http e https).
-- Não usados: `blocks`, `markdown`, mídia, `tg-button`, `tg-time`, `tg-emoji`, `tg-collage`.
 
 ## Contexto do código (verificado)
 
-- Parser: goldmark v1.7.17 com `extension.GFM` (`internal/telegram/markdown.go`). Renderizador clássico: `telegramRenderer` em `markdown.go` e `markdown_renderer_*.go`.
-- Envio: `sendTextWithSender` (`output.go:34`), `sendPartsWithContext` (`output.go:322`), `sendChunkWithRetries` (`output.go:388`), `floodRetryAfter` (`output.go:468`), `isFormattingRejected` (`output.go:490`), `isDefiniteTelegramFailure` (`output.go:516`).
-- Recuperação: `resendPendingDelivery` (`delivery_recovery.go:67`) reenvia as partes pendentes a partir de `NextPart` com `sendPartsWithContext`. Resultado incerto só é reenviado depois de `/recuperar confirmar` (`delivery_recovery.go:33-40`).
-- telebot v3.3.8: `Raw` (`api.go:22`) devolve o corpo e o erro de `extractOk` (`api.go:291`). `extractMessage` está em `api.go:342`.
+- Parser: goldmark com `extension.GFM` (`internal/telegram/markdown.go`), compartilhado por `newMarkdownWith`. Renderizador rico: `internal/telegram/markdown_rich.go`.
+- Adaptador, fallback, regra de conteúdo e cancelamento: `internal/telegram/rich_send.go`.
+- Chamada no fluxo de resposta: `SendReplyWithContext` em `internal/telegram/output.go`, que chama `trySendRich` (definido em `rich_send.go`) antes de `sendReplyPartsWithContext`.
+- Envio clássico: `sendChunkWithRetries` (`output.go`), `floodRetryAfter`, `isDefiniteTelegramFailure`, `waitForDeliveryDelay` (`output.go:244`).
+- Recuperação: `resendPendingDelivery` (`delivery_recovery.go:67`); `cmdRecoverDelivery` (`delivery_recovery.go:22`) reenvia partes incertas só com `/recuperar confirmar`.
+- telebot v3.3.8: `Raw` devolve o corpo e o erro de `extractOk`. `Raw` não aceita contexto: um cancelamento durante a requisição não a interrompe.
 
 ## Decisões
 
-1. **Parser e renderizador.** O parser é o goldmark com GFM que já existe. Um segundo `NodeRenderer` (`markdown_rich.go`) produz o HTML rico. A configuração comum fica em `newMarkdownWith` (`markdown.go`). Sem dependência nova.
-2. **Segurança (vinculante).** O campo `markdown` nunca recebe texto do modelo. A saída só tem tags da allowlist; o resto é escapado como texto. HTML bruto é escapado, exceto os tokens exatos `<details>`, `<details open>`, `</details>`, `<summary>` e `</summary>`. Token desbalanceado recusa o rico. Links e autolinks só com http e https; imagens viram link http/https ou texto. Botões só via `reply_markup` montado pelo nosso código (não usado nesta entrega).
-3. **Adaptador. Desvio do desenho original:** `sendRichMessage` não implementa `messageSender.Send`. O método recebe um objeto `rich_message`, que o `Send` do telebot não expressa. Usa `Bot.Raw("sendRichMessage", payload)` com `chat_id`, `message_thread_id` (quando maior que zero) e `rich_message{html, skip_entity_detection: true}`. Decodifica só `result.message_id`, o único campo que o pipeline guarda, e trata a ausência dele como erro.
-4. **Fallback. Desvio do desenho original:** o fallback não usa `isFormattingRejected`. Os textos de erro do método novo são desconhecidos, e `isFormattingErrorText` cobre só erros de entidades do método clássico. A regra adotada é esta: um erro 4xx do Telegram (`isDefiniteTelegramFailure`) é recusa definitiva e nada foi enviado. O 400 entra nessa regra mesmo com texto desconhecido, porque o Telegram não cria a mensagem em resposta a uma requisição inválida. A recusa é registrada em log com o motivo (`description`), e o caminho clássico envia uma vez. Entram 404 (método inexistente) e 429 (o caminho clássico espera o limite).
-5. **Incerteza.** Erro de rede, conexão caída, resposta ilegível ou resposta sem `message_id` é incerto. Nenhuma mensagem é reenviada. No chat, as partes clássicas ficam pendentes e só saem com `/recuperar confirmar` (`trySendRich` em `output.go`). No `/usage`, o erro sobe sem reenvio.
-6. **Limites.** O renderizador recusa acima de 32768 caracteres, 500 blocos, 16 níveis ou 20 colunas, e o caminho clássico assume. A contagem de caracteres é conservadora: conta o HTML inteiro, tags incluídas.
-7. **Quando usar o rico.** Recomendação: só quando o texto cabe em uma mensagem rica e tem algo que se ganha com ela (tabela, título, lista de tarefas, código longo). Motivos: clientes antigos, encaminhamentos e notificações mostram o HTML rico com menos ganho, e copiar texto rico perde a estrutura. **Nesta entrega, com a flag ligada, toda resposta do chat passa pelo rico.** A seleção por conteúdo é um ponto aberto para Igor.
-8. **Respostas longas (não implementado).** A divisão em blocos com repetição de cabeçalho de tabela e de abertura de bloco de código não foi feita. `resendPendingDelivery` guarda só partes clássicas; partes mistas exigem guardar o tipo de cada parte.
-9. **Superfícies.** Feito: respostas do chat (`SendReplyWithContext`) e `/usage` (tabela). Não feito: resultados de cron (`internal/cron/delivery.go` não foi avaliado em profundidade nesta entrega) e cards de aprovação e ativação, que ficam como estão.
-10. **Edições, progresso e ids.** `Edit` clássico é mantido. O rico vale só para envio final. `OutboundMessageID` vem de `result.message_id`. `message_thread_id` vai explícito quando houver (gotcha `telegram-threadid-explicit`). O Rune não passa por este caminho e continua com Markdown simples.
-11. **Flag.** `rich_messages` em `AppConfig`, com padrão desligado (valor zero). Com a flag desligada, o caminho e as requisições são os de hoje (teste `TestRichFlagOffSendsTodaysClassicRequest`).
+1. **Parser e renderizador.** O parser é o goldmark com GFM já existente. Um segundo `NodeRenderer` (`markdown_rich.go`) produz o HTML rico. Sem dependência nova.
+2. **Segurança (vinculante).** O campo `html` recebe só tags da allowlist. Todo o resto é escapado como texto. HTML bruto é escapado, exceto os tokens exatos `<details>`, `<details open>`, `</details>`, `<summary>` e `</summary>`. Token desbalanceado recusa o rico. Links só com `http` e `https`; imagens viram link `http`/`https` ou texto. O campo `markdown` nunca recebe texto do modelo. Botões só via `reply_markup` montado pelo nosso código (não usado nesta entrega).
+3. **Redação.** `sendRichReply` (`rich_send.go`) é a única entrada rica. Ela chama `redact.BotTokens` antes do renderizador. Assim nenhum chamador rico consegue pular a redação. Teste: `TestRichPayloadIsRedacted`.
+4. **Adaptador. Desvio do desenho original:** `sendRichMessage` não implementa `messageSender.Send`, porque `Send` não expressa o objeto `rich_message`. Usa `Bot.Raw("sendRichMessage", payload)` com `chat_id`, `message_thread_id` (quando maior que zero) e `rich_message{html, skip_entity_detection: true}`. Sucesso sem corpo legível ou sem `message_id` é erro (incerto).
+5. **Fallback. Desvio do desenho original:** o fallback não usa `isFormattingRejected`. A regra é: erro 4xx definitivo (`isDefiniteTelegramFailure`) é recusa, nada foi criado, e o caminho clássico envia uma vez, com o motivo em log. O 404 cobre método inexistente.
+6. **429.** Um 429 não cria mensagem. A espera do `retry_after` (limitada a 60 s) roda antes do envio clássico, com `waitForDeliveryDelay`. Cancelamento durante a espera devolve "não enviado" e deixa o caminho clássico informar o cancelamento. Teste: `TestRichRateLimitWaitsBeforeClassic`.
+7. **Contexto.** Contexto já cancelado: nada é enviado pelo rico, e o caminho clássico reage da mesma forma. Cancelamento durante `Raw` não interrompe a requisição HTTP. Se a requisição devolver sucesso, a entrega é tratada como enviada; se devolver erro, vale a regra de incerteza ou de recusa. Teste: `TestRichCancelledContextSendsNothing`.
+8. **Incerteza.** Erro de rede, conexão caída, resposta ilegível ou sem `message_id` é incerto. Nenhuma mensagem é reenviada. No chat, as partes clássicas ficam pendentes e só saem com `/recuperar confirmar`. Teste: `TestRichUncertainChatReplyStoresPendingAndResendsOnlyOnConfirm`.
+9. **Regra de conteúdo (decisão de Igor).** Com a flag ligada, o rico é usado só quando:
+   - a resposta tem tabela, título, lista de tarefas, seção `details` ou bloco de código cercado (`fenced`), ou
+   - o HTML clássico precisaria de mais de uma parte e o rico cabe em uma mensagem.
+   Caso contrário, a requisição é a mesma de hoje (`sendMessage`). Decisão tomada pelos contadores do renderizador (`richFeatures`), não por regex sobre o texto. Testes: `TestRichWorthSendingRule`, `TestRichTriggersUseOneRichMessage`, `TestRichPlainReplyKeepsClassicRequest`.
+10. **Limites.** O renderizador recusa acima de 32768 caracteres, 500 blocos, 16 níveis ou 20 colunas, e o caminho clássico assume. A contagem de caracteres é conservadora: conta o HTML inteiro, tags incluídas.
+11. **Quebras de linha.** Quebra suave e forte viram `<br>`. Nenhum `\n` do renderizador fica fora de `pre`/`code`. Texto cru em bloco HTML: quebras viram `<br>`; espaço em branco que só separa tags é descartado. Testes: `TestRichSoftAndHardBreaksUseBR`, `TestRichListItemsHaveNoNewlineBeforeClose`, `TestRichNewlinesOnlyInsidePre`, `TestRichRawBlockNewlinesBecomeBreaks`, `TestRichDetailsBlockHasNoStrayBreaks`.
+12. **Superfícies.** Feito: respostas do chat (`SendReplyWithContext`, com `trySendRich`) e `/usage` (tabela, `sendRichOrClassic`). Não feito: resultados de cron, cards de aprovação e ativação, respostas longas divididas em várias mensagens ricas.
+13. **Edições, progresso e ids.** `Edit` clássico é mantido. `OutboundMessageID` vem de `result.message_id`. `message_thread_id` vai explícito quando houver (gotcha `telegram-threadid-explicit`). O Rune não passa por este caminho.
+14. **Flag.** `rich_messages` em `AppConfig`, padrão desligado. Com a flag desligada, as requisições são as de hoje (`TestRichFlagOffSendsTodaysClassicRequest`).
 
 ## Riscos e compromissos
 
 - Clientes antigos podem não mostrar o HTML rico. Não há detecção de cliente no servidor. Mitigação: flag desligada e validação com o cliente de Igor (Telegram e Rune).
-- Uma recusa 4xx que chegue depois de o Telegram ter criado a mensagem não é possível pela documentação; se acontecer, o reenvio clássico duplicaria a resposta. A regra depende de a API responder 4xx apenas quando nada foi criado.
-- A contagem de caracteres é conservadora; respostas no limite podem ser recusadas e cair no clássico, sem perda.
+- Uma recusa 4xx que chegue depois de o Telegram ter criado a mensagem não é possível pela documentação; se acontecer, o reenvio clássico duplicaria a resposta.
+- Cancelamento durante `Raw` não interrompe a requisição. O resultado segue a resposta recebida.
+
+## Em aberto (follow-ups)
+
+- Respostas longas divididas em várias mensagens ricas (exige tipo por parte em `pendingDelivery`).
+- Resultados de cron (`internal/cron/delivery.go`) e cards de aprovação e ativação. Ver resposta de leitura na sessão.
+- Confirmar se `<hr>` conta como bloco (a página não o lista).
+- Suporte mínimo de clientes (tarefa 1.3).
+- Validação viva com a flag ligada, depois do deploy.
