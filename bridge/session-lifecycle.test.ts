@@ -760,17 +760,21 @@ describe("session file names in the bridge log sink", () => {
     });
   }
 
-  it("leaves a long line without a session path unchanged", () => {
-    const long = "word a=b/c ".repeat(100_000) + "/x/y.txt";
-    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(long));
-    // formatLogLine truncates long messages, so compare the leading characters.
-    assert.ok(line.includes(long.slice(0, 200)), "leading text of a long line was changed");
+  it("keeps only the file name of a session path at the start of a 1 MB line, and stays bounded", () => {
+    const hostile = "/private/agent-home/sessions/x.jsonl " + "word a=b/c ".repeat(100_000);
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(hostile));
+    const message = line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd();
+    assert.ok(message.startsWith("x.jsonl word a=b/c"), "file name must lead the logged message");
+    assert.doesNotMatch(message, /private\/agent-home/);
+    assert.ok(message.length <= 2048, "message is " + message.length + " characters, over the bridge cap");
   });
 
   it("leaves a long token of path separators unchanged", () => {
     const long = "/a".repeat(200_000);
     const line = captureStderrSync(() => productionSessionManagerDeps().log?.(long));
-    assert.ok(line.includes(long.slice(0, 200)), "leading text of a long token was changed");
+    const message = line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd();
+    assert.ok(message.length >= 1000 && message.length <= 2048, "message is " + message.length + " characters");
+    assert.equal(message, long.slice(0, message.length), "logged message must be an unchanged prefix of the input");
   });
 });
 
