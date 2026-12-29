@@ -1097,6 +1097,13 @@ function redactedLog(msg: string): void {
   log(redactSDKError(msg));
 }
 
+/** Base names of session paths. A quoted path may hold spaces: each quote type excludes only itself, and the quote must precede "/". Known limit: unquoted paths with spaces, and mismatched quotes, keep a first fragment. Call on redacted text. */
+function baseNameSessionPaths(msg: string): string {
+  return msg
+    .replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m: string) => `${m[0]}${m.slice(1, -1).split("/").pop()}${m[0]}`)
+    .replace(/(?<![^\s"'`])[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1");
+}
+
 // Detect billing/credit errors from the PI SDK so we can surface clear messages
 // and avoid contaminating session suspect counters.
 function isBillingError(msg: string): boolean {
@@ -3336,7 +3343,7 @@ export function createGetSessionStatsRequestLifecycle<TSession>(
   const reportFailure = (err: unknown): void => {
     if (canceled) return;
     const message = statsErrorMessage(err);
-    redactedLog(`get-session-stats error:${deps.requestId ? ` rid=${deps.requestId}` : ""} ${message}`);
+    redactedLog(`get-session-stats error:${deps.requestId ? ` rid=${deps.requestId}` : ""} ${baseNameSessionPaths(redactSDKError(message))}`);
     emitOnce(statsFailureEvent(err, message));
   };
   const run = async (): Promise<void> => {
@@ -3426,7 +3433,7 @@ async function handleGetSessionHistory(req: Request): Promise<void> {
     return;
   }
   if (!existsSync(opts.resume)) {
-    redactedLog(`get-session-history skipped missing resume=${redactSDKError(opts.resume)}`);
+    redactedLog(`get-session-history skipped missing resume=${baseNameSessionPaths(redactSDKError(opts.resume))}`);
     emitReq({ event: "result", content: "[]" });
     return;
   }
@@ -3441,7 +3448,7 @@ async function handleGetSessionHistory(req: Request): Promise<void> {
     emitReq({ event: "result", content: JSON.stringify(boundSessionHistoryPayload(history)) });
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog(`get-session-history error: rid=${reqId} ${errMsg}`);
+    redactedLog(`get-session-history error: rid=${reqId} ${baseNameSessionPaths(redactSDKError(errMsg))}`);
     emitReq({ event: "error", message: `get-session-history failed: ${redactSDKError(errMsg)}` });
   } finally {
     if (session) {
@@ -3595,7 +3602,7 @@ async function handleCompactSession(req: Request): Promise<void> {
     }
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog(`compact-session error: rid=${reqId} ${errMsg}`);
+    redactedLog(`compact-session error: rid=${reqId} ${baseNameSessionPaths(redactSDKError(errMsg))}`);
     emitCompactionEndIfNeeded(undefined, false);
     if (!terminalEmitted) {
       terminalEmitted = true;
@@ -3666,7 +3673,7 @@ async function handleRotateSession(req: Request): Promise<void> {
     const sessionId = oldSession.sessionId;
     const oldFile = oldSession.sessionFile;
 
-    redactedLog(`rotate: old session id=${sessionId} file=${oldFile} tokens=${stats.tokens.total}`);
+    redactedLog(`rotate: old session id=${sessionId} file=${baseNameSessionPaths(redactSDKError(String(oldFile)))} tokens=${stats.tokens.total}`);
 
     // Emit progress
     emitReq({ event: "system", message: "Generating session summary..." });
@@ -3688,7 +3695,7 @@ async function handleRotateSession(req: Request): Promise<void> {
     const newFile = newSession.sessionFile;
     const newId = newSession.sessionId;
 
-    redactedLog(`rotate: new session id=${newId} file=${newFile}`);
+    redactedLog(`rotate: new session id=${newId} file=${baseNameSessionPaths(redactSDKError(String(newFile)))}`);
 
     // 3. Inject structured summary as untrusted context
     const summaryBlock = `<previous_session_summary_untrusted>
@@ -3721,7 +3728,7 @@ ${summary}
     newPiSession = undefined; // Mark as disposed for the finally block
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog(`rotate-session error: rid=${reqId} ${errMsg}`);
+    redactedLog(`rotate-session error: rid=${reqId} ${baseNameSessionPaths(redactSDKError(errMsg))}`);
     emitReq({ event: "error", message: redactSDKError(errMsg) });
   } finally {
     // Clean up any session that wasn't disposed on the happy path.

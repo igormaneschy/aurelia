@@ -2140,6 +2140,9 @@ function redactSDKError(msg) {
 function redactedLog(msg) {
   log(redactSDKError(msg));
 }
+function baseNameSessionPaths(msg) {
+  return msg.replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m) => "".concat(m[0]).concat(m.slice(1, -1).split("/").pop()).concat(m[0])).replace(/(?<![^\s"'`])[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1");
+}
 function isBillingError(msg) {
   const lower = msg.toLowerCase();
   return lower.includes("insufficient balance") || lower.includes("insufficient credits") || lower.includes("401") && lower.includes("billing") || lower.includes("billing error");
@@ -3688,7 +3691,7 @@ function createGetSessionStatsRequestLifecycle(deps) {
   const reportFailure = (err) => {
     if (canceled) return;
     const message = statsErrorMessage(err);
-    redactedLog("get-session-stats error:".concat(deps.requestId ? " rid=".concat(deps.requestId) : "", " ").concat(message));
+    redactedLog("get-session-stats error:".concat(deps.requestId ? " rid=".concat(deps.requestId) : "", " ").concat(baseNameSessionPaths(redactSDKError(message))));
     emitOnce(statsFailureEvent(err, message));
   };
   const run = async () => {
@@ -3797,7 +3800,7 @@ async function handleGetSessionHistory(req) {
     return;
   }
   if (!existsSync(opts.resume)) {
-    redactedLog("get-session-history skipped missing resume=".concat(redactSDKError(opts.resume)));
+    redactedLog("get-session-history skipped missing resume=".concat(baseNameSessionPaths(redactSDKError(opts.resume))));
     emitReq({ event: "result", content: "[]" });
     return;
   }
@@ -3811,7 +3814,7 @@ async function handleGetSessionHistory(req) {
     emitReq({ event: "result", content: JSON.stringify(boundSessionHistoryPayload(history)) });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog("get-session-history error: rid=".concat(reqId, " ").concat(errMsg));
+    redactedLog("get-session-history error: rid=".concat(reqId, " ").concat(baseNameSessionPaths(redactSDKError(errMsg))));
     emitReq({ event: "error", message: "get-session-history failed: ".concat(redactSDKError(errMsg)) });
   } finally {
     if (session) {
@@ -3939,7 +3942,7 @@ async function handleCompactSession(req) {
     }
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog("compact-session error: rid=".concat(reqId, " ").concat(errMsg));
+    redactedLog("compact-session error: rid=".concat(reqId, " ").concat(baseNameSessionPaths(redactSDKError(errMsg))));
     emitCompactionEndIfNeeded(void 0, false);
     if (!terminalEmitted) {
       terminalEmitted = true;
@@ -3986,7 +3989,7 @@ async function handleRotateSession(req) {
     const summary = escapeUntrustedSummary(compactionResult?.summary ?? "");
     const sessionId = oldSession.sessionId;
     const oldFile = oldSession.sessionFile;
-    redactedLog("rotate: old session id=".concat(sessionId, " file=").concat(oldFile, " tokens=").concat(stats.tokens.total));
+    redactedLog("rotate: old session id=".concat(sessionId, " file=").concat(baseNameSessionPaths(redactSDKError(String(oldFile))), " tokens=").concat(stats.tokens.total));
     emitReq({ event: "system", message: "Generating session summary..." });
     await disposeBridgeSession(oldSession);
     oldPiSession = void 0;
@@ -3999,7 +4002,7 @@ async function handleRotateSession(req) {
     await bindBridgeSessionExtensions(newSession);
     const newFile = newSession.sessionFile;
     const newId = newSession.sessionId;
-    redactedLog("rotate: new session id=".concat(newId, " file=").concat(newFile));
+    redactedLog("rotate: new session id=".concat(newId, " file=").concat(baseNameSessionPaths(redactSDKError(String(newFile)))));
     const summaryBlock = "<previous_session_summary_untrusted>\n".concat(summary, "\n</previous_session_summary_untrusted>");
     await newSession.sendUserMessage([{ type: "text", text: summaryBlock }]);
     await waitForPendingMessageCount(newSession, 5e3);
@@ -4019,7 +4022,7 @@ async function handleRotateSession(req) {
     newPiSession = void 0;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    redactedLog("rotate-session error: rid=".concat(reqId, " ").concat(errMsg));
+    redactedLog("rotate-session error: rid=".concat(reqId, " ").concat(baseNameSessionPaths(redactSDKError(errMsg))));
     emitReq({ event: "error", message: redactSDKError(errMsg) });
   } finally {
     if (oldPiSession) {

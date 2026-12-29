@@ -100,9 +100,9 @@ func init() {
 // packages (e.g. dream nudge prompt) that need credential redaction.
 func RedactSecrets(s string) string { return redactSecrets(s) }
 
-// RedactSessionErrorText returns err's text for a log line: the session file
-// path is replaced by its base name, then secrets are redacted. Log lines never
-// carry the directory of a session file. It returns "" for nil.
+// RedactSessionErrorText returns err's text for a log line: the resume path is
+// cut to its base name, then secrets are redacted, then other session paths are
+// reduced to base names. It returns "" for nil.
 func RedactSessionErrorText(err error, sessionPath string) string {
 	if err == nil {
 		return ""
@@ -111,8 +111,20 @@ func RedactSessionErrorText(err error, sessionPath string) string {
 	if sessionPath != "" {
 		text = strings.ReplaceAll(text, sessionPath, filepath.Base(sessionPath))
 	}
-	return redactSecrets(text)
+	text = quotedSessionPathRE.ReplaceAllStringFunc(redactSecrets(text), func(m string) string {
+		return m[:1] + filepath.Base(m[1:len(m)-1]) + m[:1]
+	})
+	return sessionFilePathRE.ReplaceAllString(text, "$1")
 }
+
+// quotedSessionPathRE needs the quote directly before "/", so prose such as
+// "can't open /a/b.jsonl" is not matched; quoted paths may contain spaces.
+var quotedSessionPathRE = regexp.MustCompile(`"/[^"\n]*\.jsonl"|'/[^'\n]*\.jsonl'|\x60/[^\x60\n]*\.jsonl\x60`)
+
+// sessionFilePathRE matches unquoted session paths by shape: the file the bridge
+// opened can differ from the resume value. Known limit: unquoted paths with
+// spaces and mismatched quotes keep their first fragment.
+var sessionFilePathRE = regexp.MustCompile(`[^\s"'\x60]*/([^\s"'\x60/]+\.jsonl)`)
 
 // redactSecrets replaces common credential patterns with [REDACTED].
 // All regexes are pre-compiled at init for performance.

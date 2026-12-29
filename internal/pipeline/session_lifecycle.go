@@ -170,7 +170,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 
 		result, err := s.compactSession(ctx, chatID, threadID, userID, req.Options, ownership)
 		if err != nil {
-			safeErr := sanitizeForPersistence(err.Error(), maxRunlogErrorRunes)
+			safeErr := sanitizeForPersistence(RedactSessionErrorText(err, req.Options.Resume), maxRunlogErrorRunes)
 			log.Printf("lifecycle: compaction failed for chat=%d: %s — falling back to cold resume", chatID, safeErr)
 			s.sendLifecycleNotice(chatID, threadID, userID, "compact_failed", lifecycleCompactFailedMessage, ownership)
 			s.withRunOwnership(chatID, threadID, userID, owners, func() {
@@ -231,7 +231,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 
 		result, err := s.rotateSession(ctx, chatID, threadID, userID, req.Options)
 		if err != nil {
-			log.Printf("lifecycle: rotation failed for chat=%d: %s — falling back to cold resume", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+			log.Printf("lifecycle: rotation failed for chat=%d: %s — falling back to cold resume", chatID, sanitizeForPersistence(RedactSessionErrorText(err, req.Options.Resume), maxRunlogErrorRunes))
 
 			// Show billing-specific message if provider is out of credits.
 			// Skip MarkFailure for billing errors — they're provider issues, not session failures.
@@ -299,7 +299,7 @@ func (s *Service) applyLifecycle(ctx context.Context, req *bridge.Request, chatI
 		if fi, err := os.Stat(result.NewSessionFile); err == nil && fi.Size() > 0 {
 			req.Options.Continue = true
 		} else {
-			log.Printf("lifecycle: rotated session file missing or empty (%s), falling back to cold resume", result.NewSessionFile)
+			log.Printf("lifecycle: rotated session file missing or empty (%s), falling back to cold resume", filepath.Base(result.NewSessionFile))
 			req.Options.Continue = false
 		}
 		return lifecycleDecisionResult{
@@ -340,7 +340,7 @@ func (s *Service) enrichLifecycleSignals(ctx context.Context, req *bridge.Reques
 		elapsedMs = 0
 	}
 	if err != nil {
-		log.Printf("lifecycle: get-session-stats failed for session=%s: %s", filepath.Base(req.Options.Resume), sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+		log.Printf("lifecycle: get-session-stats failed for session=%s: %s", filepath.Base(req.Options.Resume), sanitizeForPersistence(RedactSessionErrorText(err, req.Options.Resume), maxRunlogErrorRunes))
 		return signals, lifecycleStatsTelemetry{
 			Attempted:  true,
 			OK:         false,
