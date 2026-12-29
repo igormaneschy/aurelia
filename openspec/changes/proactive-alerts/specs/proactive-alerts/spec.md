@@ -1,17 +1,17 @@
 ## ADDED Requirements
 
 ### Requirement: Pilot entry exposes only allowlisted read tools
-O sistema SHALL expor, na entrada de piloto, somente as ferramentas de leitura de calendário listadas na allowlist. A entrada MUST NOT usar `excludeTools` no lugar da allowlist.
+O sistema SHALL expor, no piloto, somente as três leituras de calendário concedidas por ferramenta na entrada `google`. O piloto MUST NOT depender de `includeTools`, que o adaptador ignora em `mcp.json`.
 
 #### Scenario: chamada de ferramenta de escrita é recusada
-- **WHEN** o job chama uma ferramenta de criação de evento pela entrada de piloto com argumentos vazios
+- **WHEN** o job chama uma ferramenta de criação de evento pelo grant do piloto com argumentos vazios
 - **THEN** a chamada é recusada ou devolve erro de validação, e nenhum evento é criado
 
 #### Scenario: listagem mostra só a allowlist
 - **WHEN** a entrada de piloto é listada
 - **THEN** aparecem apenas as ferramentas da allowlist
 
-### Requirement: Pilot job final tool list is only the filtered MCP gateway
+### Requirement: Pilot job final tool list is only the MCP gateway
 A lista final de ferramentas do job do piloto, após o bridge, MUST ser somente `mcp`: sem Glob, LS, Read, Grep, Bash, Write, Edit, WebFetch, WebSearch, `fetch_content`, `code_search`, `get_search_content` nem ferramentas de memória. A verificação é gate antes da aprovação do job.
 
 #### Scenario: job sem cwd e sem agente

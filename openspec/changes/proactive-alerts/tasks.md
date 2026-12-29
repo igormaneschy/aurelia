@@ -2,11 +2,19 @@
 
 Estado: planejamento. Igor aprovou a entrada filtrada no NAS, com backup. Ela foi restaurada depois de um gate que não concluiu, e nenhum job, agente ou reinício foi criado.
 
-## 0. Piloto (Fase 0)
+## 0R. Piloto revisado (Fase 0; prevalece sobre a seção 0)
+
+- [ ] 0R.1 Implementar `cron-mcp-tool-grants` (tarefas 1–3) e concluir o gate 5.1–5.4 com servidor falso — Verify: registro do gate.
+- [ ] 0R.2 v0.73.5 em produção — Verify: versão e mudança de comportamento verificadas.
+- [ ] 0R.3 Igor decide as perguntas 1 e 2 de `cron-mcp-tool-grants/design.md` — Verify: decisão escrita.
+- [ ] 0R.4 Igor cria o job com o comando de `design.md` (seção Piloto revisado) e aprova a revisão — Verify: cartão com três linhas de ferramenta.
+- [ ] 0R.5 Piloto de 7 dias; cancelar o job no sétimo dia — Verify: registro de avisos úteis e não úteis.
+
+## 0. Piloto (Fase 0; seções antigas, ver 0R)
 
 - [x] 0.1 Leitura somente-leitura do NAS: nomes de servidores, chaves de entradas, nomes de ferramentas do cache e versão do adapter (7.0.1), sem valores — 29/12/2026 — Verify: registro em `design.md`.
 - [x] 0.2a Backup de `mcp.json` criado e verificado por SHA-256 — 29/12/2026 — Verify: `sha256sum` igual ao original.
-- [x] 0.2b Entrada `agenda-leitura` adicionada, com verificação estrutural — 29/12/2026 — Verify: entradas antigas iguais ao backup; uma chave a mais.
+- [x] 0.2b (substituído pelo grant por ferramenta) Entrada `agenda-leitura` adicionada, com verificação estrutural — 29/12/2026 — Verify: entradas antigas iguais ao backup; uma chave a mais.
 - [ ] 0.2c Entrada `agenda-leitura` **revertida**: o gate não concluiu, e a regra de rollback foi aplicada. Repetir 0.2b só depois de corrigido o harness — Verify: SHA-256 igual ao backup.
 - [ ] 0.3 Gate G1: **FALHOU** em 29/12/2026 (servidor falso: `leitura` listou 18 ferramentas) — Verify: saída em `design.md`, itens 1 e 9.
 - [ ] 0.4 Gate G2: **FALHOU** em 29/12/2026 (chamadas de escrita pela entrada `leitura` foram aceitas pelo servidor falso) — Verify: log por entrada ainda não existe.
