@@ -2,8 +2,11 @@ package observability
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"strconv"
@@ -125,5 +128,117 @@ func TestRedactingHandlerBoundsGroupLogValuerChain(t *testing.T) {
 	logger.Info("chain", "g", groupLoopValuer{})
 	if !strings.Contains(buf.String(), "<LogValuer loop>") {
 		t.Fatalf("alternating group and LogValuer chain must log the loop marker: %s", buf.String())
+	}
+}
+
+// Non-text values in slog.Any. The text handler renders them through TextMarshaler,
+// a quoted []byte, or %+v; the JSON handler through json.Marshal. The token must not
+// survive in either form, so each case is checked in both.
+
+type tokenInStruct struct{ Field string }
+
+type innerURL struct{ URL string }
+
+type outerPtr struct{ Inner *innerURL }
+
+type textMarshalToken struct{ n int }
+
+func (textMarshalToken) MarshalText() ([]byte, error) { return []byte(tokenText()), nil }
+
+type plainTextMarshal struct{}
+
+func (plainTextMarshal) MarshalText() ([]byte, error) { return []byte("plain text"), nil }
+
+type jsonMarshalToken struct{ n int }
+
+func (jsonMarshalToken) MarshalJSON() ([]byte, error) { return []byte(strconv.Quote(tokenText())), nil }
+
+type tokenNestedValue struct {
+	name string
+	val  any
+}
+
+func tokenValueCases() []tokenNestedValue {
+	tok := tokenText()
+	return []tokenNestedValue{
+		{"[]string", []string{"x", tok}},
+		{"map[string]string", map[string]string{"k": tok}},
+		{"struct", tokenInStruct{Field: tok}},
+		{"nested pointer", outerPtr{Inner: &innerURL{URL: tokenURL()}}},
+		{"[]byte", []byte(tok)},
+		{"json.RawMessage", json.RawMessage(`{"u":"` + tok + `"}`)},
+		{"TextMarshaler", textMarshalToken{}},
+		{"json.Marshaler", jsonMarshalToken{}},
+		{"error wrapping token", fmt.Errorf("wrap: %w", errors.New(tokenURL()))},
+		{"token after newline", []string{"line one\n" + tok}},
+	}
+}
+
+// formats returns one logger per supported format, each wrapped by the redacting handler.
+func formats(buf *bytes.Buffer) map[string]*slog.Logger {
+	return map[string]*slog.Logger{
+		"text": slog.New(redactingHandler{inner: slog.NewTextHandler(buf, nil)}),
+		"json": slog.New(redactingHandler{inner: slog.NewJSONHandler(buf, nil)}),
+	}
+}
+
+func assertNoToken(t *testing.T, name, format, out string) {
+	t.Helper()
+	if strings.Contains(out, tokenText()) {
+		t.Errorf("%s/%s: token reached the output: %s", name, format, out)
+	}
+	if b64 := base64.StdEncoding.EncodeToString([]byte(tokenText())); strings.Contains(out, b64) {
+		t.Errorf("%s/%s: base64 of token reached the output: %s", name, format, out)
+	}
+}
+
+func TestRedactingHandlerRedactsNonTextValuesInBothFormats(t *testing.T) {
+	for _, c := range tokenValueCases() {
+		var buf bytes.Buffer
+		for format, logger := range formats(&buf) {
+			buf.Reset()
+			logger.Info("value", "v", c.val)
+			assertNoToken(t, c.name, format, buf.String())
+		}
+	}
+}
+
+func TestRedactingHandlerRedactsNonTextValueInWithAttrsAndGroup(t *testing.T) {
+	val := []string{tokenText()}
+	var buf bytes.Buffer
+	for format, logger := range formats(&buf) {
+		buf.Reset()
+		logger.With("with", val).WithGroup("g").Info("attrs")
+		assertNoToken(t, "WithAttrs", format, buf.String())
+		buf.Reset()
+		logger.Info("group", slog.Group("net", "v", val))
+		assertNoToken(t, "group", format, buf.String())
+	}
+}
+
+// TestRedactingHandlerKeepsNonTextValuesWithoutToken compares the wrapped handler with an
+// unwrapped one for the same value. The time key is dropped so the lines can be equal.
+func TestRedactingHandlerKeepsNonTextValuesWithoutToken(t *testing.T) {
+	noTime := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	plain := []any{[]string{"a", "b"}, map[string]string{"k": "v"}, tokenInStruct{Field: "ok"},
+		outerPtr{Inner: &innerURL{URL: "https://example.test"}}, []byte("plain"),
+		json.RawMessage(`{"ok":true}`), plainTextMarshal{}, 42}
+	for _, v := range plain {
+		for _, mk := range []func(io.Writer) slog.Handler{
+			func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, noTime) },
+			func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, noTime) },
+		} {
+			var wrapped, bare bytes.Buffer
+			slog.New(redactingHandler{inner: mk(&wrapped)}).Info("m", "v", v)
+			slog.New(mk(&bare)).Info("m", "v", v)
+			if wrapped.String() != bare.String() {
+				t.Fatalf("value without token changed: %q != %q", wrapped.String(), bare.String())
+			}
+		}
 	}
 }
