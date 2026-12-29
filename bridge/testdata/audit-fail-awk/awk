@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for awk in the reader test. Stage 1 (no files= variable) runs the real awk, which emits
+# its normal records and then exits 2, as a read that failed part-way would. Stage 2 (-v files=)
+# runs the real awk, so only the read of the log fails. AUDIT_REAL_AWK is the real awk, resolved by
+# the test before PATH changed; the marker in AUDIT_TEST_TMP shows that stage 1 really ran.
+real=${AUDIT_REAL_AWK:?AUDIT_REAL_AWK must name the real awk}
+case " $* " in
+  *" files="*) exec "$real" "$@" ;;
+esac
+: > "${AUDIT_TEST_TMP:?AUDIT_TEST_TMP must name a writable folder}/awk-stage1"
+"$real" "$@"
+exit 2
