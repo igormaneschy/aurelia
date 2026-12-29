@@ -120,10 +120,6 @@ func TestLivenessTimeout_DeadBridgeCancelsAtFirstExpiry(t *testing.T) {
 	}
 }
 
-// TestLivenessTimeout_EventsResetEscalation ensures productive events reset
-// the idle window AND the escalation stage: after activity resumes, a fresh
-// silence starts again at the warning stage instead of jumping to urgent or
-// canceling immediately.
 // awaitWarnings waits until the recorder holds want warnings. It is bounded
 // by the timeout and fails with the observed warnings, so a stage that never
 // restarts (a missing reset) cannot pass by waiting forever.
@@ -142,6 +138,10 @@ func awaitWarnings(t *testing.T, rec *livenessRecorder, want int, timeout time.D
 	}
 }
 
+// TestLivenessTimeout_EventsResetEscalation ensures productive events reset
+// the idle window AND the escalation stage: after activity resumes, a fresh
+// silence starts again at the warning stage instead of jumping to urgent or
+// canceling immediately.
 func TestLivenessTimeout_EventsResetEscalation(t *testing.T) {
 	ch := make(chan bridge.Event, 16)
 	ctx, cancel := context.WithCancel(context.Background())
