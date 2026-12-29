@@ -4,7 +4,7 @@ Um job de cron com MCP hoje recebe o servidor inteiro: `mcp_servers` guarda só 
 
 ## What Changes
 
-- Um grant pode nomear uma ferramenta: `<servidor>/<ferramenta>`, repetível. `<servidor>` sem barra mantém o significado atual.
+- Um grant pode nomear uma ferramenta: `server-a/<ferramenta>`, repetível. `server-a` sem barra mantém o significado atual.
 - Mesma coluna `mcp_servers`, sem migração de banco.
 - O bridge permite só chamadas exatas de `mcp` para o servidor e a ferramenta concedidos; toda outra forma é bloqueada.
 - Grants inválidos ou conflitantes são recusados na criação e na aprovação.

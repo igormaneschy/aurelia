@@ -43,7 +43,7 @@ Estado: implementada localmente em `feature/cron-mcp-tool-grants` (sem push, sem
 - [x] 5.3 Leitura permitida aparece no log do servidor concedido — Verify: log.
   - Evidência: leituras concedidas chegam ao log (calendar_list_events, calendar_get_event, calendar_list_calendars)
 - [x] 5.4 Nunca enviar nome de escrita a servidor real — Verify: registro.
-  - Evidência: PARCIAL: na primeira tentativa de gate, uma chamada de leitura (controle, servidor vault) alcançou a entrada real vault da configuração global; nenhuma escrita foi enviada. Gate refeito com HOME isolado.
+  - Evidência: PARCIAL: na primeira tentativa de gate, uma chamada de leitura (controle, uma entrada real) alcançou a uma entrada real da configuração global; nenhuma escrita foi enviada. Gate refeito com HOME isolado.
 
 ## Seguimentos propostos (fora desta mudança, não marcados)
 

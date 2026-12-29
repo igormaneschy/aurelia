@@ -50,10 +50,10 @@ servidores resolvidos e o hash da configuração; toda chamada `mcp` precisa
 nomear um servidor permitido. Ações mutáveis do gateway (install, auth,
 save-script) e scripts (`mcp__script__*`) ficam bloqueadas. Sem `WebFetch` concedido, o bridge recebe `code_search`, `fetch_content` e `get_search_content` negadas e o job não acessa a rede. Com `WebFetch`, essas três ficam disponíveis e têm acesso à rede. A linha `Rede:` da revisão lista as ferramentas web que o job tem de fato; quando há grant MCP ou Bash, ela diz que esses também acessam a rede.
 
-O grant MCP pode ser por servidor ou por ferramenta. Um grant `<servidor>` aprova todas as
-tools que ele expõe. Um grant `<servidor>/<ferramenta>` aprova só essa tool: o job roda somente
+O grant MCP pode ser por servidor ou por ferramenta. Um grant `server-a` aprova todas as
+tools que ele expõe. Um grant `server-a/tool-name` aprova só essa tool: o job roda somente
 com o gateway `mcp` (sem memória, `find`, `ls` nem outras ferramentas), e o bridge aceita só
-chamadas com `server` e `tool` exatos, pelo nome cru ou por `<servidor>_<ferramenta>`. Outras
+chamadas com `server` e `tool` exatos, pelo nome cru concedido; o nome com prefixo do servidor não é aceito, porque o adaptador resolve primeiro o nome exibido. Outras
 formas, outros nomes e campos desconhecidos são bloqueados. Um servidor não pode ser concedido
 inteiro e por ferramenta ao mesmo tempo; a criação recusa a combinação. A restrição a um
 calendário específico é só regra do prompt: o grant não olha argumentos.
@@ -69,13 +69,13 @@ servidor antes de aprovar.
 Para criar um job com MCP:
 
 ```bash
-aurelia cron add "0 8 * * *" "resuma o notebook X" --mcp-server notebooklm
-aurelia cron add "0 8 * * *" "resuma todos os notebooks" --mcp-servers notebooklm,vault
-aurelia cron add "0 7 * * *" "liste os eventos de hoje" --mcp-server <servidor>/<ferramenta>
+aurelia cron add "0 8 * * *" "resuma o notebook X" --mcp-server server-a
+aurelia cron add "0 8 * * *" "resuma todos os notebooks" --mcp-servers server-a,server-b
+aurelia cron add "0 7 * * *" "liste os eventos de hoje" --mcp-server server-a/tool-name
 ```
 
 No Telegram, as mesmas flags valem para `/cron add` e `/cron once`:
-`--mcp-server <servidor>[/<ferramenta>]` (repetível), `--mcp-servers <a,b>` e
+`--mcp-server server-a[/tool-name]` (repetível), `--mcp-servers <a,b>` e
 `--allow-memory-admin`. O caminho natural (linguagem livre) não define grant de
 MCP; use o comando explícito.
 

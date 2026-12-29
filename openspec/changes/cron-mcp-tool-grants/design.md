@@ -16,7 +16,7 @@ Leitura do código em 29/12/2026, sem executar produção.
 
 ## D1. Forma do grant
 
-`<servidor>/<ferramenta>`, com `/` como único separador. Servidor: `^[A-Za-z0-9_-]+` (`translatePiMcpServer`, `config.ts:1388`). Ferramenta: `^[A-Za-z0-9_.-]+$`, sem `*`. Motivo: é o formato que cabe na lista atual sem migração e não colide com nomes de servidor.
+`server-a/<ferramenta>`, com `/` como único separador. Servidor: `^[A-Za-z0-9_-]+` (`translatePiMcpServer`, `config.ts:1388`). Ferramenta: `^[A-Za-z0-9_.-]+$`, sem `*`. Motivo: é o formato que cabe na lista atual sem migração e não colide com nomes de servidor.
 
 ## D2. Armazenamento e fingerprint
 
@@ -64,13 +64,13 @@ Ponto para Igor: a regra 2 bloqueia formas que hoje passam (por exemplo `connect
 
 | Entrada | Resultado |
 |---|---|
-| `<server>` e `<server>/calendar_list_events` juntos | Recusado: servidor inteiro e ferramenta do mesmo servidor |
+| `server-a` e `server-a/calendar_list_events` juntos | Recusado: servidor inteiro e ferramenta do mesmo servidor |
 | `*` com qualquer `servidor/ferramenta` | Recusado: curinga é exclusivo (já vale para servidores) |
-| `<server>/` ou `/calendar_list_events` | Recusado: nome vazio |
-| `<server>/calendar/list` (barra na ferramenta) | Recusado: separador só uma vez |
-| `<server>/*` | Recusado: sem curinga de ferramenta |
+| `server-a/` ou `/calendar_list_events` | Recusado: nome vazio |
+| `server-a/calendar/list` (barra na ferramenta) | Recusado: separador só uma vez |
+| `server-a/*` | Recusado: sem curinga de ferramenta |
 | `desconhecido/calendar_list_events` | Recusado: servidor não configurado (`resolveMCPGrant`) |
-| `<server>/calendar_list_events` repetido | Deduplicado (como hoje, `mcp_servers.go:21-45`) |
+| `server-a/calendar_list_events` repetido | Deduplicado (como hoje, `mcp_servers.go:21-45`) |
 
 ## D6. Cartão e prompt
 
@@ -86,7 +86,7 @@ Ponto para Igor: a regra 2 bloqueia formas que hoje passam (por exemplo `connect
 
 ## D8. Testes e gate
 
-- **Tabela da política (bridge):** cada forma de D3 e D4, mais tentativas de desvio: nome prefixado `<server>_calendar_list_events` e `leitura_calendar_list_events`, caixa trocada, espaço no fim, `tool` como lista, `server` com espaço, `args` com chave `tool`, campo desconhecido, `server` em maiúscula. Esperado: bloqueado, exceto a forma exata permitida.
+- **Tabela da política (bridge):** cada forma de D3 e D4, mais tentativas de desvio: nome prefixado `server-a_calendar_list_events` e `leitura_calendar_list_events`, caixa trocada, espaço no fim, `tool` como lista, `server` com espaço, `args` com chave `tool`, campo desconhecido, `server` em maiúscula. Esperado: bloqueado, exceto a forma exata permitida.
 - **Go:** parse e validação dos conflitos de D5; `resolveMCPGrant` com grant por ferramenta; hash de grant de servidor inteiro igual ao valor gravado antes da mudança.
 - **Fingerprint:** definição com grant só de servidor produz o mesmo hash de antes; com grant por ferramenta, o hash muda; request sem grant por ferramenta não ganha o campo.
 - **Cartão e prompt:** texto com uma linha por ferramenta; prompt lista as ferramentas permitidas.
@@ -123,6 +123,35 @@ Decisões de Igor, aplicadas na implementação:
 3. **`describe`:** aceito só com `server` e o nome exato concedido. `executeDescribe` resolve o alvo dentro do servidor (`proxy-modes.ts:763-781`) e devolve a descrição e o schema da ferramenta casada, sem chamá-la. `executeGuardedDescribe` (`proxy-modes.ts:964-977`) acrescenta a assinatura de executor, que conecta só servidores executor (`proxy-modes.ts:861-870`). `describe` sem `server` busca em todos os servidores e é negado.
 4. **Calendário principal:** continua regra do prompt, registrada como limite. O grant não olha argumentos.
 5. **Cache frio ou vencido:** `executeCall` chama `lazyConnect` no ramo de chamada (`proxy-modes.ts:1509`) antes de resolver a ferramenta. A verificação é feita no gate com servidor falso; ver o relatório da implementação.
-6. **Forma do nome em `tool`:** o adaptador casa, dentro do servidor, o nome exato (`tool.name` ou `originalName`) e o nome completo `<servidor>_<ferramenta>` (`proxy-modes.ts:197-221`, precedência 0). O bridge aceita só essas duas formas, byte a byte. O prompt manda o nome cru.
+6. **Forma do nome em `tool`:** o adaptador casa, dentro do servidor, o nome exato (`tool.name` ou `originalName`) e o nome completo `server-a_<ferramenta>` (`proxy-modes.ts:197-221`, precedência 0). O bridge aceita só essas duas formas, byte a byte. O prompt manda o nome cru.
 
 **Resíduo conhecido:** o casamento normalizado de hífen (`proxy-modes.ts:212-215`) pode resolver um nome concedido que não existe exatamente no servidor para outra ferramenta cujo nome tem hífen, no mesmo servidor. O gate testa esse caso.
+
+## Correções da revisão independente (2026-12-29)
+
+**Forma do `tool`: só o nome cru.** O adaptador resolve primeiro o nome exibido (`proxy-modes.ts:208-209`) e depois o nome original (`proxy-modes.ts:210-211`). O bridge aceita só o nome cru concedido, byte a byte. Não aceita `<servidor>_<ferramenta>`. O mesmo vale para `describe`.
+
+**Prefixos de exibição (`types.ts`).** O nome exibido é `joinToolName(name, servidor, modo)` (`types.ts:978-985`): com o modo `server` vira `<servidor>_<nome>`, e se o nome original já começa com `<servidor>_` ele é mantido como está. `getServerPrefix` (`types.ts:944-956`) deriva os modos:
+- `server`: o nome do servidor (`sanitizeServerPrefix` mantém letras, dígitos, `_` e `-`).
+- `short`: o nome do servidor sem `-?mcp` final; vazio vira `mcp`.
+- `mcp`: `mcp__` + nome do servidor.
+- `none`: sem prefixo; o nome exibido é o próprio nome, com `.` trocado por `_`.
+
+Nomes com 64 caracteres ou mais são cortados e recebem um hash de 8 hex (`types.ts:963-972`). Um nome exibido nessa forma tem exatamente 64 caracteres.
+
+**Regra no Go (`validateMCPGrantEntry`).** A parte `tool` é recusada quando:
+- começa com `<prefixo>_` para algum prefixo derivado do nome do servidor (modos `server`, `short` e `mcp`), porque pode ser igual ao nome exibido de outra ferramenta;
+- tem 64 caracteres ou mais, porque o nome exibido cortado com hash também tem 64.
+
+O nome do servidor também é recusado quando é uma chave do protótipo de objetos (`__proto__`, `constructor`, `toString` e as demais), em qualquer grant.
+
+**Limites documentados (não resolvidos aqui):**
+1. Modo `none` e `toolPrefix` personalizado (global em `mcp-adapter.json` ou por entrada): o prefixo muda e não é coberto pela regra acima. Essa configuração está fora do hash de aprovação, porque o hash cobre a entrada do `mcp.json`, não as configurações globais do adaptador.
+2. Colisão de nomes exibidos: quando duas ferramentas do mesmo servidor têm o mesmo nome exibido, o adaptador exclui as duas (`resolveUniqueNameOwnership`, `types.ts:1013-1029`). Observado no gate com um servidor fake que expõe `x` e `twin_x`: nenhuma das duas resolve. Isso depende do servidor e não é conhecido na aprovação.
+3. Fallback de hífen e underscore (`proxy-modes.ts:212-215`): só vale quando não há casamento exato. Um nome concedido que não existe no servidor pode resolver para uma ferramenta cujo nome tem hífen no mesmo servidor. Não consultei servidores reais; a regra acima impede o caso em que o nome concedido é um nome exibido de outra ferramenta, mas não o caso com hífen.
+
+**Memória admin.** Um job com grant por ferramenta não pode ter `--allow-memory-admin`: a recusa é feita na criação (`CreateJob`) e na montagem do request (`applyCronCapabilityGrant`). Motivo: o job roda só com `mcp`, então a flag não teria efeito, e o cartão mostraria um direito que o job não usa. Jobs com grant por servidor não mudam.
+
+**Grant corrompido.** Um `mcp_servers` que não decodifica vira "sem grant" (`store_scan.go:42-50`): sem `mcp` no request e com aprovação que deixa de casar, nunca com servidor inteiro.
+
+**Cartão.** O aviso é escolhido antes da formatação (argumento do `fmt.Sprintf`), e não substituído no texto final; um prompt que cita o aviso não é alterado.
