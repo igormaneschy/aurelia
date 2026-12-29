@@ -87,7 +87,7 @@ Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feat
 **Pronto localmente, para a próxima release:** `feature/ping-busy-cause` (commit `a922630`) mantém a causa de ocupação em `Ping` quando o prazo termina antes da nova tentativa; o teste de `Ping` sem prazo deixou de depender do tempo de partida do processo filho.
 
 **Próximos itens, nesta ordem:**
-1. Mensagens ricas: [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) (L4-2), em andamento, aprovado por Igor em 29/12/2026.
+1. Mensagens ricas: [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) (L4-2), em andamento, ainda não lançado; prioridade definida em 29/12/2026.
 2. Rune: um pedido de histórico que falha deixa o chat em "Carregando histórico…" e bloqueia envios; uma resposta pode ficar invisível até recarregar o chat. Distinto do item de segundo plano acima. Causa provável: `desktop-rune/src/bridge.rs`, que não limpa `loading_chat` quando o pedido falha.
 3. Testes do bridge sob `--test-force-exit`: ver o follow-up de testes acima.
 4. Dependências do bridge sem lockfile: ver o follow-up de planejamento acima.
