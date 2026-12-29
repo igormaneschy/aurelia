@@ -4,8 +4,14 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// goldenText fixes the trailing newline so golden files have no blank line at EOF.
+func goldenText(s string) string {
+	return strings.TrimRight(s, "\n") + "\n"
+}
 
 var updateRichGolden = flag.Bool("update-rich-golden", false, "rewrite the rich sample golden files")
 
@@ -23,8 +29,8 @@ func TestRichSamplesMatchGolden(t *testing.T) {
 				t.Fatalf("sample %s refused by the rich renderer", name)
 			}
 			outputs := map[string]string{
-				name + ".classic.html": MarkdownToHTML(string(src)),
-				name + ".rich.html":    doc.HTML,
+				name + ".classic.html": goldenText(MarkdownToHTML(string(src))),
+				name + ".rich.html":    goldenText(doc.HTML),
 			}
 			for file, got := range outputs {
 				golden := filepath.Join("testdata", "rich", file)
