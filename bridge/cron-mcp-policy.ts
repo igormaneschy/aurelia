@@ -25,7 +25,6 @@ export function parseCronMCPToolGrants(raw: unknown, servers: readonly string[])
     if (!servers.includes(server) || !isValidToolList(tools)) return { ok: false, reason: MALFORMED };
     grants.set(server, [...tools]);
   }
-  if (grants.size !== entries.length) return { ok: false, reason: MALFORMED };
   return { ok: true, grants };
 }
 
