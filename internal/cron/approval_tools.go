@@ -2,6 +2,7 @@ package cron
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
@@ -67,8 +68,18 @@ func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfi
 		opts.AllowedTools = appendToolNames(opts.AllowedTools, "mcp")
 	}
 
+	// Without WebFetch the bridge would still add its web utility tools (network access) to the
+	// allowlist, so deny them. The grant is unchanged when WebFetch is kept.
+	if !containsToolName(opts.AllowedTools, "WebFetch") {
+		opts.DisallowedTools = appendToolNames(opts.DisallowedTools, WebToolNames...)
+	}
+
 	return validateCronTools(opts.AllowedTools)
 }
+
+// WebToolNames are the bridge's web utility tools (EXTENSION_UTILITY_TOOLS without mcp). The
+// bridge adds them to every allowlist unless denied, so a job without WebFetch denies them.
+var WebToolNames = []string{"code_search", "fetch_content", "get_search_content"}
 
 // validateCronTools rejects tool names that were not granted by the profile,
 // the extension-tool map or the explicit MCP grant. This preserves the closed
@@ -90,6 +101,8 @@ func validateCronTools(tools []string) error {
 	return nil
 }
 
+// removeToolNames returns tools without the named tools. It never writes into tools:
+// the slice belongs to the agent or profile it came from.
 func removeToolNames(tools []string, names ...string) []string {
 	if len(tools) == 0 || len(names) == 0 {
 		return tools
@@ -98,7 +111,7 @@ func removeToolNames(tools []string, names ...string) []string {
 	for _, name := range names {
 		remove[strings.ToLower(strings.TrimSpace(name))] = true
 	}
-	out := tools[:0]
+	out := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		if remove[strings.ToLower(strings.TrimSpace(tool))] {
 			continue
@@ -108,20 +121,26 @@ func removeToolNames(tools []string, names ...string) []string {
 	return out
 }
 
+// appendToolNames returns tools plus the names not already present. The added names go
+// to a copy, so a slice shared with an agent or profile is never written past its length.
 func appendToolNames(tools []string, names ...string) []string {
 	existing := make(map[string]bool, len(tools)+len(names))
 	for _, tool := range tools {
 		existing[strings.ToLower(strings.TrimSpace(tool))] = true
 	}
+	var added []string
 	for _, name := range names {
 		key := strings.ToLower(strings.TrimSpace(name))
 		if key == "" || existing[key] {
 			continue
 		}
 		existing[key] = true
-		tools = append(tools, name)
+		added = append(added, name)
 	}
-	return tools
+	if len(added) == 0 {
+		return tools
+	}
+	return append(slices.Clip(tools), added...)
 }
 
 func containsToolName(tools []string, name string) bool {

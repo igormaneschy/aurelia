@@ -1,24 +1,53 @@
 # Tasks
 
-## 1. Trilha AUD-06: reprodução primeiro
+Cada item marcado foi reproduzido por um comando desta rodada. Itens não marcados não foram feitos.
 
-- [ ] 1.1 Escrever teste de aliasing de `chatScope` com `DisallowedTools` de capacidade livre (perfil de `make([]string, 1, 8)`) — Files: `internal/pipeline/chat_scope_alias_test.go` (create) — Done: teste falha quando o array do perfil é alterado — Verify: `go test ./internal/pipeline/ -run ChatScopeAlias -count=1` — Reqs: Requirement "Chat scope MUST NOT write into the profile's tool list backing array"
-- [ ] 1.2 Escrever teste de concorrência com duas montagens paralelas sobre o mesmo perfil, sincronizado por canal — Files: `internal/pipeline/chat_scope_alias_test.go` (edit) — Done: teste sem `sleep` — Verify: `go test -race ./internal/pipeline/ -run ChatScopeAlias -count=20` — Reqs: Requirement "Chat scope MUST NOT write into the profile's tool list backing array"
-- [ ] 1.3 Decidir pela reprodução: se algum teste falhar no código atual, seguir para 1.4; se todos passarem, pular para 1.5 — Files: nenhum — Done: decisão registrada em `design.md` com a saída do comando — Verify: saída de 1.1 e 1.2 — Reqs: Requirement "Reproduction MUST precede any production change"
-- [ ] 1.4 (somente se reproduzido) Mudar `appendUniqueTools` para devolver slice novo, copiando `existing` antes de anexar — Files: `internal/pipeline/pipeline.go` (edit) — Done: testes de 1.1 e 1.2 passam — Verify: `go test -race ./internal/pipeline/ -run ChatScopeAlias -count=20` — Reqs: Decisions 2
-- [ ] 1.5 (se não reproduzido) Manter os testes como caracterização e registrar AUD-06 como não reproduzido em `design.md` — Files: `openspec/changes/runtime-isolation-regressions/design.md` (edit) — Done: sem alteração de produção — Verify: `git diff --name-only -- internal/pipeline/pipeline.go` vazio — Reqs: Requirement "Reproduction MUST precede any production change"
+## 1. AUD-06 pipeline (chat scope)
 
-## 2. Trilha AUD-09: reprodução primeiro
+- [x] 1.1 Teste vermelho registrado: `chat scope wrote "Read" into profile backing array at 1` sob `-race`.
+- [x] 1.2 `appendUniqueTools` copia a lista antes de anexar; `go test -race -count=20 ./internal/pipeline/ -run ChatScope` sai com 0.
+- [x] 1.3 `redact.LogLine` aplica `BotTokens` antes do passe de sombra; teste com `\12345678:` e `\bbot`.
 
-- [ ] 2.1 Escrever teste de vazamento de `redactAny` com token sintético em `[]string`, `map[string]string`, struct com `string`, `[]byte` e erro que embrulha valor com token — Files: `internal/observability/redacting_handler_test.go` (edit) — Done: cada caso afirma que a saída não contém o token sintético — Verify: `go test ./internal/observability/ -run Redact -count=1` — Reqs: Requirement "slog.Any values MUST be redacted when they carry a bot token"
-- [ ] 2.2 Escrever teste de valor sem token com saída igual à do valor não envolvido — Files: `internal/observability/redacting_handler_test.go` (edit) — Done: comparação de saída exata — Verify: `go test ./internal/observability/ -run Redact -count=1` — Reqs: Requirement "Values without a token keep their output"
-- [ ] 2.3 Decidir pela reprodução: se algum caso de 2.1 vazar, seguir para 2.4; caso contrário, pular para 2.5 — Files: nenhum — Done: decisão registrada em `design.md` — Verify: saída de 2.1 — Reqs: Requirement "Reproduction MUST precede any production change"
-- [ ] 2.4 (somente se reproduzido) Ampliar `redactAny` para formatar valores que não são texto sob `recover`, redigir com `redact.BotTokens` e devolver string apenas quando houver redação — Files: `internal/observability/redacting_handler.go` (edit) — Done: 2.1 e 2.2 passam — Verify: `go test -race ./internal/observability/ -count=20` — Reqs: Decisions 5
-- [ ] 2.5 (se não reproduzido) Manter os testes como caracterização e registrar AUD-09 como não reproduzido em `design.md` — Files: `openspec/changes/runtime-isolation-regressions/design.md` (edit) — Done: sem alteração de produção — Verify: `git diff --name-only -- internal/observability/redacting_handler.go` vazio — Reqs: Requirement "Reproduction MUST precede any production change"
+## 2. Cron grants
 
-## 3. Validação
+- [x] 2.1 Testes vermelhos registrados (`go test ./internal/cron/ -run 'CronGrant|RemoveToolNames|ToolNameHelpers'`): escrita além do comprimento, negação perdida do primeiro job, lista de permissões `[Read Write Write]`, parâmetro alterado.
+- [x] 2.2 Correção em `internal/cron/approval_tools.go`; commit `f07fade`; `-race -count=20` sai com 0.
+- [x] 2.3 Inventário de escritas in-place: `approval_tools.go:101,122` corrigidos; demais sítios verificados e listados em design.md.
+- [x] 2.4 Premissa corrigida: nenhuma corrupção de produção de `AllowedTools` (runtime.go:517 substitui a lista antes da concessão); trilha tratada como endurecimento.
+- [x] 2.5 Guarda de lista vazia após a concessão, com teste vermelho antes e verde depois.
+- [x] 2.6 Dois pedidos do mesmo job com capacidade livre na negação geram o mesmo fingerprint.
 
-- [ ] 3.1 Rodar `go vet` e `go build` — Files: nenhum — Done: ambos sem erro — Verify: `go vet ./internal/pipeline/... ./internal/observability/... && go build ./...` — Reqs: Validation
-- [ ] 3.2 Rodar testes curtos do repositório — Files: nenhum — Done: suíte verde — Verify: `go test ./... -short` — Reqs: Validation
-- [ ] 3.3 Carregar `self-review` sobre o diff final e registrar métricas antes/depois e exceções — Files: nenhum — Done: relatório com delta — Verify: saída do `self-review` — Reqs: Validation
-- [ ] 3.4 Não fazer deploy nem promoção: o NAS só é atualizado após aprovação de promoção, conforme `AGENTS.md` — Files: nenhum — Done: nenhum comando de deploy executado — Verify: histórico de comandos — Reqs: Validation
+## 3. Redação de logs (AUD-09)
+
+- [x] 3.1 Teste de linha escrita pelo `initLogger` vermelho no desenho anterior (7 casos: MarshalText, MarshalJSON, chave, grupo; mais escapes).
+- [x] 3.2 `redactingWriter` e `redact.LogLine`; `redactingHandler` restaurado ao conteúdo de `origin/main`; commit `92e34ac`; `-race -count=20` sai com 0.
+- [x] 3.3 Benchmark: `BenchmarkRedactingWriterOrdinaryLine` ~4,7 µs e 128 B/op por linha de ~190 bytes; `BenchmarkBareWriterOrdinaryLine` ~2 ns (sem escritor).
+- [ ] 3.4 Inventário de valores não textuais repetido por ferramenta fora do repositório (não reexecutado nesta rodada).
+
+## 4. Bridge: sessão em logs
+
+- [x] 4.1 Teste de `query start` e teste de linha longa com asserção sobre a mensagem inteira (commit `f0e8797`).
+- [x] 4.2 Nota datada (2026-12-29, medição única, não reexecutável por este checklist): pior caso de 1 MB com script temporário removido, 30 a 68 ms por forma de linha, no Mac de desenvolvimento.
+- [ ] 4.3 Limites cosméticos registrados em design.md; não corrigidos.
+
+## 5. Medição de custo
+
+- [x] 5.1 Custo por linha comum: ver 3.3. Delta de produção: ver relatório final.
+
+## 6. Validação
+
+- [ ] 6.1 Build, vet, testes curtos completos, `-race`, `npm`, `make bridge`, golangci-lint, `openspec validate --strict`, `git diff --check`, self-review: ver relatório final.
+
+## 7. Rodada 5: lista vazia do bridge, web do cron, documentação
+
+- [x] 7.1 Vermelho do bridge: `sessionToolAllowlist` devolvia `undefined` para observe com cwd e para denylist sem allowlist (2 casos, `bridge/session-tool-allowlist.test.ts`, `npx tsx --test` saiu com 1).
+- [x] 7.2 Verde do bridge: os 5 casos passam; `npm test` com 919 de 919 passam; `npm run typecheck` sai com 0.
+- [x] 7.3 Chamadores com contexto de segurança listados em design.md (trilha do bridge). Só observe perde ferramentas; chats comuns mantêm lista não vazia e `mcp` (7.10).
+- [x] 7.4 Vermelho web: `TestCronJobWithoutWebFetchDeniesWebToolNames` falhou (`code_search denied 0 times`) antes da correção; verde depois.
+- [x] 7.5 Fingerprint golden `26e2e16e…` para requisição sem negação web: teste verde antes e depois da mudança.
+- [x] 7.6 Cartão: `TestCronApprovalCardStatesWebAccessForEachCase` vermelho antes e verde depois; linha `Rede:` nos dois casos.
+- [ ] 7.7 Contagem de jobs aprovados que serão invalidados no banco do NAS: não feita (sem acesso neste turno).
+- [ ] 7.8 Mensagem ao dono quando a aprovação diverge: não existe no código; falha fechada confirmada por leitura, sem teste de mensagem.
+- [x] 7.9 Job `once` com ocorrência adiada: `scheduler.go:166-172` retorna antes de `scheduler.go:207-209`; o job permanece ativo (confirmado por leitura, sem teste).
+- [x] 7.10 Chat comum não recebe lista vazia: `TestOrdinaryChatGetsToolsAndObserveGetsNone` (buildBridgeRequest real: sem perfil com raiz 16, sem raiz 7, com diretório 23) e `chat-tool-allowlists.test.ts` (mcp mantido por sessionToolAllowlist; observe recebe []). Vermelho: nenhum (guarda de regressão; o comportamento já estava correto no Go).
+- [x] 7.11 Cartão, quatro casos: vermelho para três casos antes da redação nova (`TestCronApprovalCardStatesNetworkAccessForEachCase`), verde depois.

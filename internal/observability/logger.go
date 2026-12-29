@@ -36,9 +36,9 @@ func initLogger(cfg LoggerConfig, w io.Writer) {
 
 	switch format {
 	case "json":
-		handler = slog.NewJSONHandler(w, opts)
+		handler = slog.NewJSONHandler(redactingWriter{w: w}, opts)
 	default:
-		handler = slog.NewTextHandler(w, opts)
+		handler = slog.NewTextHandler(redactingWriter{w: w}, opts)
 	}
 
 	logger := slog.New(redactingHandler{inner: handler})
