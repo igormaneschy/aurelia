@@ -401,6 +401,7 @@ func Load(r *runtime.PathResolver) (*AppConfig, error) {
 				// Preserve any new-format fields not present in the legacy struct.
 				migrated := migrateLegacy(legacy)
 				migrated.DefaultOwnerUserID = cfg.DefaultOwnerUserID
+				migrated.RichMessages = cfg.RichMessages
 				cfg = migrated
 			}
 		}

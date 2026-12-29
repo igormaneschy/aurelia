@@ -54,3 +54,27 @@ func TestRichMessagesSurvivesSaveEditable(t *testing.T) {
 		t.Fatal("SaveEditable dropped rich_messages from app.json")
 	}
 }
+
+// Load migrates a legacy app.json (llm_provider, no providers map). The migration
+// must carry rich_messages over; otherwise the flag is lost on the first legacy load.
+func TestRichMessagesSurvivesLegacyMigration(t *testing.T) {
+	t.Setenv("AURELIA_HOME", t.TempDir())
+	r, err := runtime.New()
+	if err != nil {
+		t.Fatalf("runtime.New() unexpected error: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(r.AppConfig()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"telegram_bot_token":"abc","llm_provider":"anthropic","llm_model":"claude-sonnet-5-6","rich_messages":true}`
+	if err := os.WriteFile(r.AppConfig(), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(r)
+	if err != nil {
+		t.Fatalf("Load legacy app.json: %v", err)
+	}
+	if !cfg.RichMessages {
+		t.Fatal("legacy migration in Load dropped rich_messages")
+	}
+}
