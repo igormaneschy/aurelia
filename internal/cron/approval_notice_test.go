@@ -291,7 +291,7 @@ func TestApprovalNoticeTextCarriesNoPromptPathOrConfig(t *testing.T) {
 			t.Fatalf("notice leaks %q: %s", leak, text)
 		}
 	}
-	if !strings.Contains(text, "job-text-1") || !strings.Contains(text, "Revisar") {
+	if !strings.Contains(text, "job-text-1") || !strings.Contains(text, "Revisar") || !strings.Contains(text, "conversa privada") {
 		t.Fatalf("recurring notice lacks the job id or the review path: %s", text)
 	}
 	passed := noticeNow.Add(-time.Hour)
@@ -586,5 +586,231 @@ func TestApprovalNoticeAndActivationCardNeverForSameJob(t *testing.T) {
 	edit("changed-approved")
 	if count("cron_approval_notices") != 1 || count("cron_activation_cards") != 0 {
 		t.Fatalf("approved then edited: notices=%d cards=%d, want 1 and 0", count("cron_approval_notices"), count("cron_activation_cards"))
+	}
+}
+
+// F1: a failed notice insert must not undo the discard of a stale approval.
+func TestApprovalNoticeFailedInsertKeepsDiscardedApprovalRemoved(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f1-discard", t.TempDir()), nil)
+	if _, err := f.store.db.Exec(`UPDATE cron_job_approvals SET policy_hash = ? WHERE job_id = ?`, strings.Repeat("a", 64), f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.Exec(`DROP TABLE cron_approval_notices`); err != nil {
+		t.Fatal(err)
+	}
+	runDueOnce(t, f, noticeNow)
+	if f.grantRows(t) != 0 {
+		t.Fatal("failed notice insert kept the stale approval")
+	}
+	if n := len(f.executionRows(t)); n != 0 {
+		t.Fatalf("stale approval ran %d times", n)
+	}
+	if ok, err := f.store.matchesApproval(ctx, f.reload(t, f.job.ID), f.policy); err != nil || ok {
+		t.Fatalf("removed approval matches the old policy again: ok=%v err=%v", ok, err)
+	}
+}
+
+// F1: the same guarantee for a definitive cwd revoke.
+func TestApprovalNoticeFailedInsertKeepsRevokedApprovalRemoved(t *testing.T) {
+	ctx := context.Background()
+	cwd := t.TempDir()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f1-revoke", cwd), nil)
+	useRealCwdCheck(f)
+	restore := setAside(t, cwd)
+	if _, err := f.store.db.Exec(`DROP TABLE cron_approval_notices`); err != nil {
+		t.Fatal(err)
+	}
+	runDueOnce(t, f, noticeNow)
+	if f.grantRows(t) != 0 {
+		t.Fatal("failed notice insert kept the revoked grant")
+	}
+	if n := len(f.executionRows(t)); n != 0 {
+		t.Fatalf("job ran %d times after revoke", n)
+	}
+	restore()
+	if ok, err := f.store.matchesApproval(ctx, f.reload(t, f.job.ID), f.policy); err != nil || ok {
+		t.Fatalf("revoked approval matches the old policy again: ok=%v err=%v", ok, err)
+	}
+}
+
+// F1 trigger path: if the notice cannot be written, the edit aborts and the old definition keeps its approval.
+func TestApprovalNoticeFailedInsertAbortsDefinitionEdit(t *testing.T) {
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f1-trigger", t.TempDir()), nil)
+	if _, err := f.store.db.Exec(`DROP TABLE cron_approval_notices`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.Exec(`UPDATE cron_jobs SET prompt = 'changed prompt' WHERE id = ?`, f.job.ID); err == nil {
+		t.Fatal("edit succeeded without its notice")
+	}
+	if stored := f.reload(t, f.job.ID); stored.Prompt != "report" {
+		t.Fatalf("aborted edit still changed the prompt to %q", stored.Prompt)
+	}
+	if f.grantRows(t) != 1 {
+		t.Fatal("aborted edit removed the approval of the old definition")
+	}
+}
+
+// F2: opening a database whose cwd backfill edits an approved legacy job must not fail on the notice table.
+func TestApprovalNoticeLegacyCwdBackfillOpensStore(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "cron.db")
+	store, err := NewSQLiteCronStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	job := CronJob{ID: "job-legacy-cwd", OwnerUserID: "123", TargetChatID: 123, ScheduleType: "cron",
+		CronExpr: "0 9 * * *", Prompt: "Set cwd to " + cwd + " and report", Active: true}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.GetJob(ctx, job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetJob() = %v, %v", stored, err)
+	}
+	definition, err := approvalFingerprint(*stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.saveApproval(ctx, job.ID, "123", definition, strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`DROP TABLE cron_approval_notices`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewSQLiteCronStore(path)
+	if err != nil {
+		t.Fatalf("reopen with a legacy empty-cwd job: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	var approvals int
+	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM cron_job_approvals WHERE job_id = ?`, job.ID).Scan(&approvals); err != nil {
+		t.Fatal(err)
+	}
+	if approvals != 0 {
+		t.Fatal("backfill did not run: the legacy job kept its approval, so the test proves nothing")
+	}
+}
+
+// F3: a leftover row must not notify while the job holds an approval (downgrade case).
+func TestApprovalNoticeLeftoverRowWithApprovalIsNotSent(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f3-leftover", t.TempDir()), nil)
+	if _, err := f.store.db.ExecContext(ctx, insertApprovalNoticeSQL, f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	sender := &recordingNoticeSender{}
+	if err := noticeDispatcher(f, sender, &stepClock{now: noticeNow}).PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.notices) != 0 {
+		t.Fatalf("leftover row notified a job that holds an approval: %d", len(sender.notices))
+	}
+}
+
+// F3: a notice queued before a re-approval must not be sent after it.
+func TestApprovalNoticeReapprovalBeforeSendCancelsNotice(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f3-reapprove", t.TempDir()), nil)
+	changePrompt(t, f, "changed prompt")
+	f.job = f.reload(t, f.job.ID)
+	f.approve(t)
+	sender := &recordingNoticeSender{}
+	if err := noticeDispatcher(f, sender, &stepClock{now: noticeNow}).PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.notices) != 0 {
+		t.Fatalf("notice sent after re-approval: %d", len(sender.notices))
+	}
+}
+
+// F3b: an old sent row must not silence a later invalidation.
+func TestApprovalNoticeLaterInvalidationIsNotSilencedByOldSentRow(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f3b-sent", t.TempDir()), nil)
+	if _, err := f.store.db.ExecContext(ctx, insertApprovalNoticeSQL, f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE cron_approval_notices SET sent_at = ? WHERE job_id = ?`, noticeNow, f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	changePrompt(t, f, "changed prompt")
+	sender := &recordingNoticeSender{}
+	if err := noticeDispatcher(f, sender, &stepClock{now: noticeNow}).PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.notices) != 1 {
+		t.Fatalf("later invalidation notices = %d, want 1", len(sender.notices))
+	}
+}
+
+// F4: deleting the job removes its notice, as it removes its approval.
+func TestApprovalNoticeRemovedWithItsJob(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f4-delete", t.TempDir()), nil)
+	if _, err := f.store.db.ExecContext(ctx, insertApprovalNoticeSQL, f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.ExecContext(ctx, `DELETE FROM cron_jobs WHERE id = ?`, f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := noticeRows(t, f); n != 0 {
+		t.Fatalf("notice rows after job delete = %d, want 0", n)
+	}
+}
+
+type cancellingNoticeSender struct {
+	cancel context.CancelFunc
+	sent   int
+}
+
+func (s *cancellingNoticeSender) SendApprovalNotice(_ context.Context, _ ApprovalNotice) error {
+	s.sent++
+	s.cancel()
+	return nil
+}
+
+// F6: a successful send is recorded even when the poll is cancelled during the send.
+func TestApprovalNoticeSentStateSurvivesCancelledPoll(t *testing.T) {
+	f := newApprovedCwdFixture(t, dueRecurringJob("job-f6-cancel", t.TempDir()), nil)
+	changePrompt(t, f, "changed prompt")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sender := &cancellingNoticeSender{cancel: cancel}
+	d := noticeDispatcher(f, sender, &stepClock{now: noticeNow})
+	if err := d.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if sender.sent != 1 {
+		t.Fatalf("notice re-sent after a successful send: %d", sender.sent)
+	}
+}
+
+// F9: a database error in the verify hook defers the occurrence; a once job stays active.
+func TestApprovalNoticeVerifyDatabaseErrorDefersOnceJob(t *testing.T) {
+	far := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	due := noticeNow.Add(-time.Minute)
+	job := CronJob{ID: "job-f9-once", Cwd: t.TempDir(), ScheduleType: "once", RunAt: &far, Prompt: "report", NextRunAt: &due}
+	f := newApprovedCwdFixture(t, job, nil)
+	if _, err := f.store.db.Exec(`UPDATE cron_job_approvals SET policy_hash = ? WHERE job_id = ?`, strings.Repeat("a", 64), f.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.Exec(`CREATE TRIGGER fail_approval_discard BEFORE DELETE ON cron_job_approvals BEGIN SELECT RAISE(ABORT, 'simulated database failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	runDueOnce(t, f, noticeNow)
+	if n := len(f.executionRows(t)); n != 0 {
+		t.Fatalf("occurrence ran %d times after a database error", n)
+	}
+	stored := f.reload(t, f.job.ID)
+	if !stored.Active || stored.NextRunAt == nil || !stored.NextRunAt.Equal(due) {
+		t.Fatalf("database error consumed the once job: active=%v next=%v", stored.Active, stored.NextRunAt)
 	}
 }

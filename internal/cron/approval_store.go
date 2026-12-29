@@ -134,14 +134,7 @@ func (s *SQLiteCronStore) discardMismatchedApproval(ctx context.Context, job Cro
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin discard for job %q: %w", job.ID, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	// The delete matches only the current definition with another policy, so it never removes a
-	// concurrently saved approval for the current policy; no revision guard is needed.
-	result, err := tx.ExecContext(ctx, `DELETE FROM cron_job_approvals
+	result, err := s.db.ExecContext(ctx, `DELETE FROM cron_job_approvals
 		WHERE job_id = ? AND owner_user_id = ? AND definition_hash = ? AND policy_hash <> ?`,
 		job.ID, job.OwnerUserID, definitionHash, policyHash)
 	if err != nil {
@@ -152,11 +145,9 @@ func (s *SQLiteCronStore) discardMismatchedApproval(ctx context.Context, job Cro
 		return fmt.Errorf("verify discard for job %q: %w", job.ID, err)
 	}
 	if n > 0 {
-		if _, err := tx.ExecContext(ctx, insertApprovalNoticeSQL, job.ID); err != nil {
-			return fmt.Errorf("queue approval notice for job %q: %w", job.ID, err)
-		}
+		s.queueApprovalNotice(ctx, job.ID)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *SQLiteCronStore) revokeApproval(ctx context.Context, jobID, owner string) error {

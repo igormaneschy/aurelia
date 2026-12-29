@@ -3,23 +3,37 @@ package cron
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
-// cron_approval_notices holds one row per outstanding approval invalidation. Only the statements
-// here and in the approval paths write it, so a notice never touches approvals or revisions.
+// cron_approval_notices holds one row per outstanding approval invalidation. The row is written only
+// after an approval was removed, and never inside the removal's transaction: a failed write loses the
+// notice but keeps the removal (see queueApprovalNotice).
 
-// insertApprovalNoticeSQL queues a notice; an existing row is the same outstanding invalidation.
+// insertApprovalNoticeSQL queues a notice. An existing row that was already sent belongs to an earlier
+// invalidation, so it is re-armed; a pending row keeps its attempts.
 const insertApprovalNoticeSQL = `INSERT INTO cron_approval_notices (job_id, created_at)
-	VALUES (?, CURRENT_TIMESTAMP) ON CONFLICT(job_id) DO NOTHING`
+	VALUES (?, CURRENT_TIMESTAMP) ON CONFLICT(job_id) DO UPDATE SET created_at = excluded.created_at,
+	sent_at = NULL, attempts = 0, next_attempt_at = NULL
+	WHERE cron_approval_notices.sent_at IS NOT NULL`
 
-// ListDueApprovalNotices returns unsent notices whose job is active and due now, and whose backoff
-// has elapsed. The filter matches the scheduler's due query, so inactive jobs cannot crowd out others.
+// queueApprovalNotice runs after an approval removal has committed. A failure is logged and dropped:
+// the removal stands, so a stale approval can never survive to match again.
+func (s *SQLiteCronStore) queueApprovalNotice(ctx context.Context, jobID string) {
+	if _, err := s.db.ExecContext(ctx, insertApprovalNoticeSQL, jobID); err != nil {
+		slog.Error("approval notice not queued after approval removal", "job_id", jobID, "error", err)
+	}
+}
+
+// ListDueApprovalNotices returns unsent notices whose job is active and due now, whose backoff has
+// elapsed, and which hold no approval (a leftover row must not notify a job that can run).
 func (s *SQLiteCronStore) ListDueApprovalNotices(ctx context.Context, now time.Time, limit int) ([]ApprovalNoticeDue, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT n.job_id, n.attempts FROM cron_approval_notices n
 		JOIN cron_jobs j ON j.id = n.job_id
 		WHERE n.sent_at IS NULL AND (n.next_attempt_at IS NULL OR n.next_attempt_at <= ?)
 		AND j.active = 1 AND j.next_run_at IS NOT NULL AND j.next_run_at <= ?
+		AND NOT EXISTS (SELECT 1 FROM cron_job_approvals a WHERE a.job_id = n.job_id)
 		ORDER BY n.created_at, n.job_id LIMIT ?`, now.UTC(), now.UTC(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list due approval notices: %w", err)

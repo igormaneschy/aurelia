@@ -53,6 +53,13 @@ func (s *SQLiteCronStore) initialize() error {
 		version INTEGER PRIMARY KEY
 	);
 
+	CREATE TABLE IF NOT EXISTS cron_approval_notices (
+		job_id TEXT PRIMARY KEY,
+		created_at DATETIME NOT NULL,
+		sent_at DATETIME,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at DATETIME
+	);
 	CREATE TABLE IF NOT EXISTS cron_executions (
 		id TEXT PRIMARY KEY,
 		job_id TEXT NOT NULL,

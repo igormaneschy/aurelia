@@ -20,6 +20,9 @@ const (
 	approvalNoticeSendTimeout   = 10 * time.Second
 )
 
+// approvalNoticeMarkTimeout bounds the write that records a successful send.
+const approvalNoticeMarkTimeout = 5 * time.Second
+
 // ApprovalNotice is one message for a job owner: no prompt, cwd, MCP configuration or error.
 type ApprovalNotice struct {
 	JobID    string
@@ -129,8 +132,13 @@ func (d *ApprovalNoticeDispatcher) deliver(ctx context.Context, due ApprovalNoti
 	d.markSent(ctx, job.ID, now)
 }
 
+// markSent records a successful send on a context detached from the poll's cancellation, so a
+// shutdown during the send still records it. Delivery is at least once: a success that arrives after
+// the timeout can be sent again.
 func (d *ApprovalNoticeDispatcher) markSent(ctx context.Context, jobID string, now time.Time) {
-	if err := d.store.MarkApprovalNoticeSent(ctx, jobID, now); err != nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalNoticeMarkTimeout)
+	defer cancel()
+	if err := d.store.MarkApprovalNoticeSent(saveCtx, jobID, now); err != nil {
 		slog.Error("mark approval notice sent failed", "job_id", jobID, "error", err)
 	}
 }
@@ -166,5 +174,5 @@ func approvalNoticeText(job CronJob, now time.Time) string {
 	if oneShotRunAtReached(job, now) {
 		return fmt.Sprintf("Aurelia não executou o job %s: a aprovação dele deixou de valer e o horário único já passou, então ele não pode ser ativado de novo. Crie outro agendamento com /cron once.", job.ID)
 	}
-	return fmt.Sprintf("Aurelia não executou o job %s: a aprovação dele deixou de valer. Para revisar e ativar de novo, abra /cron, escolha o job e toque em Revisar.", job.ID)
+	return fmt.Sprintf("Aurelia não executou o job %s: a aprovação dele deixou de valer. Para revisar, abra /cron na conversa privada comigo, escolha o job e toque em Revisar.", job.ID)
 }
