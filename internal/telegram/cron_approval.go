@@ -47,12 +47,12 @@ func formatCronApproval(review *cron.ApprovalReview) (string, error) {
 	if review.AllowMemoryAdmin {
 		memoryAdmin = "sim"
 	}
-	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. O bridge adiciona as ferramentas web code_search, fetch_content e get_search_content quando não forem negadas; elas acessam a rede. Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas. Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
+	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n%s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas. Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
 		job.ID, job.OwnerUserID, destination, job.ScheduleType, schedule,
 		job.Timezone, job.AgentName, model, provider, review.Security.Cwd, prompt, review.Security.Profile,
 		review.Security.Mode, strings.Join(review.AllowedTools, ", "), strings.Join(review.DeniedTools, ", "),
 		mcpServers, memoryAdmin,
-		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "))
+		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "), webAccessLine(review))
 	if len(text) > 3500 || containsHiddenReviewCharacters(text) {
 		return "", fmt.Errorf("cron job cannot be displayed in full for approval")
 	}
@@ -139,4 +139,40 @@ func (bc *BotController) handleCronApproval(c telebot.Context) error {
 		return c.Send("Revisão expirada ou alterada. Revise o job novamente.")
 	}
 	return c.Edit("Agendamento aprovado. Ele executará conforme o agendamento e as permissões revisadas.")
+}
+
+// webAccessLine states what the job can reach on the network. The bridge adds its web utility tools
+// to every allowlist unless they are denied, so a name is available when it is not denied. An MCP
+// grant or Bash reaches the network whatever the web tools are, so the line names them when granted.
+func webAccessLine(review *cron.ApprovalReview) string {
+	denied := make(map[string]bool, len(review.DeniedTools))
+	for _, name := range review.DeniedTools {
+		denied[name] = true
+	}
+	var web []string
+	bash := false
+	for _, name := range review.AllowedTools {
+		if strings.HasPrefix(name, "Web") {
+			web = append(web, name)
+		}
+		if name == "Bash" {
+			bash = true
+		}
+	}
+	for _, name := range cron.WebToolNames {
+		if !denied[name] {
+			web = append(web, name)
+		}
+	}
+	line := "Rede: nenhuma ferramenta web disponível."
+	if len(web) > 0 {
+		line = "Rede: ferramentas web disponíveis " + strings.Join(web, ", ") + "; elas acessam a rede."
+	}
+	if len(review.MCPServers) > 0 {
+		line += " Servidores MCP concedidos podem acessar a rede."
+	}
+	if bash {
+		line += " Bash pode acessar a rede."
+	}
+	return line
 }

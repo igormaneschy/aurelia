@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redactSDKError, SESSION_RESUME_MISSING, SessionResumeMissingError, productionSessionManagerDeps, resolveSessionManagerWith, StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
 import type { GetSessionStatsRequestLifecycle } from "./index.ts";
+import { createQueryRequest } from "./query.ts";
 interface FakeSession {
   id: string;
 }
@@ -689,3 +690,113 @@ function registerSerializerCases(): void {
   it("keeps reused stream budget owned by successor", keepsReusedStreamBudgetOwnedBySuccessor);
 }
 describe("PI session creation serializer", registerSerializerCases);
+
+// Session file paths in bridge log lines: only the file name may reach stderr.
+function captureStderrSync(run: () => void): string {
+  const original = process.stderr.write;
+  let out = "";
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    out += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    run();
+  } finally {
+    process.stderr.write = original;
+  }
+  return out;
+}
+
+describe("session paths in bridge log lines", () => {
+  it("the production log sink keeps only the session file name of raw SDK errors", () => {
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(
+      "get-session-stats error: rid=r1 ENOENT: open '/private/agent-home/sessions/abc.jsonl'",
+    ));
+    assert.match(line, /abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+
+  it("an unmatched implicit resume logs only the session file name", async () => {
+    const deps = {
+      ...productionSessionManagerDeps(),
+      existsSync: () => false,
+      listAll: async () => [],
+      create: (): never => {
+        throw new Error("create stubbed in test");
+      },
+    };
+    let line = "";
+    const original = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      line += String(chunk);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await resolveSessionManagerWith(deps, { continue: true, cwd: "/tmp" }, "/private/agent-home/sessions/abc.jsonl")
+        .catch(() => undefined);
+    } finally {
+      process.stderr.write = original;
+    }
+    assert.match(line, /session not found for resume=abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+});
+
+// The sink reduces session paths to file names. Each case is the exact message after the
+// "[bridge] " prefix.
+describe("session file names in the bridge log sink", () => {
+  const cases: Array<[string, string]> = [
+    ["resume=/d/x.jsonl", "resume=x.jsonl"],
+    ["file=/d/x.jsonl", "file=x.jsonl"],
+    ["/home/a=b/s/x.jsonl", "x.jsonl"],
+    ["resume=/home/a=b/s/x.jsonl", "resume=x.jsonl"],
+    ["resume=none", "resume=none"],
+    ['load "/home/my dir/s/x.jsonl" now', 'load "x.jsonl" now'],
+  ];
+  for (const [input, expected] of cases) {
+    it(`logs ${JSON.stringify(input)} as ${JSON.stringify(expected)}`, () => {
+      const line = captureStderrSync(() => productionSessionManagerDeps().log?.(input));
+      assert.equal(line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd(), expected);
+    });
+  }
+
+  it("keeps only the file name of a session path at the start of a 1 MB line, and stays bounded", () => {
+    const hostile = "/private/agent-home/sessions/x.jsonl " + "word a=b/c ".repeat(100_000);
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(hostile));
+    const message = line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd();
+    assert.ok(message.startsWith("x.jsonl word a=b/c"), "file name must lead the logged message");
+    assert.doesNotMatch(message, /private\/agent-home/);
+    assert.ok(message.length <= 2048, "message is " + message.length + " characters, over the bridge cap");
+  });
+
+  it("leaves a long token of path separators unchanged", () => {
+    const long = "/a".repeat(200_000);
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(long));
+    const message = line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd();
+    assert.ok(message.length >= 1000 && message.length <= 2048, "message is " + message.length + " characters");
+    assert.equal(message, long.slice(0, message.length), "logged message must be an unchanged prefix of the input");
+  });
+});
+
+describe("query start log line", () => {
+  it("names only the resume file, through the injected production sink", () => {
+    // Only the five deps createQueryRequest calls are stubbed; log is the production sink,
+    // the same function index.ts injects into the query runtime.
+    const deps = {
+      log: productionSessionManagerDeps().log,
+      chatKey: () => "chat-key",
+      emit: () => undefined,
+      createRequestLifecycle: () => ({}),
+      createToolDurationTracker: () => ({}),
+    } as unknown as Parameters<typeof createQueryRequest>[1];
+    const req = {
+      request_id: "r1",
+      options: { resume: "/private/agent-home/sessions/abc.jsonl" },
+    } as unknown as Parameters<typeof createQueryRequest>[0];
+    const line = captureStderrSync(() => {
+      createQueryRequest(req, deps);
+    });
+    assert.match(line, /query start — rid=r1 .*resume=abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+});

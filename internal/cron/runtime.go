@@ -526,6 +526,11 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	if err := applyCronCapabilityGrant(&opts, job, r.mcpConfigPath); err != nil {
 		return bridge.Request{}, err
 	}
+	// The grant can empty the list (for example an observe agent with no matching tool). An
+	// absent allowlist would reach the bridge as every built-in tool except the denied ones.
+	if len(opts.AllowedTools) == 0 {
+		return bridge.Request{}, fmt.Errorf("cron job %s has no granted tool after the agent profile; refusing an empty allowlist", job.ID)
+	}
 
 	return bridge.Request{
 		Command:  "query",

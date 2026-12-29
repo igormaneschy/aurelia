@@ -8,6 +8,7 @@ import (
 	"log"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -787,19 +788,23 @@ func needsWriteTools(pp *profiles.PromptProfile) bool {
 
 var chatModeDisallowedTools = []string{"Read", "Write", "Edit", "Bash", "Glob", "Grep", "LS", "List"}
 
+// appendUniqueTools returns existing plus the additions not already present. It
+// copies existing first, so a caller's slice (a profile's deny-list, for example)
+// is never written, even through spare capacity.
 func appendUniqueTools(existing []string, additions ...string) []string {
 	seen := make(map[string]struct{}, len(existing)+len(additions))
 	for _, tool := range existing {
 		seen[tool] = struct{}{}
 	}
+	out := slices.Clone(existing)
 	for _, tool := range additions {
 		if _, ok := seen[tool]; ok {
 			continue
 		}
-		existing = append(existing, tool)
+		out = append(out, tool)
 		seen[tool] = struct{}{}
 	}
-	return existing
+	return out
 }
 
 // executeAsync runs bridge execution with typing/progress reporting.

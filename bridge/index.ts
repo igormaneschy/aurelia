@@ -1093,15 +1093,18 @@ export function redactSDKError(msg: string): string {
     .replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
 }
 
+// redactedLog is the bridge's injected log sink (query runtime and session manager),
+// so every message reaches stderr with secrets redacted and session files reduced to
+// their names, including raw SDK errors that carry a full session path.
 function redactedLog(msg: string): void {
-  log(redactSDKError(msg));
+  log(baseNameSessionPaths(redactSDKError(msg)));
 }
 
-/** Base names of session paths. A quoted path may hold spaces: each quote type excludes only itself, and the quote must precede "/". Known limit: unquoted paths with spaces, and mismatched quotes, keep a first fragment. Call on redacted text. */
+/** Base names of session paths. A quoted path may hold spaces: each quote type excludes only itself, and the quote must precede "/". A path glued to a key (resume=/dir/x.jsonl) keeps the key. Known limit: unquoted paths with spaces, and mismatched quotes, keep a first fragment. Call on redacted text. */
 function baseNameSessionPaths(msg: string): string {
   return msg
     .replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m: string) => `${m[0]}${m.slice(1, -1).split("/").pop()}${m[0]}`)
-    .replace(/(?<![^\s"'`])[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1");
+    .replace(/(?<![^\s"'`])((?:[\w-]+=)?)[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1$2");
 }
 
 // Detect billing/credit errors from the PI SDK so we can surface clear messages
@@ -1224,6 +1227,15 @@ const EXTENSION_UTILITY_TOOLS: readonly string[] = [
 
 export interface RegisteredToolSession {
   getAllTools(): Array<{ name: string }>;
+}
+
+// An enabled security context with no granted tool gets an empty list. An absent list would
+// reach the PI SDK as SDK defaults (built-ins, Bash and Write included), and utility tools are
+// not merged into an empty list, so mcp stays out too. SDK: tools: [] allows nothing (dist/core
+// sdk.js allowedToolNames, agent-session.js _isAllowedTool).
+export function sessionToolAllowlist(opts: RequestOptions | undefined): string[] | undefined {
+  if (opts?.security?.enabled && !opts.allowed_tools?.length) return [];
+  return translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
 }
 
 // Extension tools (pi-web-access, pi-mcp-adapter, ai-memory) register
@@ -2766,7 +2778,7 @@ async function createPiSessionInner(opts: RequestOptions | undefined) {
   // PI SDK fall back to its default discovery — built-ins plus all
   // extension-registered tools. See EXTENSION_UTILITY_TOOLS above for
   // the exact membership.
-  const effectiveTools = translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
+  const effectiveTools = sessionToolAllowlist(opts);
 
   return createAgentSession({
     cwd,

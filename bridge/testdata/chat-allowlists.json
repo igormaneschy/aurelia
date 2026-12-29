@@ -1,0 +1,109 @@
+[
+  {
+    "name": "no profile, bot root set",
+    "allowed_tools": [
+      "WebSearch",
+      "WebSearchPremium",
+      "WebFetch",
+      "memory_query",
+      "memory_read_page",
+      "memory_recent",
+      "memory_status",
+      "memory_briefing",
+      "memory_explore",
+      "memory_read_session_observations",
+      "memory_write_page",
+      "memory_feedback",
+      "memory_handoff_begin",
+      "memory_handoff_accept",
+      "memory_handoff_cancel",
+      "mcpScript"
+    ],
+    "disallowed_tools": [
+      "Read",
+      "Write",
+      "Edit",
+      "Bash",
+      "Glob",
+      "Grep",
+      "LS",
+      "List"
+    ],
+    "profile": "execute_safe",
+    "security_enabled": true
+  },
+  {
+    "name": "no profile, bot root empty",
+    "allowed_tools": [
+      "memory_query",
+      "memory_read_page",
+      "memory_recent",
+      "memory_status",
+      "memory_briefing",
+      "memory_explore",
+      "memory_read_session_observations"
+    ],
+    "disallowed_tools": [
+      "Read",
+      "Write",
+      "Edit",
+      "Bash",
+      "Glob",
+      "Grep",
+      "LS",
+      "List"
+    ],
+    "profile": "read_only",
+    "security_enabled": true
+  },
+  {
+    "name": "no profile, with cwd",
+    "allowed_tools": [
+      "Read",
+      "Write",
+      "Edit",
+      "Bash",
+      "Grep",
+      "Glob",
+      "LS",
+      "WebSearch",
+      "WebSearchPremium",
+      "WebFetch",
+      "memory_query",
+      "memory_read_page",
+      "memory_recent",
+      "memory_status",
+      "memory_briefing",
+      "memory_explore",
+      "memory_read_session_observations",
+      "memory_write_page",
+      "memory_feedback",
+      "memory_handoff_begin",
+      "memory_handoff_accept",
+      "memory_handoff_cancel",
+      "mcpScript"
+    ],
+    "profile": "execute_safe",
+    "security_enabled": true
+  },
+  {
+    "name": "observe, bot root set",
+    "disallowed_tools": [
+      "Read",
+      "Write",
+      "Edit",
+      "Bash",
+      "Glob",
+      "Grep",
+      "LS",
+      "List"
+    ],
+    "profile": "observe",
+    "security_enabled": true
+  },
+  {
+    "name": "observe, with cwd",
+    "profile": "observe",
+    "security_enabled": true
+  }
+]

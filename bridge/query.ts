@@ -152,7 +152,7 @@ interface QueryRequest {
   events: QueryEventMonitor | undefined;
 }
 
-function createQueryRequest(req: Request, deps: QueryRuntimeDeps): QueryRequest {
+export function createQueryRequest(req: Request, deps: QueryRuntimeDeps): QueryRequest {
   const opts = req.options;
   const reqId = req.request_id || "";
   const chatID = opts?.chat_id || opts?.security?.chat_id || 0;
