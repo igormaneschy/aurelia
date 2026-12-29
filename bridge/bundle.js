@@ -2217,6 +2217,10 @@ var EXTENSION_UTILITY_TOOLS = [
   "fetch_content",
   "get_search_content"
 ];
+function sessionToolAllowlist(opts) {
+  if (opts?.security?.enabled && !opts.allowed_tools?.length) return [];
+  return translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
+}
 async function waitForRegisteredTools(session, expected, timeoutMs = 5e3, pollMs = 50) {
   if (expected.length === 0) {
     return session.getAllTools().map((tool) => tool.name).sort();
@@ -3258,7 +3262,7 @@ async function createPiSessionInner(opts) {
   });
   await resourceLoader.reload();
   const sessionManager = await resolveSessionManager(opts);
-  const effectiveTools = translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
+  const effectiveTools = sessionToolAllowlist(opts);
   return createAgentSession({
     cwd,
     agentDir,
@@ -4287,6 +4291,7 @@ export {
   resolveSessionManagerWith,
   sanitizeBridgeText,
   serializeOutEvent,
+  sessionToolAllowlist,
   setPiSessionFactoryForTests,
   signalGetSessionStatsCancel,
   snapshotSessionUsage,

@@ -1233,6 +1233,15 @@ export interface RegisteredToolSession {
 // asynchronously after bindExtensions. Wait briefly for the allowed subset
 // before the first turn so the model's tool list is not built from a partial
 // registry. Missing tools are logged but do not fail the request.
+// An enabled security context with no granted tool gets an empty list. An absent list would
+// reach the PI SDK as SDK defaults (built-ins, Bash and Write included), and utility tools are
+// not merged into an empty list, so mcp stays out too. SDK: tools: [] allows nothing (dist/core
+// sdk.js allowedToolNames, agent-session.js _isAllowedTool).
+export function sessionToolAllowlist(opts: RequestOptions | undefined): string[] | undefined {
+  if (opts?.security?.enabled && !opts.allowed_tools?.length) return [];
+  return translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
+}
+
 export async function waitForRegisteredTools(
   session: RegisteredToolSession,
   expected: readonly string[],
@@ -2769,7 +2778,7 @@ async function createPiSessionInner(opts: RequestOptions | undefined) {
   // PI SDK fall back to its default discovery — built-ins plus all
   // extension-registered tools. See EXTENSION_UTILITY_TOOLS above for
   // the exact membership.
-  const effectiveTools = translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
+  const effectiveTools = sessionToolAllowlist(opts);
 
   return createAgentSession({
     cwd,
