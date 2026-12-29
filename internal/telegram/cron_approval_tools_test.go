@@ -28,3 +28,23 @@ func TestFormatCronApprovalListsEachGrantedTool(t *testing.T) {
 		t.Fatalf("card claims any tool for a per-tool grant:\n%s", text)
 	}
 }
+
+func TestCronApprovalWarningIsChosenBeforeFormatting(t *testing.T) {
+	review := &cron.ApprovalReview{
+		Job:           cron.CronJob{ID: "job-quote", OwnerUserID: "42", Prompt: "cite: " + mcpWarningWhole},
+		AllowedTools:  []string{"mcp"},
+		MCPServers:    []string{"google"},
+		MCPTools:      map[string][]string{"google": {"calendar_list_events"}},
+		MCPConfigHash: strings.Repeat("a", 64),
+	}
+	text, err := formatCronApproval(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(text, mcpWarningTools); n != 1 {
+		t.Fatalf("tool-grant warning appears %d times, want 1:\n%s", n, text)
+	}
+	if !strings.Contains(text, "cite: "+mcpWarningWhole) {
+		t.Fatalf("quoted prompt sentence altered:\n%s", text)
+	}
+}

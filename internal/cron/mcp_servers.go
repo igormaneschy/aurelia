@@ -17,6 +17,21 @@ var mcpServerGrantPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // match it exactly, so separators, wildcards and whitespace are not admitted.
 var mcpToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
+// mcpShortSuffixPattern is the adapter's "short" prefix rule: a trailing "mcp" is dropped.
+var mcpShortSuffixPattern = regexp.MustCompile(`(?i)-?mcp$`)
+
+// maxMCPToolGrantLength keeps tool names under the adapter's 64-character display
+// limit, where longer names are cut and suffixed with a hash.
+const maxMCPToolGrantLength = 63
+
+// reservedMCPNames are Object.prototype keys. A server with such a name could be
+// looked up through the prototype chain, so the name is refused everywhere.
+var reservedMCPNames = map[string]bool{
+	"__proto__": true, "constructor": true, "prototype": true, "toString": true, "valueOf": true,
+	"hasOwnProperty": true, "isPrototypeOf": true, "propertyIsEnumerable": true, "toLocaleString": true,
+	"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
+}
+
 // NormalizeMCPServers exposes the grant normalization used by service and
 // scheduled-agent registration.
 func NormalizeMCPServers(servers []string) ([]string, error) {
@@ -71,14 +86,64 @@ func validateMCPGrantEntry(entry string) error {
 		if strings.ContainsAny(entry, " \t\r\n,") {
 			return fmt.Errorf("invalid MCP server name %q", entry)
 		}
+		if reservedMCPNames[entry] {
+			return fmt.Errorf("MCP server name %q is reserved", entry)
+		}
 		return nil
 	}
 	server, tool, _ := strings.Cut(entry, "/")
-	if !mcpServerGrantPattern.MatchString(server) {
-		return fmt.Errorf("invalid MCP tool grant %q: server part must be letters, digits, '_' or '-'", entry)
+	if !mcpServerGrantPattern.MatchString(server) || reservedMCPNames[server] {
+		return fmt.Errorf("invalid MCP tool grant %q: server part must be letters, digits, '_' or '-' and not a reserved name", entry)
 	}
 	if !mcpToolNamePattern.MatchString(tool) {
 		return fmt.Errorf("invalid MCP tool grant %q: tool part must be letters, digits, '_', '.' or '-', with one slash", entry)
+	}
+	if len(tool) > maxMCPToolGrantLength {
+		return fmt.Errorf("invalid MCP tool grant %q: tool part is longer than %d characters", entry, maxMCPToolGrantLength)
+	}
+	if prefix, ok := displayPrefixOf(server, tool); ok {
+		return fmt.Errorf("invalid MCP tool grant %q: tool part starts with %q, the display prefix of server %q; the adapter can resolve that name to another tool. Grant the tool by its name without the prefix", entry, prefix+"_", server)
+	}
+	return nil
+}
+
+// displayPrefixOf reports the adapter's display prefix of server that tool starts with.
+// The prefix modes derivable from the server name are "server" (server name), "short"
+// (name without a trailing mcp) and "mcp" ("mcp__" + server name). The "none" mode and
+// a custom toolPrefix are outside this check; see the limits in the design.
+func displayPrefixOf(server, tool string) (string, bool) {
+	short := mcpShortSuffixPattern.ReplaceAllString(server, "")
+	if short == "" {
+		short = "mcp"
+	}
+	for _, prefix := range []string{server, short, "mcp__" + server} {
+		if strings.HasPrefix(tool, prefix+"_") {
+			return prefix, true
+		}
+	}
+	return "", false
+}
+
+// normalizeJobMCPGrant normalizes a job's grant and applies the job-level rule that
+// memory admin cannot be combined with per-tool grants.
+func normalizeJobMCPGrant(job CronJob) ([]string, error) {
+	servers, err := normalizeMCPServers(job.MCPServers)
+	if err != nil {
+		return nil, err
+	}
+	job.MCPServers = servers
+	if err := checkToolGrantMemoryAdmin(job); err != nil {
+		return nil, err
+	}
+	return servers, nil
+}
+
+// checkToolGrantMemoryAdmin refuses memory admin on a job with per-tool grants. Such a job
+// runs only the mcp gateway, so the flag would have no effect and the card would show an
+// admin right the job cannot use.
+func checkToolGrantMemoryAdmin(job CronJob) error {
+	if job.AllowMemoryAdmin && mcpGrantTools(job.MCPServers) != nil {
+		return fmt.Errorf("--allow-memory-admin cannot be combined with a per-tool MCP grant: the job runs only the mcp gateway")
 	}
 	return nil
 }

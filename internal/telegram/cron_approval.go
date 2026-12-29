@@ -44,13 +44,12 @@ func formatCronApproval(review *cron.ApprovalReview) (string, error) {
 	if review.AllowMemoryAdmin {
 		memoryAdmin = "sim"
 	}
-	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n%s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas. Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
+	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n%s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. %s Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
 		job.ID, job.OwnerUserID, destination, job.ScheduleType, schedule,
 		job.Timezone, job.AgentName, model, provider, review.Security.Cwd, prompt, review.Security.Profile,
 		review.Security.Mode, strings.Join(review.AllowedTools, ", "), strings.Join(review.DeniedTools, ", "),
 		mcpServers, memoryAdmin,
-		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "), webAccessLine(review))
-	text = strings.Replace(text, mcpWarningWhole, mcpWarning(review), 1)
+		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "), webAccessLine(review), mcpWarning(review))
 	if len(text) > 3500 || containsHiddenReviewCharacters(text) {
 		return "", fmt.Errorf("cron job cannot be displayed in full for approval")
 	}

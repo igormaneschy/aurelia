@@ -55,6 +55,9 @@ func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfi
 		if containsToolName(opts.DisallowedTools, "mcp") {
 			return fmt.Errorf("job requests MCP servers but the agent disallows the mcp proxy")
 		}
+		if err := checkToolGrantMemoryAdmin(job); err != nil {
+			return err
+		}
 		available, err := loadMCPConfig(mcpConfigPath)
 		if err != nil {
 			return fmt.Errorf("load MCP configuration: %w", err)
