@@ -5,7 +5,7 @@ Todas as tarefas estão abertas: change apenas planejada, sem implementação ap
 ## 1. Amostras e escolha (gate antes do código)
 
 - [ ] 1.1 Gerar duas amostras pt-BR (`microsoft/mai-voice-2.1-flash` e `hexgrad/kokoro-82m`) com um texto fixo de três parágrafos, fora do repositório, e enviar a Igor para escolha — Done: dois MP3 ouvidos e escolha registrada no design — Verify: `ffprobe` nos dois arquivos (se disponível) e aprovação escrita de Igor.
-- [ ] 1.2 Confirmar na documentação pública do OpenRouter o endpoint `POST /api/v1/audio/speech`, o formato de saída e o preço — Done: fonte e data citadas no design; o que não for confirmado fica marcado como não verificado — Verify: leitura da documentação, sem chave.
+- [ ] 1.2 Confirmar a unidade de preço (caractere ou token), a qualidade de cada voz e o endpoint `POST /api/v1/audio/speech`. A listagem pública já confirma os dois modelos e as vozes (29/12/2026); o restante fica não verificado até esta tarefa — Done: fonte e data no design — Verify: documentação do OpenRouter e amostra ouvida.
 - [ ] 1.3 Confirmar, no módulo `gopkg.in/telebot.v3@v3.3.8` em cache, o tipo de mensagem de voz e os formatos aceitos pela Bot API — Done: referência de arquivo e linha no design — Verify: `grep -n "type Voice" "$(go env GOMODCACHE)/gopkg.in/telebot.v3@v3.3.8/media.go"`.
 
 ## 2. Pacote `pkg/tts`

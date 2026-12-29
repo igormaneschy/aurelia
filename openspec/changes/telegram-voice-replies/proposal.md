@@ -7,7 +7,10 @@ Igor decidiu que o Aurelia deve responder em voz, em português do Brasil (pt-BR
 - Resposta em áudio **só por pedido**: comando `/voz` ou pedido explícito na mensagem. *Padrão sugerido, a confirmar.*
 - O áudio **acompanha** o texto. O texto é enviado primeiro e continua sendo a resposta canônica.
 - Falha de voz nunca bloqueia nem atrasa o texto, e não altera o estado de entrega do texto (`pipeline.DeliveryResult`).
-- Interface própria de síntese em `pkg/tts/`, ao lado de `pkg/stt/`, com um adaptador OpenRouter. Candidatos, **não testados nem ouvidos**: `microsoft/mai-voice-2.1-flash` (vozes pt-BR, preço listado de US$ 15 por milhão de caracteres, segundo a nota de handoff) e `hexgrad/kokoro-82m` (mais barato). A escolha entre eles é a primeira tarefa.
+- Interface própria de síntese em `pkg/tts/`, ao lado de `pkg/stt/`, com um adaptador OpenRouter. A listagem pública `https://openrouter.ai/api/v1/models?output_modalities=speech` (sem chave, consultada em 29/12/2026) lista os dois modelos, com 56 modelos de fala no total:
+  - `microsoft/mai-voice-2.1-flash`: preço de entrada `0.000015`; vozes pt-BR `pt-BR-Caio`, `pt-BR-Grant`, `pt-BR-Harper`, `pt-BR-Luana`, `pt-BR-Pedro` e `pt-BR-Rafael`.
+  - `hexgrad/kokoro-82m`: preço de entrada `0.00000099`; vozes `pf_dora`, `pm_alex` e `pm_santa`.
+  - A listagem não diz a unidade do preço (caractere ou token) nem a qualidade das vozes. Esses pontos, e o endpoint `POST /api/v1/audio/speech`, **não verificados**. A escolha entre os modelos é a primeira tarefa.
 - Texto sai redigido (segredos removidos antes de qualquer truncamento), sem código, tabelas nem URLs, com limites de caracteres, tempo e bytes.
 - Validação do conteúdo MP3 antes do envio. Sem reenvio automático após entrega incerta.
 - **Nota de privacidade:** o texto da resposta passa a ser enviado também a um provedor de síntese externo.
