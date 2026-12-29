@@ -105,13 +105,44 @@ func probeUpgrade(t *testing.T, previous, prevPI, prevProto string) {
 	dir := t.TempDir()
 	installManifest(t, dir, previous)
 	assertInstalled(t, dir, prevPI, prevProto)
-	writePreviousBuild(t, dir, previous)
+	previousHash := writePreviousBuild(t, dir, previous)
 	if _, err := EnsureBridge(dir, nil); err != nil {
 		t.Fatalf("upgrade EnsureBridge: %v", err)
 	}
 	assertInstalled(t, dir, piSDKVersion, "7.6.6")
+	assertBundleRebuilt(t, dir)
+	assertSourceHashChanged(t, dir, previousHash)
+}
+
+// assertBundleRebuilt fails if bundle.js still holds the previous placeholder
+// or lacks the createRequire banner that the generated bundle carries.
+func assertBundleRebuilt(t *testing.T, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "bundle.js"))
+	if err != nil {
+		t.Fatalf("read bundle.js: %v", err)
+	}
+	if string(raw) == previousBundleMarker {
+		t.Fatal("bundle.js still holds the previous placeholder")
+	}
+	if !strings.Contains(string(raw), "createRequire") {
+		t.Fatal("bundle.js does not carry the createRequire banner of the generated bundle")
+	}
+}
+
+// assertSourceHashChanged fails unless .source-hash differs from the hash the
+// previous release wrote and matches the current template.
+func assertSourceHashChanged(t *testing.T, dir, previousHash string) {
+	t.Helper()
+	raw, err := os.ReadFile(sourceHashPath(dir))
+	if err != nil {
+		t.Fatalf("read source hash: %v", err)
+	}
+	if string(raw) == previousHash {
+		t.Fatal("source hash still holds the previous release's hash")
+	}
 	if !isSourceHashCurrent(dir) {
-		t.Fatal("source hash not refreshed by the upgrade")
+		t.Fatal("source hash does not match the current template")
 	}
 }
 
@@ -130,35 +161,44 @@ func installManifest(t *testing.T, dir, manifest string) {
 }
 
 // writePreviousBuild leaves a bundle and a source hash computed from the
-// previous release's manifest, so the current template reads as stale.
-func writePreviousBuild(t *testing.T, dir, manifest string) {
+// previous release's manifest, so the current template reads as stale. It
+// returns the hash it wrote.
+func writePreviousBuild(t *testing.T, dir, manifest string) string {
 	t.Helper()
 	h := sha256.New()
 	_, _ = h.Write(EmbeddedBridgeTS)
 	_, _ = h.Write([]byte(manifest))
 	hash := fmt.Sprintf("%x", h.Sum(nil))
-	if err := os.WriteFile(filepath.Join(dir, "bundle.js"), []byte("// previous release bundle\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bundle.js"), []byte(previousBundleMarker), 0600); err != nil {
 		t.Fatalf("write previous bundle: %v", err)
 	}
 	if err := os.WriteFile(sourceHashPath(dir), []byte(hash), 0600); err != nil {
 		t.Fatalf("write previous source hash: %v", err)
 	}
+	return hash
 }
 
-// assertInstalled fails unless every PI SDK package is at piVersion and
-// protobufjs is at protoVersion, in every copy under node_modules, nested ones
-// included.
+// assertInstalled fails unless both PI SDK packages the daemon pins are present,
+// every @earendil-works/* copy in the tree is at piVersion (nested copies
+// included), and every protobufjs copy is at protoVersion. The @earendil-works
+// packages are lockstep in 1.11.0 and 1.12.0 (top level, bridge/package-lock.json
+// at c3de583 and HEAD), so no per-package exception is needed.
 func assertInstalled(t *testing.T, dir, piVersion, protoVersion string) {
 	t.Helper()
 	found := installedVersions(t, dir)
 	for _, pkg := range piSDKPackages {
 		requireCopies(t, pkg, found[pkg], piVersion)
 	}
+	for name, copies := range found {
+		if strings.HasPrefix(name, piScope) {
+			requireCopies(t, name, copies, piVersion)
+		}
+	}
 	requireCopies(t, "protobufjs", found["protobufjs"], protoVersion)
 }
 
 // requireCopies fails when a package has no copy or a copy at another version.
-// Each entry is "path@version".
+// Each entry is "path@version". On success it logs the copy count for evidence.
 func requireCopies(t *testing.T, name string, copies []string, want string) {
 	t.Helper()
 	if len(copies) == 0 {
@@ -169,6 +209,7 @@ func requireCopies(t *testing.T, name string, copies []string, want string) {
 			t.Fatalf("%s is not at %s everywhere in the tree: %s", name, want, c)
 		}
 	}
+	t.Logf("%s: %d copies, all at %s", name, len(copies), want)
 }
 
 // installedVersions maps each watched package to "path@version" for every
@@ -205,15 +246,15 @@ func installedVersions(t *testing.T, dir string) map[string][]string {
 	return found
 }
 
-// watchedProbePackage reports whether a package's installed copies are checked.
+// watchedProbePackage reports whether a package's installed copies are checked:
+// every @earendil-works/* package and protobufjs.
 func watchedProbePackage(name string) bool {
-	if name == "protobufjs" {
-		return true
-	}
-	for _, pkg := range piSDKPackages {
-		if pkg == name {
-			return true
-		}
-	}
-	return false
+	return name == "protobufjs" || strings.HasPrefix(name, piScope)
 }
+
+// piScope is the npm scope of every PI SDK package.
+const piScope = "@earendil-works/"
+
+// previousBundleMarker is the placeholder bundle a previous release leaves in
+// place for the probe's upgrade stages.
+const previousBundleMarker = "// previous release bundle\n"

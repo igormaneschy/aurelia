@@ -175,7 +175,7 @@ Both SDK pins and the bridge dev dependency `@earendil-works/pi-agent-core` are 
 
 The reason for the original 7.6.5 pin (GHSA-j3f2-48v5-ccww) still holds at 7.6.6. Ranges are from the GitHub advisory API. The 7.6.5 → 7.6.6 package diff touches `src/decoder.js`, `src/reader.js`, `src/wrappers.js` (bounds checks and a depth limit in `fromObject`), the `dist/` bundles and `package.json`'s version field; the dependency list and install scripts are unchanged. Reachability in our code is not verified.
 
-**Upgrade convergence.** The daemon reaches `EnsureBridge` with `EmbeddedBundleJS` empty (it has no `go:embed`), so it takes the stale-hash branch. `computeSourceHash` covers the installed manifest, so a changed PI SDK version or protobufjs override makes the bundle stale. That runs `npm install` with the new manifest over the existing tree, hidden lockfile included.
+**Upgrade convergence.** The daemon reaches `EnsureBridge` with `EmbeddedBundleJS` empty, so it takes the stale-hash branch. The variable has no `go:embed`, nothing in the repository assigns it, and `cmd/aurelia/app.go:366` passes it, so `EnsureBridge` receives nil. `computeSourceHash` covers the installed manifest, so a changed PI SDK version or protobufjs override makes the bundle stale. That runs `npm install` with the new manifest over the existing tree, hidden lockfile included.
 
 `TestEnsureBridgeInstallProbe` (opt-in) checks this in place. Each upgrade stage starts from the state an install of the previous manifest leaves on disk (`node_modules`, `package-lock.json`, the hidden lockfile, `bundle.js`, `.source-hash`), deletes nothing, asserts the previous versions, and then runs `EnsureBridge`:
 
@@ -183,9 +183,9 @@ The reason for the original 7.6.5 pin (GHSA-j3f2-48v5-ccww) still holds at 7.6.6
 - Override only (PI 1.12.0 unchanged, protobufjs 7.6.5 to 7.6.6): converges through the same stale-hash rebuild. The production code was not changed.
 - Fresh install, drift repair and rebuild after a lost source hash: unchanged from before.
 
-Result on the working tree this commit records: PASS, 149.87 s, with `HOME` isolated. The machine load was about 130 during that run because of another process. The probe calls `EnsureBridge` directly; it does not run the daemon.
+The upgrade stages also assert that every `@earendil-works/*` copy in the tree is at the target version (nested copies included; the packages are lockstep in 1.11.0 and 1.12.0, so no exception is needed), that `bundle.js` no longer holds the previous placeholder, and that `.source-hash` changed. Result on the working tree this commit records: PASS, 23.07 s, with `HOME` isolated, load 9.7 at the end. An earlier run of the same stages at a load of about 130 took 149.87 s and also passed. The probe calls `EnsureBridge` directly; it does not run the daemon.
 
-**Failed npm install on the daemon (follow-up, not changed in this release).** From the code, not run: `setupBridge` (`cmd/aurelia/app.go:366`) logs `bridge auto-setup failed` and continues, so the daemon still starts. `EnsureBridge` writes the new `package.json` before `npm install`, and returns `npm install failed` before it writes `bundle.js` or `.source-hash`. So after a failed upgrade the old `bundle.js` stays in `~/.aurelia/bridge`, the tree may be partly updated, and the stored hash is still the old one. The next start sees the stale hash and retries `npm install`. Nothing restores the previous daemon binary automatically: `make deploy` keeps a timestamped backup, and restoring it is manual. Whether npm rolls back a partial install, and whether the bridge runs against a half-updated tree, were not tested.
+**Failed npm install on the daemon (follow-up, not changed in this release).** From the code, not run: `setupBridge` (`cmd/aurelia/app.go:366`) logs `bridge auto-setup failed` and continues, so the daemon still starts. `EnsureBridge` writes the new `package.json` before `npm install`, and returns `npm install failed` before it writes `bundle.js` or `.source-hash`. So after a failed upgrade the old `bundle.js` stays in `~/.aurelia/bridge`, the tree may be partly updated, and the stored hash is still the old one. The next start sees the stale hash and retries `npm install`. Nothing restores the previous daemon binary automatically: `make deploy` keeps a timestamped backup, and restoring it is manual. Whether npm rolls back a partial install, and whether the bridge runs against a half-updated tree, were not tested. The EnsureBridge side is covered by `TestEnsureBridge_OfflineInstallFailureKeepsHashStale` (`internal/bridge/setup_test.go:590`), which uses a failing fake npm: EnsureBridge returns an error, the source hash stays stale, the old `bundle.js` stays, and no `.tmp` residue is left. It does not cover the daemon process.
 
 **Checks on `stable/0.73.4`, final tree** (this release branch with the test commit on top of `8316c46`; no production change in that commit). Exit codes:
 
@@ -203,7 +203,7 @@ Result on the working tree this commit records: PASS, 149.87 s, with `HOME` isol
 | `golangci-lint run ./internal/bridge/...` | 1 | only `internal/bridge/compaction.go:128:8` errcheck, which is pre-existing |
 | `openspec validate --specs --strict` | 0 | 22 passed, 0 failed |
 | `git diff --check` | 0 | — |
-| Install probe, three scenarios (opt-in, `HOME` isolated) | 0 | PASS, 149.87 s, load about 130 from another process |
+| Install probe, three scenarios (opt-in, `HOME` isolated) | 0 | PASS, 23.07 s, load 9.7 at the end; every `@earendil-works/*` copy and protobufjs checked |
 
 **Dependency tree (recorded on `feature/pi-sdk-1.12.0`, `fb9a85f`; not re-run on this branch).** An isolated install from the daemon template and the bridge's `npm ls` resolve the same versions of `pi-agent-core`, `pi-ai`, `pi-telemetry` and `pi-coding-agent` (all 1.12.0). `pi-agent-core` is nested under `pi-coding-agent` in the daemon tree; the bridge tree deduplicates it.
 
