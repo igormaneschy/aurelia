@@ -313,7 +313,7 @@ func (bc *BotController) sendCronMenuHelp(c telebot.Context) error {
 	)
 	text := "Criar jobs\n\n" +
 		"Use os comandos de texto:\n" +
-		"/cron add \"0 9 * * *\" \"prompt\" [--cwd <path>] [--mcp-server <nome>] [--mcp-servers <a,b>] [--allow-memory-admin]\n" +
+		"/cron add \"0 9 * * *\" \"prompt\" [--cwd <path>] [--mcp-server <servidor>[/<ferramenta>]] [--mcp-servers <a,b>] [--allow-memory-admin]\n" +
 		"/cron once \"2026-12-09T19:00:00Z\" \"prompt\" ...\n\n" +
 		"No menu, use os botões para pausar, retomar, revisar, revogar e excluir. A revisão e a revogação só funcionam na conversa privada."
 	return c.Edit(text, menu)

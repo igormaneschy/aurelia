@@ -55,6 +55,9 @@ func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfi
 		if containsToolName(opts.DisallowedTools, "mcp") {
 			return fmt.Errorf("job requests MCP servers but the agent disallows the mcp proxy")
 		}
+		if _, err := normalizeJobMCPGrant(job); err != nil {
+			return err
+		}
 		available, err := loadMCPConfig(mcpConfigPath)
 		if err != nil {
 			return fmt.Errorf("load MCP configuration: %w", err)
@@ -66,6 +69,12 @@ func applyCronCapabilityGrant(opts *bridge.RequestOptions, job CronJob, mcpConfi
 		opts.Security.AllowedMCPServers = servers
 		opts.Security.MCPConfigHash = hash
 		opts.AllowedTools = appendToolNames(opts.AllowedTools, "mcp")
+		opts.Security.AllowedMCPTools = mcpGrantTools(job.MCPServers)
+		if opts.Security.AllowedMCPTools != nil {
+			// A job with a per-tool grant runs only the mcp gateway: no memory
+			// reads, find, ls or other tools. Web tools are denied below.
+			opts.AllowedTools = []string{"mcp"}
+		}
 	}
 
 	// Without WebFetch the bridge would still add its web utility tools (network access) to the

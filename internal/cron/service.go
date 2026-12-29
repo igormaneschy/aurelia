@@ -79,7 +79,7 @@ func (s *Service) prepareForCreate(job CronJob) (CronJob, error) {
 	if job.Cwd == "" {
 		job.Cwd = extractCwdFromPrompt(job.Prompt)
 	}
-	mcpServers, err := normalizeMCPServers(job.MCPServers)
+	mcpServers, err := normalizeJobMCPGrant(job)
 	if err != nil {
 		return CronJob{}, fmt.Errorf("invalid MCP server grant: %w", err)
 	}

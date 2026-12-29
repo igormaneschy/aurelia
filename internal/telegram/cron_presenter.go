@@ -288,6 +288,10 @@ func renderConfirmationBody(v cronViewData, state cronConfirmationState, taskDis
 		}
 	}
 	if !v.InGroup && v.Review != nil && v.Review.Security.Cwd != "" {
+		if cronAwaitsActivation(state) {
+			// The permission block ends without a newline; close its line first.
+			b.WriteString("\n")
+		}
 		b.WriteString("Diretório: " + escapeCronHTML(v.Review.Security.Cwd) + "\n")
 	}
 	if v.InGroup {
@@ -332,24 +336,42 @@ func cronTaskFitsBudget(v cronViewData, limit int) bool {
 	return len(renderConfirmationBody(v, v.State, display)) < limit
 }
 
+// Shown with a tool-only grant: the job can call only the listed tools.
+const (
+	mcpRuleToolsOnly = "Somente as ferramentas listadas podem ser chamadas."
+	mcpRuleMixed     = "Servidores por ferramenta aceitam só as listadas; servidores inteiros aceitam qualquer tool exposta por eles."
+)
+
+// mcpGrantRule states what the MCP tool grants allow. Every server granted per tool gives the tool-only rule.
+func mcpGrantRule(review *cron.ApprovalReview) string {
+	if len(review.MCPTools) == len(review.MCPServers) {
+		return mcpRuleToolsOnly
+	}
+	return mcpRuleMixed
+}
+
 // cronPermissionSummary renders the permission block a pending message
-// carries: profile, tools, MCP server names and memory-admin status —
-// never the MCP configuration hash.
+// carries: profile, tools, MCP grants and memory-admin status. Tools are
+// named one per line; the MCP configuration hash is never shown.
 func cronPermissionSummary(review *cron.ApprovalReview) string {
 	mcp := "nenhum"
+	if len(review.MCPServers) > 0 {
+		mcp = mcpWholeServers(review) + mcpToolLines(review)
+	}
+	rule := ""
+	if len(review.MCPTools) > 0 {
+		rule = "\n" + mcpGrantRule(review)
+	}
 	tools := "—"
 	if len(review.AllowedTools) > 0 {
 		tools = strings.Join(review.AllowedTools, ", ")
-	}
-	if len(review.MCPServers) > 0 {
-		mcp = strings.Join(review.MCPServers, ", ")
 	}
 	memory := "não"
 	if review.AllowMemoryAdmin {
 		memory = "sim"
 	}
-	return fmt.Sprintf("Permissões:\nPerfil: %s\nFerramentas: %s\nServidores MCP: %s\nMemória admin: %s",
-		escapeCronHTML(review.Security.Profile), escapeCronHTML(tools), escapeCronHTML(mcp), memory)
+	return fmt.Sprintf("Permissões:\nPerfil: %s\nFerramentas: %s\nServidores MCP: %s%s\nMemória admin: %s",
+		escapeCronHTML(review.Security.Profile), escapeCronHTML(tools), escapeCronHTML(mcp), rule, memory)
 }
 
 // cronConfirmationMarkup builds the creation-reply buttons:

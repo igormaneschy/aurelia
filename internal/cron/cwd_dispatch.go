@@ -61,12 +61,19 @@ func occurrenceDeferred(err error) bool {
 // still equals the one the dispatch read. Every grant insert, update or delete
 // bumps that revision, so a newer approval is never deleted by a stale dispatch.
 func (s *SQLiteCronStore) revokeApprovedCwdGrant(ctx context.Context, job CronJob) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM cron_job_approvals
+	result, err := s.db.ExecContext(ctx, `DELETE FROM cron_job_approvals
 		WHERE job_id = ? AND owner_user_id = ?
 		AND (SELECT revision FROM cron_job_review_versions WHERE job_id = ?) = ?`,
 		job.ID, job.OwnerUserID, job.ID, job.reviewRevision)
 	if err != nil {
 		return fmt.Errorf("revoke approval for job %q after cwd failure: %w", job.ID, err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify revoke for job %q: %w", job.ID, err)
+	}
+	if n > 0 {
+		s.queueApprovalNotice(ctx, job.ID)
 	}
 	return nil
 }

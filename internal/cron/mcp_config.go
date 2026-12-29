@@ -57,7 +57,7 @@ func resolveMCPGrant(requested []string, available map[string]json.RawMessage) (
 			return nil, "", fmt.Errorf("MCP grant requests all servers but none are configured")
 		}
 	} else {
-		names = normalized
+		names = mcpGrantServers(normalized)
 		for _, name := range names {
 			if _, ok := available[name]; !ok {
 				return nil, "", fmt.Errorf("MCP server %q is not configured", name)

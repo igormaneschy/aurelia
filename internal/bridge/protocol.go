@@ -111,6 +111,9 @@ type SecurityContext struct {
 	// the request has no MCP grant; the bridge applies the cron policy only
 	// when RequestSource is "cron".
 	AllowedMCPServers []string `json:"allowed_mcp_servers,omitempty"`
+	// AllowedMCPTools lists, per server granted by tool, the exact tool names a
+	// cron job may call. Absent for whole-server grants, so their requests are unchanged.
+	AllowedMCPTools map[string][]string `json:"allowed_mcp_tools,omitempty"`
 	// MCPConfigHash binds the approved grant to the current mcp.json entries.
 	MCPConfigHash string `json:"mcp_config_hash,omitempty"`
 }

@@ -39,20 +39,17 @@ func formatCronApproval(review *cron.ApprovalReview) (string, error) {
 	if prompt == "" {
 		prompt = job.Prompt
 	}
-	mcpServers := "nenhum"
-	if len(review.MCPServers) > 0 {
-		mcpServers = strings.Join(review.MCPServers, ", ") + " (config " + shortApprovalHash(review.MCPConfigHash) + ")"
-	}
+	mcpServers := mcpServersLine(review)
 	memoryAdmin := "não"
 	if review.AllowMemoryAdmin {
 		memoryAdmin = "sim"
 	}
-	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n%s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas. Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
+	text := fmt.Sprintf("REVISÃO DO AGENDAMENTO\nID: %s\nDono: %s\nDestino: %s\nTipo: %s\nQuando: %s\nFuso: %s\nAgente: %s\nModelo: %s (%s)\nDiretório efetivo: %s\nTarefa:\n%s\n\nPerfil: %s\nPolítica: %s\nFerramentas solicitadas: %s\nFerramentas negadas: %s\nServidores MCP: %s\nMemória admin: %s\nCaminhos externos permitidos: %s\nPadrões de caminhos sensíveis: %s\n%s\n\nATENÇÃO: um agendamento pontual cujo horário já passou não pode ser aprovado; crie um novo com /cron once. %s Esta aprovação não é um sandbox do sistema. Pausar ou revogar após o início de uma execução não cancela essa execução.",
 		job.ID, job.OwnerUserID, destination, job.ScheduleType, schedule,
 		job.Timezone, job.AgentName, model, provider, review.Security.Cwd, prompt, review.Security.Profile,
 		review.Security.Mode, strings.Join(review.AllowedTools, ", "), strings.Join(review.DeniedTools, ", "),
 		mcpServers, memoryAdmin,
-		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "), webAccessLine(review))
+		strings.Join(review.Security.AllowedOutsideCWD, ", "), strings.Join(review.Security.SensitivePaths, ", "), webAccessLine(review), mcpWarning(review))
 	if len(text) > 3500 || containsHiddenReviewCharacters(text) {
 		return "", fmt.Errorf("cron job cannot be displayed in full for approval")
 	}
@@ -175,4 +172,55 @@ func webAccessLine(review *cron.ApprovalReview) string {
 		line += " Bash pode acessar a rede."
 	}
 	return line
+}
+
+const (
+	mcpWarningWhole = "Com MCP, o job pode chamar qualquer tool exposta pelos servidores listados; ações de instalação, autenticação e scripts estão bloqueadas."
+	mcpWarningTools = "Com grant por ferramenta, o job só pode chamar as ferramentas listadas, pelo gateway mcp; memória, find, ls e as demais ferramentas ficam negadas. Ações de instalação, autenticação e scripts estão bloqueadas."
+	mcpWarningMixed = "Servidores com grant por ferramenta aceitam só as ferramentas listadas; servidores inteiros aceitam qualquer tool exposta por eles. Ações de instalação, autenticação e scripts estão bloqueadas."
+)
+
+// mcpWarning states what the MCP grant lets the job call.
+func mcpWarning(review *cron.ApprovalReview) string {
+	switch {
+	case len(review.MCPTools) == 0:
+		return mcpWarningWhole
+	case len(review.MCPTools) == len(review.MCPServers):
+		return mcpWarningTools
+	default:
+		return mcpWarningMixed
+	}
+}
+
+// mcpWholeServers names the whole-server grants; it reads "somente por ferramenta" when every grant is per tool.
+func mcpWholeServers(review *cron.ApprovalReview) string {
+	var whole []string
+	for _, server := range review.MCPServers {
+		if _, byTool := review.MCPTools[server]; !byTool {
+			whole = append(whole, server)
+		}
+	}
+	if len(whole) == 0 {
+		return "somente por ferramenta"
+	}
+	return strings.Join(whole, ", ")
+}
+
+// mcpToolLines lists one "  - server/tool" line per granted tool.
+func mcpToolLines(review *cron.ApprovalReview) string {
+	var lines []string
+	for _, server := range review.MCPServers {
+		for _, tool := range review.MCPTools[server] {
+			lines = append(lines, "\n  - "+server+"/"+tool)
+		}
+	}
+	return strings.Join(lines, "")
+}
+
+// mcpServersLine lists whole-server grants on one line, the config hash, and one line per granted tool.
+func mcpServersLine(review *cron.ApprovalReview) string {
+	if len(review.MCPServers) == 0 {
+		return "nenhum"
+	}
+	return mcpWholeServers(review) + " (config " + shortApprovalHash(review.MCPConfigHash) + ")" + mcpToolLines(review)
 }
