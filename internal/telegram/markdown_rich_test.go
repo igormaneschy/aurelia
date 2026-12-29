@@ -126,9 +126,11 @@ func TestRichTaskListUsesCheckboxes(t *testing.T) {
 }
 
 func TestRichHeadingsUseNumberedTags(t *testing.T) {
-	doc := mustRichDoc(t, "# Título\n\n### Sub")
-	if !strings.Contains(doc.HTML, "<h1>Título</h1>") || !strings.Contains(doc.HTML, "<h3>Sub</h3>") {
-		t.Errorf("headings wrong:\n%s", doc.HTML)
+	doc := richMustRender(t, "# a\n\n## b\n\n### c\n\n#### d\n\n##### e\n\n###### f")
+	for _, want := range []string{"<h3>a</h3>", "<h3>b</h3>", "<h4>c</h4>", "<h5>d</h5>", "<h6>e</h6>", "<h6>f</h6>"} {
+		if !strings.Contains(doc.HTML, want) {
+			t.Fatalf("headings wrong: missing %s in %s", want, doc.HTML)
+		}
 	}
 }
 
