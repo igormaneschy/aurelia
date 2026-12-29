@@ -277,11 +277,15 @@ func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pi
 			ConfirmedParts: 1,
 		}, nil
 	}
+	text := redact.BotTokens(req.Text)
+	if result, handled, err := o.trySendRich(sender, req, text); handled {
+		return result, err
+	}
 	result, pending, err := sendReplyPartsWithContext(
 		ctx,
 		sender,
 		&telebot.Chat{ID: req.ChatID},
-		redact.BotTokens(req.Text),
+		text,
 		telegramMessageLimit,
 		req.ThreadID,
 		nil,
@@ -303,6 +307,35 @@ func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pi
 		}
 	}
 	return result, err
+}
+
+// trySendRich sends the reply as one rich message when rich_messages is on and the
+// sender can post raw requests. A refusal (handled=false) leaves the classic path to
+// send; an uncertain result keeps the classic parts pending for /recuperar and never resends here.
+func (o telegramPipelineOutput) trySendRich(sender messageSender, req pipelinepkg.DeliveryRequest, text string) (pipelinepkg.DeliveryResult, bool, error) {
+	raw, ok := sender.(richRawCaller)
+	if !ok || !o.bc.richMessagesEnabled() {
+		return pipelinepkg.DeliveryResult{}, false, nil
+	}
+	result, handled, err := sendRichReply(raw, req.ChatID, req.ThreadID, text)
+	if !handled {
+		return result, false, nil
+	}
+	scope := deliveryScope{ChatID: req.ChatID, ThreadID: req.ThreadID, UserID: req.UserID}
+	store := o.bc.deliveryStore()
+	if err == nil {
+		store.discard(scope)
+		return result, true, nil
+	}
+	chunks := splitHTML(MarkdownToHTML(text), telegramMessageLimit)
+	store.put(scope, &pendingDelivery{
+		RunID: req.RunID, Parts: chunks, NextPart: 1, TotalParts: len(chunks),
+		Uncertain: true, Reason: result.Reason,
+	})
+	return pipelinepkg.DeliveryResult{
+		State: pipelinepkg.DeliveryStateUncertain, Uncertain: true,
+		TotalParts: len(chunks), Reason: result.Reason,
+	}, true, err
 }
 
 func sendReplyPartsWithContext(

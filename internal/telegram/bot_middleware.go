@@ -325,6 +325,9 @@ func (bc *BotController) handleUsageCommand(c telebot.Context) error {
 	if err != nil {
 		return SendErrorWithThread(bc.bot, c.Chat(), err.Error(), threadID)
 	}
+	if bc.richMessagesEnabled() {
+		return sendRichOrClassic(bc.bot, c.Chat(), reply, threadID)
+	}
 	return SendTextWithThread(bc.bot, c.Chat(), reply, threadID)
 }
 
