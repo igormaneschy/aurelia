@@ -1229,10 +1229,6 @@ export interface RegisteredToolSession {
   getAllTools(): Array<{ name: string }>;
 }
 
-// Extension tools (pi-web-access, pi-mcp-adapter, ai-memory) register
-// asynchronously after bindExtensions. Wait briefly for the allowed subset
-// before the first turn so the model's tool list is not built from a partial
-// registry. Missing tools are logged but do not fail the request.
 // An enabled security context with no granted tool gets an empty list. An absent list would
 // reach the PI SDK as SDK defaults (built-ins, Bash and Write included), and utility tools are
 // not merged into an empty list, so mcp stays out too. SDK: tools: [] allows nothing (dist/core
@@ -1242,6 +1238,10 @@ export function sessionToolAllowlist(opts: RequestOptions | undefined): string[]
   return translateAllowedTools(opts?.allowed_tools, opts?.disallowed_tools);
 }
 
+// Extension tools (pi-web-access, pi-mcp-adapter, ai-memory) register
+// asynchronously after bindExtensions. Wait briefly for the allowed subset
+// before the first turn so the model's tool list is not built from a partial
+// registry. Missing tools are logged but do not fail the request.
 export async function waitForRegisteredTools(
   session: RegisteredToolSession,
   expected: readonly string[],
