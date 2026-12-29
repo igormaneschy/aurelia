@@ -278,7 +278,7 @@ func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pi
 		}, nil
 	}
 	text := redact.BotTokens(req.Text)
-	if result, handled, err := o.trySendRich(sender, req, text); handled {
+	if result, handled, err := o.trySendRich(ctx, sender, req, text); handled {
 		return result, err
 	}
 	result, pending, err := sendReplyPartsWithContext(

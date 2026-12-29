@@ -1,14 +1,17 @@
 package telegram
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	telebot "gopkg.in/telebot.v3"
 
 	pipelinepkg "github.com/igormaneschy/aurelia/internal/pipeline"
+	"github.com/igormaneschy/aurelia/internal/redact"
 )
 
 // richRawCaller is the part of *telebot.Bot the rich adapter needs.
@@ -25,6 +28,17 @@ type richMessagePayload struct {
 	ChatID   int64     `json:"chat_id"`
 	ThreadID int       `json:"message_thread_id,omitempty"`
 	Rich     richInput `json:"rich_message"`
+}
+
+// richMaxRetryWait caps how long a rate-limited rich request waits before the HTML path sends.
+const richMaxRetryWait = time.Minute
+
+// richTarget is where a rich reply goes. wait paces the rate-limit retry; nil uses waitForDeliveryDelay.
+type richTarget struct {
+	caller   richRawCaller
+	wait     deliveryWaitFunc
+	chatID   int64
+	threadID int
 }
 
 // sendRichMessage posts one rich message and returns its id. A success whose
@@ -51,19 +65,31 @@ func sendRichMessage(caller richRawCaller, chatID int64, threadID int, html stri
 	return resp.Result.MessageID, nil
 }
 
-// sendRichReply tries one rich message for markdown. handled=false means nothing
-// was sent and the caller must use the classic path. A definite 4xx refusal is
-// logged with its reason and falls back; any other failure is uncertain and is
-// returned with handled=true so nothing is resent.
-func sendRichReply(caller richRawCaller, chatID int64, threadID int, markdown string) (pipelinepkg.DeliveryResult, bool, error) {
-	doc, ok := richMarkdownToHTML(markdown)
-	if !ok {
+// sendRichReply tries one rich message for markdown. Secrets are redacted here, the only rich
+// entry point. handled=false means nothing was sent and the caller must use the classic path:
+// the context is done, the content does not need a rich message, Telegram refused it with 4xx,
+// or it was rate limited (the advised wait runs first). Any other failure is uncertain: it is
+// returned with handled=true, and nothing is resent.
+func sendRichReply(ctx context.Context, t richTarget, markdown string) (pipelinepkg.DeliveryResult, bool, error) {
+	if ctx.Err() != nil {
 		return pipelinepkg.DeliveryResult{}, false, nil
 	}
-	msgID, err := sendRichMessage(caller, chatID, threadID, doc.HTML)
+	markdown = redact.BotTokens(markdown)
+	doc, ok := richMarkdownToHTML(markdown)
+	if !ok || !richWorthSending(doc, markdown) {
+		return pipelinepkg.DeliveryResult{}, false, nil
+	}
+	msgID, err := sendRichMessage(t.caller, t.chatID, t.threadID, doc.HTML)
 	if err == nil {
 		return pipelinepkg.DeliveryResult{State: pipelinepkg.DeliveryStateDelivered,
 			TotalParts: 1, ConfirmedParts: 1, OutboundMessageID: msgID}, true, nil
+	}
+	if retry, limited := floodRetryAfter(err); limited {
+		log.Printf("rich message rate limited, sending the HTML path after the advised wait: %v", err)
+		// A rate-limited request was not created. A cancelled wait also falls back: the classic
+		// path then reports the cancellation without sending anything.
+		_ = t.waitFor(ctx, min(time.Duration(retry)*time.Second, richMaxRetryWait))
+		return pipelinepkg.DeliveryResult{}, false, nil
 	}
 	if isDefiniteTelegramFailure(err) {
 		log.Printf("rich message refused, sending the HTML path: %v", err)
@@ -73,9 +99,24 @@ func sendRichReply(caller richRawCaller, chatID int64, threadID int, markdown st
 		TotalParts: 1, Reason: deliveryReasonNetwork}, true, err
 }
 
+func (t richTarget) waitFor(ctx context.Context, d time.Duration) error {
+	if t.wait == nil {
+		return waitForDeliveryDelay(ctx, d)
+	}
+	return t.wait(ctx, d)
+}
+
+// richWorthSending is the content rule (design decision 7): a rich message only when the reply has
+// a structure the classic HTML lacks (table, heading, task list, details, fenced code) or when the
+// classic HTML would need several parts. Any other reply keeps today's request.
+func richWorthSending(doc richDocument, markdown string) bool {
+	return doc.Features.any() || len(splitHTML(MarkdownToHTML(markdown), telegramMessageLimit)) > 1
+}
+
 // sendRichOrClassic sends text as a rich message when it can, else as the classic HTML.
 func sendRichOrClassic(bot *telebot.Bot, chat *telebot.Chat, text string, threadID int) error {
-	_, handled, err := sendRichReply(bot, chat.ID, threadID, text)
+	_, handled, err := sendRichReply(context.Background(),
+		richTarget{caller: bot, chatID: chat.ID, threadID: threadID}, text)
 	if handled {
 		return err
 	}
@@ -85,12 +126,13 @@ func sendRichOrClassic(bot *telebot.Bot, chat *telebot.Chat, text string, thread
 // trySendRich sends the reply as one rich message when rich_messages is on and the
 // sender can post raw requests. A refusal (handled=false) leaves the classic path to
 // send; an uncertain result keeps the classic parts pending for /recuperar and never resends here.
-func (o telegramPipelineOutput) trySendRich(sender messageSender, req pipelinepkg.DeliveryRequest, text string) (pipelinepkg.DeliveryResult, bool, error) {
+func (o telegramPipelineOutput) trySendRich(ctx context.Context, sender messageSender, req pipelinepkg.DeliveryRequest, text string) (pipelinepkg.DeliveryResult, bool, error) {
 	raw, ok := sender.(richRawCaller)
 	if !ok || !o.bc.richMessagesEnabled() {
 		return pipelinepkg.DeliveryResult{}, false, nil
 	}
-	result, handled, err := sendRichReply(raw, req.ChatID, req.ThreadID, text)
+	target := richTarget{caller: raw, chatID: req.ChatID, threadID: req.ThreadID}
+	result, handled, err := sendRichReply(ctx, target, text)
 	if !handled {
 		return result, false, nil
 	}

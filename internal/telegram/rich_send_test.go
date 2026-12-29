@@ -109,7 +109,7 @@ func TestSendRichMessagePayloadCarriesThreadAndHTMLOnly(t *testing.T) {
 func TestRichRefusalFallsBackOnceWithReason(t *testing.T) {
 	bot, api := newFakeAPIBot(t, replyError(400, "Bad Request: rich message rejected"))
 	logs := captureLog(t)
-	res, handled, err := sendRichReply(bot, 1, 0, "**x**")
+	res, handled, err := sendRichReply(context.Background(), richTarget{caller: bot, chatID: 1}, richFixtureTable /* was "**x**" */)
 	if err != nil || handled {
 		t.Fatalf("refusal must fall back cleanly: handled=%v err=%v", handled, err)
 	}
@@ -127,7 +127,7 @@ func TestRichRefusalFallsBackOnceWithReason(t *testing.T) {
 
 func TestRichMethodMissingFallsBack(t *testing.T) {
 	bot, _ := newFakeAPIBot(t, replyError(404, "Not Found"))
-	_, handled, err := sendRichReply(bot, 1, 0, "x")
+	_, handled, err := sendRichReply(context.Background(), richTarget{caller: bot, chatID: 1}, richFixtureTable)
 	if err != nil || handled {
 		t.Fatalf("404 must fall back: handled=%v err=%v", handled, err)
 	}
@@ -138,7 +138,7 @@ func TestRichFloodFallsBackToClassic(t *testing.T) {
 		w.WriteHeader(429)
 		_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`))
 	})
-	_, handled, err := sendRichReply(bot, 1, 0, "x")
+	_, handled, err := sendRichReply(context.Background(), richTarget{caller: bot, chatID: 1}, richFixtureTable)
 	if err != nil || handled {
 		t.Fatalf("429 was not sent, so it falls back: handled=%v err=%v", handled, err)
 	}
@@ -151,7 +151,7 @@ func TestRichDroppedConnectionIsUncertainAndNotResent(t *testing.T) {
 			_ = conn.Close()
 		}
 	})
-	_, handled, err := sendRichReply(bot, 1, 0, "x")
+	_, handled, err := sendRichReply(context.Background(), richTarget{caller: bot, chatID: 1}, richFixtureTable)
 	if err == nil || !handled {
 		t.Fatalf("dropped connection must be an uncertain delivery: handled=%v err=%v", handled, err)
 	}
@@ -165,7 +165,7 @@ func TestRichUnreadableResponseIsUncertain(t *testing.T) {
 	bot, api := newFakeAPIBot(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	})
-	_, handled, err := sendRichReply(bot, 1, 0, "x")
+	_, handled, err := sendRichReply(context.Background(), richTarget{caller: bot, chatID: 1}, richFixtureTable)
 	if err == nil || !handled {
 		t.Fatalf("unreadable success must be uncertain: handled=%v err=%v", handled, err)
 	}
