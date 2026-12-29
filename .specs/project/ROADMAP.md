@@ -45,12 +45,12 @@ Base: `origin/main` `7b00415`. Branch de planejamento: `docs/roadmap-lote-4`. Lo
 |---|---|---|---|
 | L4-0 | P2 (proposta) | sem change nova; follow-up do Lote 3 sobre o Rune que deixa de mostrar resultados de segundo plano | Investigar por que o Rune não atualiza após horas aberto e ocluso. Hipóteses do follow-up, nenhuma confirmada. Critério: causa reproduzida ou descartada com evidência. |
 | L4-1 | P2 (proposta) | [telegram-voice-replies](../../openspec/changes/telegram-voice-replies/proposal.md) | Resposta em voz pt-BR, por pedido, sempre junto do texto; falha de voz não bloqueia o texto. Tamanho M. Primeira tarefa: amostras para escolha do provedor. |
-| L4-2 | P2 (proposta) | [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) | Mensagens ricas com fallback HTML registrado e sem duplicidade. Tamanho M. Primeira tarefa: gate de viabilidade do `Bot.Raw`. Drafts ficam fora. |
+| L4-2 | P2 (v0.75.0, em validação) | [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) | Mensagens ricas com fallback HTML registrado e sem duplicidade. Tamanho M. Primeira tarefa: gate de viabilidade do `Bot.Raw`. Drafts ficam fora. |
 | L4-3 | P2/P3 (proposta) | [proactive-alerts](../../openspec/changes/proactive-alerts/proposal.md) | Avisos proativos em fases. Fase 0: piloto com grant por ferramenta sobre a entrada MCP de agenda existente (`cron-mcp-tool-grants`, depois de v0.73.5) e um job de cron aprovado, se os gates passarem (inclui lista final só com `mcp`). Fase 1: leitura determinística. Fases 2 a 4 só com aprovação. Tamanho L. |
 | ~~L4-3b~~ | ~~P2 (proposta)~~ | ~~[cron-mcp-tool-grants](../../openspec/changes/archive/2026-12-29-cron-mcp-tool-grants/proposal.md)~~ | ~~Grant de MCP por ferramenta para jobs de cron, aplicado pelo bridge. Vem logo depois de v0.73.5 e é pré-requisito do piloto L4-3. Tamanho M.~~ |
 | L4-3c | P2 (proposta) | [cron-approval-notice](../../openspec/changes/cron-approval-notice/proposal.md) | Aviso ao dono quando um job devido não roda porque a aprovação deixou de valer (S.1 de `cron-mcp-tool-grants`). Tamanho S. |
 
-**Estado:** nenhuma change deste lote está aprovada. A execução depende de aprovação do dono do projeto.
+**Estado:** L4-2 (telegram-rich-messages) está na v0.75.0, em validação; as demais changes não estão aprovadas. A execução depende de aprovação do dono do projeto.
 
 ## Lote 3 — planejamento 27/12/2026 (base v0.72.1 `721a1da`)
 
@@ -84,14 +84,15 @@ Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feat
 
 **v0.74.0 entregue em 29/12/2026:** PR #157 (merge `cffefe4`, sobre `728b7c0`) publicou a v0.74.0, com a tag anotada `v0.74.0` no commit de merge. As changes [cron-mcp-tool-grants](../../openspec/changes/archive/2026-12-29-cron-mcp-tool-grants/tasks.md) e [cron-approval-notice](../../openspec/changes/archive/2026-12-29-cron-approval-notice/tasks.md) foram arquivadas e sincronizadas nas specs de mesmo nome. A validação real no Rune e no Telegram cobriu o privado; as tarefas não validadas seguem abertas nos arquivos. **O piloto de avisos proativos (L4-3) começa agora.**
 
-**Pronto localmente, para a próxima release:** `feature/ping-busy-cause` (commit `a922630`) mantém a causa de ocupação em `Ping` quando o prazo termina antes da nova tentativa; o teste de `Ping` sem prazo deixou de depender do tempo de partida do processo filho.
+**Na v0.75.0, em validação:** `feature/ping-busy-cause` (commit `a922630`) mantém a causa de ocupação em `Ping` quando o prazo termina antes da nova tentativa; o teste de `Ping` sem prazo deixou de depender do tempo de partida do processo filho.
 
 **Próximos itens, nesta ordem:**
-1. Mensagens ricas: [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) (L4-2), em andamento, ainda não lançado; prioridade definida em 29/12/2026.
+1. Mensagens ricas: [telegram-rich-messages](../../openspec/changes/telegram-rich-messages/proposal.md) (L4-2), na v0.75.0, em validação; a validação ao vivo do daemon, do cron e do Rune segue aberta.
 2. Rune: um pedido de histórico que falha deixa o chat em "Carregando histórico…" e bloqueia envios; uma resposta pode ficar invisível até recarregar o chat. Distinto do item de segundo plano acima. Causa provável: `desktop-rune/src/bridge.rs`, que não limpa `loading_chat` quando o pedido falha.
 3. Testes do bridge sob `--test-force-exit`: ver o follow-up de testes acima.
 4. Dependências do bridge sem lockfile: ver o follow-up de planejamento acima.
 5. Resposta em voz pt-BR: [telegram-voice-replies](../../openspec/changes/telegram-voice-replies/proposal.md) (L4-1).
+6. **Tamanho de build do desktop-rune:** cada worktree gera um diretório `target` de cerca de 3,6 GB, com debug info completa, e nada o limpa. Avaliar um diretório `target` compartilhado e um perfil de desenvolvimento com menos debug info, medido antes de adotar.
 
 **B — Consolidação seletiva (proposta, não aprovada):** extrações de URL (`isBlockedWebFetchURL`, `bridge/index.ts:1637`, CCN 20), de auditoria (caminho de escrita de enforcement em `bridge/index.ts`), de cron (`prepareJobRequest` 39 e `runCronCLI` 37, medidos pela auditoria) e de bootstrap (`bootstrapApp` 51), além de atualizar a documentação de arquitetura para as extrações feitas. Cada extração depende de testes de caracterização existentes.
 
