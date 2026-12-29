@@ -102,3 +102,25 @@ func TestLogLineKeepsLinesWithoutTokens(t *testing.T) {
 		}
 	}
 }
+
+// TestLogLineRedactsTokenAfterBackslashDigit: slog's text handler leaves a value unquoted when it
+// holds a backslash, so \12345678:<secret> can reach LogLine raw. Blanking the escape \1 first
+// would leave seven digits and miss the token. BotTokens runs before the shadow pass.
+func TestLogLineRedactsTokenAfterBackslashDigit(t *testing.T) {
+	tok := fakeToken(12345678, 35)
+	in := "v=\\" + tok
+	want := "v=\\" + TokenMarker
+	if got := LogLine(in); got != want {
+		t.Fatalf("LogLine(%q) = %q, want %q", in, got, want)
+	}
+}
+
+// TestLogLineRedactsBotURLAfterBackslashB: \bbot is a backspace escape followed by a bot URL
+// path. The escape text stays in the output; only the token is replaced.
+func TestLogLineRedactsBotURLAfterBackslashB(t *testing.T) {
+	in := "\\bbot123456:" + strings.Repeat("A", 35)
+	want := "\\b" + TokenMarker
+	if got := LogLine(in); got != want {
+		t.Fatalf("LogLine(%q) = %q, want %q", in, got, want)
+	}
+}

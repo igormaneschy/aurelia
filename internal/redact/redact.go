@@ -28,12 +28,16 @@ func BotTokens(s string) string {
 // backslash and one character.
 var escapeSeq = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)`)
 
-// LogLine returns a finished log line with every bot token replaced by TokenMarker. An
+// LogLine returns a finished log line with every bot token replaced by TokenMarker, never
+// fewer than BotTokens finds. An
 // escape such as \n, \t, \b or \u001b ends in a word character, so a token after it has no
 // word boundary for botToken's leading \b and would pass. Matching therefore runs on a copy
 // where each escape is blanked to spaces of the same length, which keeps the byte offsets
 // of line valid. The copy is never written; the escapes in the output are unchanged.
 func LogLine(line string) string {
+	// BotTokens sees the raw line first: slog leaves a value unquoted when it holds a backslash,
+	// so \\12345678:<secret> can appear raw and blanking \\1 would hide it.
+	line = BotTokens(line)
 	if !strings.ContainsAny(line, ":%") {
 		return line
 	}
