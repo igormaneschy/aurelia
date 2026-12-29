@@ -4,7 +4,7 @@ Todas as tarefas estão abertas: change apenas planejada, sem implementação ap
 
 ## 1. Gate de viabilidade
 
-- [ ] 1.1 Ler a seção `sendRichMessage` da documentação oficial (parâmetros, limite de tamanho, formato) e registrar no design, com URL e data — Done: campos e limite citados; o que não estiver na página fica como não verificado — Verify: leitura registrada.
+- [ ] 1.1 Parcial (29/12/2026): parâmetros e limite de `sendRichMessage` lidos na página oficial. Falta ler o formato `blocks` e as opções de formatação, e registrar a fonte no design — Done: formato e limites completos registrados — Verify: leitura registrada com URL e data.
 - [ ] 1.2 Teste com `httptest` e `telebot.NewBot` apontando para servidor fake: confirma método, payload, extração de `*telebot.Message` e o comportamento de `extractOk` com flood — Done: teste passa e a diferença de flood é registrada — Verify: `go test ./internal/telegram -run TestRichRawGate -count=1`.
 - [ ] 1.3 Decidir o suporte mínimo de cliente e registrar a decisão; sem decisão, a flag fica desligada — Done: registro no design — Verify: decisão escrita de Igor.
 - [ ] 1.4 Ler `resendPendingDelivery` (`internal/telegram/delivery_recovery.go:67`) e registrar se ele repete partes incertas — Done: achado registrado — Verify: leitura do corpo da função.

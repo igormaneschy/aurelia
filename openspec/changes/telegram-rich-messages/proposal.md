@@ -1,6 +1,6 @@
 ## Why
 
-Respostas longas, `/usage`, resultados de agendamentos e cards de fonte dependem hoje de HTML dividido em partes (`internal/telegram/output.go:36-38`, `internal/telegram/html_chunk.go:29`). A Bot API oficial documenta `sendRichMessage` e `sendRichMessageDraft`: verifiquei a existência dos dois nomes em https://core.telegram.org/bots/api (lido em 29/12/2026). **Não verifiquei** parâmetros, limites nem suporte de clientes Telegram mais antigos.
+Respostas longas, `/usage`, resultados de agendamentos e cards de fonte dependem hoje de HTML dividido em partes (`internal/telegram/output.go:36-38`, `internal/telegram/html_chunk.go:29`). A Bot API oficial documenta `sendRichMessage` e `sendRichMessageDraft`: verifiquei a existência dos dois nomes em https://core.telegram.org/bots/api (lido em 29/12/2026). Verificado na página oficial em 29/12/2026: `sendRichMessage` aceita `chat_id`, `message_thread_id`, `rich_message` (obrigatório), `reply_parameters`, `reply_markup`, `disable_notification` e `protect_content`, e devolve a `Message` enviada. `InputRichMessage` exige exatamente um de `html`, `markdown` ou `blocks`; mídia vai no campo `media`, referenciada por links `tg://`; `is_rtl` e `skip_entity_detection` são opcionais. Limite: **até 32768 caracteres UTF-8** no texto da mensagem rica. **Não verificado:** o formato de `blocks`, as opções de formatação de `html` e `markdown` (página separada), o suporte de clientes Telegram antigos e o rascunho (`sendRichMessageDraft`).
 
 ## What Changes
 
