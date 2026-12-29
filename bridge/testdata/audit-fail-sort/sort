@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for sort: it consumes the records, leaves a marker for the test, and fails, so no totals
+# may be printed.
+cat > /dev/null
+: > "${AUDIT_TEST_TMP:?AUDIT_TEST_TMP must name a writable folder}/sort-ran"
+exit 2

@@ -184,7 +184,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 			// preserved, nothing was adopted, and /new is the explicit
 			// recovery path (AUR-003).
 			log.Printf("pipeline: session resume missing chat=%d thread=%d user=%d: %s",
-				chatID, threadID, userID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
+				chatID, threadID, userID, sanitizeForPersistence(RedactSessionErrorText(err, req.Options.Resume), maxRunlogErrorRunes))
 			if runLogStarted {
 				s.recordPipelineEvent(chatID, threadID, userID, observability.NewErrorEvent("",
 					observability.PhaseBridgeExecuteError, "session_resume_missing"), ownership)
