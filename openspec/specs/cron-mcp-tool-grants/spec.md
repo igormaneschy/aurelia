@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change cron-mcp-tool-grants. Update Purpose after archive.
+Limitar um job de cron às ferramentas MCP concedidas uma a uma (`servidor/ferramenta`), com cada ferramenta listada no cartão de aprovação e no prompt do job.
 
 ## Requirements
 

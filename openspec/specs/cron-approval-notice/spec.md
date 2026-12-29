@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change cron-approval-notice. Update Purpose after archive.
+Avisar o dono, no chat do job ou, depois de falhas em grupo, no privado, quando um job devido não roda porque sua aprovação deixou de valer; no máximo um aviso pendente por job.
 
 ## Requirements
 
