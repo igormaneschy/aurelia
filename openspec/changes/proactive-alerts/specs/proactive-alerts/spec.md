@@ -1,22 +1,22 @@
 ## ADDED Requirements
 
 ### Requirement: Pilot entry exposes only allowlisted read tools
-O sistema SHALL expor, na entrada de piloto, somente as ferramentas de leitura de calendário listadas na allowlist. A entrada MUST NOT usar `excludeTools` no lugar da allowlist.
+O sistema SHALL expor, no piloto, somente as três leituras de calendário concedidas por ferramenta na entrada `google`. O piloto MUST NOT depender de `includeTools`, que o adaptador ignora em `mcp.json`.
 
 #### Scenario: chamada de ferramenta de escrita é recusada
-- **WHEN** o job chama uma ferramenta de criação de evento pela entrada de piloto com argumentos vazios
+- **WHEN** o job chama uma ferramenta de criação de evento pelo grant do piloto com argumentos vazios
 - **THEN** a chamada é recusada ou devolve erro de validação, e nenhum evento é criado
 
 #### Scenario: listagem mostra só a allowlist
 - **WHEN** a entrada de piloto é listada
 - **THEN** aparecem apenas as ferramentas da allowlist
 
-### Requirement: Pilot job final tool list is only the filtered MCP gateway
-A lista final de ferramentas do job do piloto, após o bridge, MUST ser somente `mcp`. Ela MUST NOT conter Glob, LS, Read, Grep, Bash, Write, Edit, WebFetch, WebSearch, `fetch_content`, `code_search`, `get_search_content` nem ferramentas de memória. O bridge soma `mcp`, `code_search`, `fetch_content` e `get_search_content` a toda allowlist não vazia, salvo negação explícita (`bridge/index.ts:1221-1290`); a verificação da lista final é gate antes da aprovação do job.
+### Requirement: Pilot job final tool list is only the MCP gateway
+A lista final de ferramentas do job do piloto, após o bridge, MUST ser somente `mcp`: sem Glob, LS, Read, Grep, Bash, Write, Edit, WebFetch, WebSearch, `fetch_content`, `code_search`, `get_search_content` nem ferramentas de memória. A verificação é gate antes da aprovação do job.
 
 #### Scenario: job sem cwd e sem agente
 - **WHEN** o job roda com o agente de piloto (sem `capability_profile`, sem `allowed_tools`, negação completa de Glob, LS, leitura, web e memória; sem cwd; entrada filtrada concedida)
-- **THEN** a lista final enviada à sessão é exatamente `[mcp]`, verificada antes da aprovação do job
+- **THEN** a lista final enviada à sessão é exatamente `[mcp]`, verificada antes da aprovação do job. O bridge soma as utilitárias web quando não negadas (`bridge/index.ts:1221-1290`). Estado em 29/12/2026: o filtro `includeTools` não passou o gate, então este cenário não é atendido ainda.
 
 ### Requirement: Pilot is silent when there is nothing to report
 O job do piloto SHALL terminar sem mensagem quando não houver evento na janela.
