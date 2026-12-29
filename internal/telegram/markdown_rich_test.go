@@ -187,6 +187,7 @@ func TestRichOutputHoldsOnlyAllowedTags(t *testing.T) {
 		`<a href="javascript:x">y</a>`, "&amp;", "a < b & c",
 	}
 	rnd := rand.New(rand.NewSource(7))
+	accepted := 0
 	for i := 0; i < 2000; i++ {
 		var b strings.Builder
 		for n := 1 + rnd.Intn(14); n > 0; n-- {
@@ -197,6 +198,7 @@ func TestRichOutputHoldsOnlyAllowedTags(t *testing.T) {
 		if !ok {
 			continue
 		}
+		accepted++
 		matches := richTagPattern.FindAllStringSubmatch(doc.HTML, -1)
 		if strings.Count(doc.HTML, "<") != len(matches) {
 			t.Fatalf("raw '<' outside an allowed tag for %q: %s", md, doc.HTML)
@@ -209,5 +211,9 @@ func TestRichOutputHoldsOnlyAllowedTags(t *testing.T) {
 				t.Fatalf("attributes %q not allowed for %q: %s", m[3], md, doc.HTML)
 			}
 		}
+	}
+	t.Logf("accepted %d of 2000 random documents", accepted)
+	if accepted < 1000 {
+		t.Fatalf("only %d of 2000 documents rendered; the property check would pass vacuously", accepted)
 	}
 }
