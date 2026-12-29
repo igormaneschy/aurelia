@@ -8,10 +8,11 @@ Estado: planejamento. Igor aprovou a entrada filtrada no NAS, com backup. Ela fo
 - [x] 0.2a Backup de `mcp.json` criado e verificado por SHA-256 — 29/12/2026 — Verify: `sha256sum` igual ao original.
 - [x] 0.2b Entrada `agenda-leitura` adicionada, com verificação estrutural — 29/12/2026 — Verify: entradas antigas iguais ao backup; uma chave a mais.
 - [ ] 0.2c Entrada `agenda-leitura` **revertida**: o gate não concluiu, e a regra de rollback foi aplicada. Repetir 0.2b só depois de corrigido o harness — Verify: SHA-256 igual ao backup.
-- [ ] 0.3 Gate G1: listagem pela entrada filtrada mostra só as três leituras — Verify: registro de saída (não executado).
-- [ ] 0.4 Gate G2: `calendar_create_event` e `gmail_send` com argumentos vazios são recusados como "não encontrada", sem chegar ao servidor — Verify: registro de saída (não executado).
-- [ ] 0.5 Gate G3: a entrada normal continua com todas as ferramentas — Verify: registro (não executado).
-- [ ] 0.6 Gate G4: `calendar_list_calendars` pela entrada filtrada funciona sem novo login; só sucesso e contagem — Verify: registro (não executado).
+- [ ] 0.3 Gate G1: **FALHOU** em 29/12/2026 (servidor falso: `leitura` listou 18 ferramentas) — Verify: saída em `design.md`, itens 1 e 9.
+- [ ] 0.4 Gate G2: **FALHOU** em 29/12/2026 (chamadas de escrita pela entrada `leitura` foram aceitas pelo servidor falso) — Verify: log por entrada ainda não existe.
+- [ ] 0.5 Gate G3: **PARCIAL** em 29/12/2026 (entrada normal listou 18; chamada de leitura apareceu no log, o que prova que o log detecta vazamento) — Verify: saída registrada.
+- [ ] 0.3a Investigar por que `includeTools` não filtrou e repetir G1–G2 com log por entrada, sem chamada de escrita a servidor real — Verify: novo registro de saída.
+- [ ] 0.6 Gate G4: **NÃO EXECUTADO** (servidor real não usado nesta fase) — Verify: registro de leitura única com contagem.
 - [x] 0.7a Lista final verificada por teste temporário, não commitado: opção (ii) dá `[mcp]`; opção (i) dá web e memória (ver `design.md`) — 29/12/2026 — Verify: saída registrada em `design.md`.
 - [ ] 0.7 Agente de piloto (opção ii, sem `capability_profile` nem `allowed_tools`, negação completa) criado pelo Igor, com reinício aprovado — Verify: gate G5 no NAS: lista final exatamente `[mcp]`, antes de aprovar o job.
 - [ ] 0.8 Teste de silêncio: execução sem eventos termina `ignored`, sem mensagem — Verify: status da execução.

@@ -6,7 +6,7 @@ Igor quer que o Aurelia avise sobre eventos próximos e e-mails relevantes sem s
 
 ## What Changes
 
-- **Fase 0, piloto (sem código de aplicação):** uma entrada nova em `mcp.json`, com `includeTools` restrito a leitura de calendário, e um job de cron aprovado cuja lista final de ferramentas é só `mcp` (gate antes da aprovação: utilitárias web e de memória negadas, ver `design.md`). O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
+- **Fase 0, piloto (com uma mudança pequena no cron, proposta em `design.md`):** uma entrada nova em `mcp.json`, com `includeTools` restrito a leitura de calendário, e um job de cron aprovado cuja lista final de ferramentas é só `mcp` (gate antes da aprovação: utilitárias web e de memória negadas, ver `design.md`). O job responde apenas quando há algo a dizer; caso contrário fica em silêncio.
 - **Fase 1:** leitura determinística pela mesma entrada, sem modelo: regras fixas, chave estável, outbox persistente, texto fixo.
 - **Fase 2 (esboço):** e-mail por remetente ou etiqueta, com outra entrada filtrada de leitura de e-mail.
 - **Fase 3 (esboço):** resumo opcional por LLM, sem ferramentas.
@@ -22,7 +22,7 @@ Fases 2 a 4 exigem aprovação própria. O critério de entrada da Fase 2 está 
 
 ## Impact
 
-- Fase 0: `mcp.json` no NAS (uma entrada nova; o arquivo é symlink para o diretório de configuração do PI CLI, ver `design.md`) e configuração de job de cron e de grant. Nenhum código.
+- Fase 0: `mcp.json` no NAS (uma entrada nova; o arquivo é symlink para o diretório de configuração do PI CLI, ver `design.md`) e configuração de job de cron e de grant. Uma mudança pequena em `internal/cron/approval_tools.go`, proposta e não implementada; nenhum código de alertas.
 - Fase 1: `bridge/` (chamada de leitura), `internal/bridge` (cliente), `internal/alerts/` (novo), `internal/telegram` (adaptador fino), `internal/config` (seção `alerts`), `cmd/aurelia/app.go`.
 - Sem dependência nova prevista; se o gate 1.2 exigir uma, precisa de aprovação.
 - Tamanho: piloto **S**; Fase 1 **M**; change inteira **L**.
