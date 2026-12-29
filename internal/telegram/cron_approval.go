@@ -192,25 +192,35 @@ func mcpWarning(review *cron.ApprovalReview) string {
 	}
 }
 
-// mcpServersLine lists whole-server grants on one line and one line per granted tool.
+// mcpWholeServers names the whole-server grants; it reads "somente por ferramenta" when every grant is per tool.
+func mcpWholeServers(review *cron.ApprovalReview) string {
+	var whole []string
+	for _, server := range review.MCPServers {
+		if _, byTool := review.MCPTools[server]; !byTool {
+			whole = append(whole, server)
+		}
+	}
+	if len(whole) == 0 {
+		return "somente por ferramenta"
+	}
+	return strings.Join(whole, ", ")
+}
+
+// mcpToolLines lists one "  - server/tool" line per granted tool.
+func mcpToolLines(review *cron.ApprovalReview) string {
+	var lines []string
+	for _, server := range review.MCPServers {
+		for _, tool := range review.MCPTools[server] {
+			lines = append(lines, "\n  - "+server+"/"+tool)
+		}
+	}
+	return strings.Join(lines, "")
+}
+
+// mcpServersLine lists whole-server grants on one line, the config hash, and one line per granted tool.
 func mcpServersLine(review *cron.ApprovalReview) string {
 	if len(review.MCPServers) == 0 {
 		return "nenhum"
 	}
-	var whole, tools []string
-	for _, server := range review.MCPServers {
-		granted, byTool := review.MCPTools[server]
-		if !byTool {
-			whole = append(whole, server)
-			continue
-		}
-		for _, tool := range granted {
-			tools = append(tools, "\n  - "+server+"/"+tool)
-		}
-	}
-	head := strings.Join(whole, ", ")
-	if head == "" {
-		head = "somente por ferramenta"
-	}
-	return head + " (config " + shortApprovalHash(review.MCPConfigHash) + ")" + strings.Join(tools, "")
+	return mcpWholeServers(review) + " (config " + shortApprovalHash(review.MCPConfigHash) + ")" + mcpToolLines(review)
 }
