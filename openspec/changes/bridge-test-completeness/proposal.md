@@ -33,3 +33,10 @@ Nenhuma. O runner `tsx --test` e o contrato de testes existentes não mudam.
 
 - Fix `TestLivenessTimeout_EventsResetEscalation` (`internal/pipeline/liveness_timeout_test.go`): replace fixed 25 ms sleeps with bounded waits on observed warnings, and separate the urgent lead from the idle stage. Measured before: 1/200 failures with `-race` quiet, 2/200 under load; after: 0/200 and 0/200 on the same command.
 - Investigate `TestSchedulerRecordsCanceledExecution` (`internal/cron`): reproduced with `-race` (1/60 quiet, 16/60 under load). Cause not proven in this change; if it is a production defect it must be reported, not patched by timeout increase.
+
+
+## Addendum 2: busy probe slot fix (agreed by Igor on 2026-12-29)
+
+- Fix the production defect behind `TestSchedulerRecordsCanceledExecution`: `Bridge.Ping` gave up after about 20 ms when the single probe slot was busy, so a due cron job whose liveness check met the slot was not run. Owner: `cron-runtime-resilience`. Planned for the next release; no version bump in this change.
+- Scope: `Bridge.Ping` only (retry until the caller's deadline; bounded by 30 s when no deadline). No change to the slot budget, the event buffer, the scheduler or cron error handling.
+- Follow-up recorded, not fixed: a `once` job is deactivated on any pre-start failure.

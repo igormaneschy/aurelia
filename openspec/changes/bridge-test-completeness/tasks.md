@@ -32,4 +32,14 @@
 ## Part 2 status (scope agreed 2026-12-29)
 
 - [x] 2a `TestLivenessTimeout_EventsResetEscalation`: bounded waits, separate urgent lead. Evidence: `go test ./internal/pipeline -run TestLivenessTimeout -count=3 -short` exit 0; scratch mutation (reset removed) fails with `warns = [warning urgent]`; race repro before 1/200 quiet, 2/200 load; after 0/200, 0/200.
-- [ ] 2b `TestSchedulerRecordsCanceledExecution`: STOP, production defect path (verdict B). Not fixed, per brief. Reproduced under -race: 31/60 failing at 5 s (clean run); with a 60 s bound 7 of 8 runs failed and none of the 7 reached the state. Mechanism and file:line in design.md Findings.
+- [x] 2b `TestSchedulerRecordsCanceledExecution`: root cause fixed in production (see design.md, Fix). Evidence: `-race`, 60 runs, 4 burners 6/60 before, 0/60 after; 32 burners 21/60 before, 0/60 after; no burners 0/100 after. Red: `internal/cron/scheduler_busy_probe_test.go` on the pre-fix `bridge.go`.
+
+
+## 6. Fix: busy probe slot (agreed by Igor on 2026-12-29)
+
+- [x] 6.1 Red bridge tests: `internal/bridge/ping_busy_test.go` (two of three failed with `too many active request streams` before the fix). Evidence: `go test ./internal/bridge -run TestPing` on the pre-fix code.
+- [x] 6.2 Red cron test: `internal/cron/scheduler_busy_probe_test.go` failed on the pre-fix `bridge.go` (`active:` never reported). Evidence: run in a scratch copy with `git show HEAD:internal/bridge/bridge.go`.
+- [x] 6.3 `Bridge.Ping` retries `errTooManyStreams` until the caller's deadline; no-deadline bound 30 s; wrapped error. Evidence: `go test ./internal/bridge -run TestPing -count=1` passes 4/4; `go vet` exit 0.
+- [x] 6.4 Failure rates for `TestSchedulerRecordsCanceledExecution`: see the table in design.md, Fix. Evidence: 6/60 to 0/60 (4 burners), 21/60 to 0/60 (32 burners), 0/100 (no burners).
+- [x] 6.5 Spec delta `cron-runtime-resilience` added; design non-goal updated. Evidence: `openspec validate bridge-test-completeness --strict`.
+- [ ] 6.6 Follow-up (open, not in this change): a `once` job is deactivated on any pre-start failure (`internal/cron/scheduler.go:207-209`).
