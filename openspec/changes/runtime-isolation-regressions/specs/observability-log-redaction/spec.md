@@ -23,6 +23,16 @@ Quando um valor passado por `slog.Any` contém um token de bot no formato reconh
 - **WHEN** um token sintético segue uma quebra de linha dentro de um `[]string`
 - **THEN** a saída do formato JSON não contém o token sintético
 
+#### Scenario: Plain errors and text output are not marshalled
+
+- **WHEN** um erro comum com campo exportado cujo `MarshalJSON` registra chamadas é registrado em formato texto ou JSON
+- **THEN** o `MarshalJSON` não é chamado pelo wrapper, e em formato texto o wrapper não chama `json.Marshal`
+
+#### Scenario: Methods that panic or nil values do not panic the logger
+
+- **WHEN** um erro tipado nil, um `fmt.Stringer` nil, um `MarshalJSON` que entra em pânico ou um `MarshalText` que entra em pânico são registrados
+- **THEN** o logger não entra em pânico e o valor é escrito como `<nil>` quando o método falha
+
 #### Scenario: Values without a token keep their output
 
 - **WHEN** um valor `slog.Any` sem token de bot é registrado
@@ -36,4 +46,3 @@ O tratamento atual de `error` e `fmt.Stringer` MUST continuar redigindo tokens d
 
 - **WHEN** um `error` ou `fmt.Stringer` que produz um token de bot sintético é registrado
 - **THEN** a saída não contém o token sintético
-

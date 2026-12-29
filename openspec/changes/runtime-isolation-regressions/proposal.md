@@ -2,7 +2,7 @@
 
 ## Why
 
-Dois achados da auditoria v0.72.1 ([relatório](../../../.specs/project/REVIEW_2026_12_v0.72.1.md)) e um achado de logs observado no serviço ao vivo (v0.73.3):
+Dois achados da auditoria v0.72.1 ([relatório](../../../.specs/project/REVIEW_2026_12_v0.72.1.md)) e um achado de logs observado no serviço ao vivo (v0.73.3). Revisão independente (rodada 2) corrigiu o desenho do AUD-09 e a regex de sessões; ver design.md.
 
 - **AUD-06 (aliasing de slice): reproduzido.** `chatScope` (`internal/pipeline/chat_grant.go`) passa `pp.DisallowedTools` a `appendUniqueTools` (`internal/pipeline/pipeline.go`), que anexa sobre o próprio argumento. Com capacidade livre, a gravação cai no array do perfil. Impacto real: corrida de dados sob requisições concorrentes; a lista de negações lida por outras requisições não muda, porque só o comprimento é visível. Perfis carregados pelo loader não tiveram capacidade livre nos tamanhos medidos (1 a 17).
 - **AUD-09 (slog.Any): reproduzido, e a proposta original estava incompleta.** `redactAny` só tratava valores que `safeText` converte em texto (error e fmt.Stringer). Usar `%+v` não basta: o handler de texto escreve `%+v`, TextMarshaler ou bytes entre aspas; o handler JSON escreve `json.Marshal`, que segue ponteiros aninhados e codifica `[]byte` em base64. Com 18 asserções vermelhas no teste de tabela, o vazamento apareceu em ambos os formatos.
