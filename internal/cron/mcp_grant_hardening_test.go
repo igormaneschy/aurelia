@@ -53,11 +53,11 @@ func TestReservedObjectNamesAreRefused(t *testing.T) {
 
 func TestToolGrantRefusesMemoryAdmin(t *testing.T) {
 	withTools := CronJob{AllowMemoryAdmin: true, MCPServers: []string{"google/calendar_list_events"}}
-	if err := checkToolGrantMemoryAdmin(withTools); err == nil {
+	if _, err := normalizeJobMCPGrant(withTools); err == nil {
 		t.Fatal("memory admin with a per-tool grant was accepted")
 	}
 	plain := CronJob{AllowMemoryAdmin: true, MCPServers: []string{"google"}}
-	if err := checkToolGrantMemoryAdmin(plain); err != nil {
+	if _, err := normalizeJobMCPGrant(plain); err != nil {
 		t.Fatalf("memory admin with a whole-server grant refused: %v", err)
 	}
 }
