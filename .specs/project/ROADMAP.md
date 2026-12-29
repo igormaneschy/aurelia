@@ -80,6 +80,8 @@ Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feat
 
 **Follow-up de planejamento (sem código):** o `EnsureBridge` instala as dependências do bridge sem lockfile, então um deploy ou um primeiro start pega versões transitivas não revisadas e pode falhar quando o registry está inconsistente (ocorreu no CI de 29/12/2026 com `@aws-sdk/nested-clients`). Avaliar publicar o lockfile e usar `npm ci`.
 
+**Follow-up de testes (sem código):** o `npm test` do bridge usa `--test-force-exit`, e uma execução de 29/12/2026 reportou 932 de 975 casos com saída 0, sem o bloco de `cron-mcp-policy.test.ts`. Avaliar um contador mínimo no script ou remover a flag.
+
 **B — Consolidação seletiva (proposta, não aprovada):** extrações de URL (`isBlockedWebFetchURL`, `bridge/index.ts:1637`, CCN 20), de auditoria (caminho de escrita de enforcement em `bridge/index.ts`), de cron (`prepareJobRequest` 39 e `runCronCLI` 37, medidos pela auditoria) e de bootstrap (`bootstrapApp` 51), além de atualizar a documentação de arquitetura para as extrações feitas. Cada extração depende de testes de caracterização existentes.
 
 **C — UX (proposta, não aprovada):** favoritos e histórico de `/cwd`; long-flow UX v2; continuidade Rune ↔ Telegram; recuperação e handoff, com a orientação de A2 ampliada somente com evidência de uso.

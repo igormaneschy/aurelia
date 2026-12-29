@@ -159,4 +159,6 @@ Para um `once` cujo horário já passou, a mensagem diz que o job precisa ser re
   - Rebaixar para um binário anterior restaura o gatilho antigo; os avisos de edição deixam de ser gerados até o binário novo abrir o banco de novo.
   - Um job recorrente vencido, aprovado horas depois, roda uma vez no próximo tick (até 15 s); as execuções perdidas não são repostas.
   - A migração de cwd roda a cada abertura, mas só grava em job com cwd vazio e `Set cwd to` extraível; se esse job estava aprovado, a aprovação cai pelo gatilho existente e o aviso segue a regra normal.
-  - Em grupo, o botão de revisão é "Revisar no privado"; o texto manda para a conversa privada, onde a lista do dono mostra "Revisar" para todos os seus jobs.
+  - Em grupo, o botão de revisão é "Revisar no privado"; o texto manda para a conversa privada, onde a lista do dono mostra "Revisar" só para os jobs sem aprovação válida que estejam ativos ou com próxima execução; jobs aprovados mostram "Revogar aprovação".
+  - Com `toolPrefix` `none`, a checagem de nomes de exibição não se aplica.
+  - Se um job for aprovado de novo e invalidado de novo enquanto um aviso ainda está sendo enviado, o segundo aviso pode se perder.
