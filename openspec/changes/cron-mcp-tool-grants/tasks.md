@@ -47,6 +47,12 @@ Estado: implementada localmente em `feature/cron-mcp-tool-grants` (sem push, sem
 - [x] 5.4 Nunca enviar nome de escrita a servidor real — Verify: registro.
   - Evidência: PARCIAL: na primeira tentativa de gate, uma chamada de leitura (controle, uma entrada real) alcançou a uma entrada real da configuração global; nenhuma escrita foi enviada. Gate refeito com HOME isolado.
 
+## 6. Validação real (Rune e Telegram, v0.74.0)
+
+- [x] 6.1 Grants ambíguos e mistos recusados no Telegram.
+- [x] 6.2 Job com duas ferramentas concedidas executado duas vezes; leitura de calendário via MCP; uma terceira ferramenta não concedida recusada pela política nas duas execuções.
+- [x] 6.3 Cartão de ativação lista cada ferramenta concedida.
+
 ## Seguimentos propostos (fora desta mudança, não marcados)
 
 - [ ] S.1 Avisar o dono quando uma aprovação deixa de casar (mudança de config do servidor). Tratado na change `cron-approval-notice`.

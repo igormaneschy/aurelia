@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Cron:** A job can be granted single MCP tools with `--mcp-server <server>/<tool>`. It then runs only those tools, and the approval card lists each one. Whole-server grants work as before.
-- **Cron:** The owner gets a Telegram message when a due job does not run because its approval is no longer valid.
+- **Cron:** A Telegram message is sent to the job's chat when a due job does not run because its approval is no longer valid. If a group cannot be reached, it goes to the owner's private chat.
 
 ## [0.73.5] - 2026-12-29
 

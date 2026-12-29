@@ -1,6 +1,6 @@
 # Tasks — cron-approval-notice
 
-Estado: implementada localmente em `feature/cron-mcp-tool-grants`, sem push e sem deploy. Validação real no Telegram não feita.
+Estado: implementada e publicada em v0.74.0 (PR #157). Validação real no Telegram: privado feita; grupo e os casos abaixo pendentes.
 
 - [x] Detecção: trigger de definição, `discardMismatchedApproval`, `revokeApprovedCwdGrant`; remoção nunca desfeita por falha do aviso.
 - [x] Tabela `cron_approval_notices` no esquema principal, antes dos gatilhos; sem chave estrangeira.
@@ -12,4 +12,8 @@ Estado: implementada localmente em `feature/cron-mcp-tool-grants`, sem push e se
 - [x] Sem aviso junto de cartão de ativação.
 - [x] Adaptador do Telegram com teste de transporte falso.
 - [ ] Encerramento: aguardar o poller de avisos no desligamento (fora de escopo, ver design).
-- [ ] Validação real no Telegram, em grupo e no privado (depois do deploy).
+- [x] Validação real no Telegram, no privado: falha definitiva de cwd revogou a aprovação; um aviso no privado 21 s após o horário devido; nenhum nas duas datas seguintes; nenhum após reinício.
+- [ ] Validação real em grupo e fallback para o privado após 3 falhas (não validado).
+- [ ] Retentativa após falha de envio (não validada ao vivo).
+- [ ] Aviso por mudança de definição ou de política (não validado ao vivo).
+- [ ] Texto do job `once` (não validado ao vivo).
