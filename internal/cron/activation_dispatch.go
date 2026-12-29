@@ -168,12 +168,17 @@ type cardDestination struct {
 // to the owner's private chat. The owner's own private chat is forced to
 // thread 0. Any other chat moves delivery to the owner's private chat.
 func (d *ActivationCardDispatcher) destinationFor(job CronJob, ownerID int64) cardDestination {
+	return cardDestinationFor(d.ports.Policy, job, ownerID)
+}
+
+// cardDestinationFor is the destination policy shared by activation cards and approval notices.
+func cardDestinationFor(policy CardPolicy, job CronJob, ownerID int64) cardDestination {
 	switch {
 	case job.TargetChatID == 0:
 		return cardDestination{ownerID: ownerID, chatID: ownerID}
 	case job.TargetChatID == ownerID:
 		return cardDestination{ownerID: ownerID, chatID: ownerID, move: job.TargetThreadID != 0}
-	case d.ports.Policy.GroupAllowed(job.TargetChatID):
+	case policy.GroupAllowed(job.TargetChatID):
 		return cardDestination{ownerID: ownerID, chatID: job.TargetChatID, threadID: job.TargetThreadID}
 	default:
 		return cardDestination{ownerID: ownerID, chatID: ownerID, move: true, fallback: true}

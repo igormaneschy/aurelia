@@ -60,6 +60,10 @@ func (s *SQLiteCronStore) saveApprovalAtRevision(ctx context.Context, jobID, own
 	if err != nil {
 		return fmt.Errorf("store approval for job %q: %w", jobID, err)
 	}
+	// A saved approval answers any outstanding invalidation notice.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cron_approval_notices WHERE job_id = ?`, jobID); err != nil {
+		return fmt.Errorf("clear approval notice for job %q: %w", jobID, err)
+	}
 	// Approving retires the activation card: it is no longer pending.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM cron_activation_cards WHERE job_id = ?`, jobID); err != nil {
 		return fmt.Errorf("retire activation card for job %q: %w", jobID, err)
@@ -130,13 +134,29 @@ func (s *SQLiteCronStore) discardMismatchedApproval(ctx context.Context, job Cro
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM cron_job_approvals
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin discard for job %q: %w", job.ID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The delete matches only the current definition with another policy, so it never removes a
+	// concurrently saved approval for the current policy; no revision guard is needed.
+	result, err := tx.ExecContext(ctx, `DELETE FROM cron_job_approvals
 		WHERE job_id = ? AND owner_user_id = ? AND definition_hash = ? AND policy_hash <> ?`,
 		job.ID, job.OwnerUserID, definitionHash, policyHash)
 	if err != nil {
 		return fmt.Errorf("discard outdated approval for job %q: %w", job.ID, err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify discard for job %q: %w", job.ID, err)
+	}
+	if n > 0 {
+		if _, err := tx.ExecContext(ctx, insertApprovalNoticeSQL, job.ID); err != nil {
+			return fmt.Errorf("queue approval notice for job %q: %w", job.ID, err)
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteCronStore) revokeApproval(ctx context.Context, jobID, owner string) error {
