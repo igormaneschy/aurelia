@@ -12,10 +12,10 @@ O sistema SHALL expor, na entrada de piloto, somente as ferramentas de leitura d
 - **THEN** aparecem apenas as ferramentas da allowlist
 
 ### Requirement: Pilot job holds no shell, web or memory-write tools
-O job do piloto MUST NOT receber Bash, Write, Edit, WebFetch, WebSearch nem ferramentas de escrita de memória.
+O job do piloto MUST NOT receber Bash, Write, Edit, WebFetch, WebSearch, nem as ferramentas utilitárias de web `fetch_content`, `code_search` e `get_search_content`, nem ferramentas de escrita de memória. Essas utilitárias são somadas pelo bridge a toda requisição, salvo negação explícita do agente.
 
 #### Scenario: job sem cwd e sem agente
-- **WHEN** o job é executado sem cwd e sem agente com ferramentas
+- **WHEN** o job roda com o agente de piloto (`allowed_tools: [mcp]`, utilitárias web negadas, sem cwd)
 - **THEN** a lista de ferramentas nativas não contém Bash, Write, Edit, WebFetch, WebSearch nem ferramentas de escrita de memória
 
 ### Requirement: Pilot is silent when there is nothing to report

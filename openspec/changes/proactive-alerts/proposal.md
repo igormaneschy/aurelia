@@ -34,12 +34,16 @@ Fases 2 a 4 exigem aprovação própria. O critério de entrada da Fase 2 está 
 - Shell, navegação web e busca no job do piloto.
 - Resumo por LLM e push na Fase 1.
 
-## Decisões antes do piloto
+## Decisões do piloto
 
-| # | Decisão | Padrão recomendado |
+Decididas por Igor em 29/12/2026 (aprovação do piloto e da entrada filtrada no NAS, sem criar nem aprovar job):
+
+| # | Decisão | Valor |
 |---|---|---|
 | 1 | Ferramentas de leitura na entrada filtrada | Listar calendários, listar eventos e ver evento; nenhuma outra |
-| 2 | Calendários incluídos | Só o principal. A ferramenta não filtra calendário; a escolha depende do prompt (ver risco em `design.md`) |
-| 3 | Horário e duração | Três execuções por dia (07:00, 12:00 e 17:00), cada uma olhando as próximas 5 horas; 14 dias |
+| 2 | Calendários | Só o principal |
+| 3 | Horário e duração | Uma execução por dia, às 07:00 no horário dele, por 7 dias |
 | 4 | Avisos repetidos durante o piloto | Aceitos; Igor anota cada repetição |
-| 5 | Ferramentas nativas do job | Agente sem ferramentas, para tirar Glob e LS (ver `design.md`); se não der, o risco fica registrado |
+| 5 | Ferramentas nativas do job | Agente de piloto sem ferramentas nativas e sem utilitárias web (ver `design.md`) |
+
+Decisões 4 e 5 entram com o padrão recomendado; Igor confirma antes de o job ser criado.
