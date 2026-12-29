@@ -2,6 +2,7 @@ package cron
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/igormaneschy/aurelia/internal/bridge"
@@ -90,6 +91,8 @@ func validateCronTools(tools []string) error {
 	return nil
 }
 
+// removeToolNames returns tools without the named tools. It never writes into tools:
+// the slice belongs to the agent or profile it came from.
 func removeToolNames(tools []string, names ...string) []string {
 	if len(tools) == 0 || len(names) == 0 {
 		return tools
@@ -98,7 +101,7 @@ func removeToolNames(tools []string, names ...string) []string {
 	for _, name := range names {
 		remove[strings.ToLower(strings.TrimSpace(name))] = true
 	}
-	out := tools[:0]
+	out := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		if remove[strings.ToLower(strings.TrimSpace(tool))] {
 			continue
@@ -108,20 +111,26 @@ func removeToolNames(tools []string, names ...string) []string {
 	return out
 }
 
+// appendToolNames returns tools plus the names not already present. The added names go
+// to a copy, so a slice shared with an agent or profile is never written past its length.
 func appendToolNames(tools []string, names ...string) []string {
 	existing := make(map[string]bool, len(tools)+len(names))
 	for _, tool := range tools {
 		existing[strings.ToLower(strings.TrimSpace(tool))] = true
 	}
+	var added []string
 	for _, name := range names {
 		key := strings.ToLower(strings.TrimSpace(name))
 		if key == "" || existing[key] {
 			continue
 		}
 		existing[key] = true
-		tools = append(tools, name)
+		added = append(added, name)
 	}
-	return tools
+	if len(added) == 0 {
+		return tools
+	}
+	return append(slices.Clip(tools), added...)
 }
 
 func containsToolName(tools []string, name string) bool {
