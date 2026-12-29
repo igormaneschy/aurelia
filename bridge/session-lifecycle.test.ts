@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redactSDKError, SESSION_RESUME_MISSING, SessionResumeMissingError, productionSessionManagerDeps, resolveSessionManagerWith, StdoutEmissionBudget, cancelActiveBridgeRequest, createGetSessionStatsRequestLifecycle, createPiSessionSerializer, registerGetSessionStatsRequest } from "./index.ts";
 import type { GetSessionStatsRequestLifecycle } from "./index.ts";
+import { createQueryRequest } from "./query.ts";
 interface FakeSession {
   id: string;
 }
@@ -737,6 +738,61 @@ describe("session paths in bridge log lines", () => {
       process.stderr.write = original;
     }
     assert.match(line, /session not found for resume=abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+});
+
+// The sink reduces session paths to file names. Each case is the exact message after the
+// "[bridge] " prefix.
+describe("session file names in the bridge log sink", () => {
+  const cases: Array<[string, string]> = [
+    ["resume=/d/x.jsonl", "resume=x.jsonl"],
+    ["file=/d/x.jsonl", "file=x.jsonl"],
+    ["/home/a=b/s/x.jsonl", "x.jsonl"],
+    ["resume=/home/a=b/s/x.jsonl", "resume=x.jsonl"],
+    ["resume=none", "resume=none"],
+    ['load "/home/my dir/s/x.jsonl" now', 'load "x.jsonl" now'],
+  ];
+  for (const [input, expected] of cases) {
+    it(`logs ${JSON.stringify(input)} as ${JSON.stringify(expected)}`, () => {
+      const line = captureStderrSync(() => productionSessionManagerDeps().log?.(input));
+      assert.equal(line.slice(line.indexOf("[bridge] ") + "[bridge] ".length).trimEnd(), expected);
+    });
+  }
+
+  it("leaves a long line without a session path unchanged", () => {
+    const long = "word a=b/c ".repeat(100_000) + "/x/y.txt";
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(long));
+    // formatLogLine truncates long messages, so compare the leading characters.
+    assert.ok(line.includes(long.slice(0, 200)), "leading text of a long line was changed");
+  });
+
+  it("leaves a long token of path separators unchanged", () => {
+    const long = "/a".repeat(200_000);
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(long));
+    assert.ok(line.includes(long.slice(0, 200)), "leading text of a long token was changed");
+  });
+});
+
+describe("query start log line", () => {
+  it("names only the resume file, through the injected production sink", () => {
+    // Only the five deps createQueryRequest calls are stubbed; log is the production sink,
+    // the same function index.ts injects into the query runtime.
+    const deps = {
+      log: productionSessionManagerDeps().log,
+      chatKey: () => "chat-key",
+      emit: () => undefined,
+      createRequestLifecycle: () => ({}),
+      createToolDurationTracker: () => ({}),
+    } as unknown as Parameters<typeof createQueryRequest>[1];
+    const req = {
+      request_id: "r1",
+      options: { resume: "/private/agent-home/sessions/abc.jsonl" },
+    } as unknown as Parameters<typeof createQueryRequest>[0];
+    const line = captureStderrSync(() => {
+      createQueryRequest(req, deps);
+    });
+    assert.match(line, /query start — rid=r1 .*resume=abc\.jsonl/);
     assert.doesNotMatch(line, /private\/agent-home/);
   });
 });

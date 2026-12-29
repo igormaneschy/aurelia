@@ -2141,7 +2141,7 @@ function redactedLog(msg) {
   log(baseNameSessionPaths(redactSDKError(msg)));
 }
 function baseNameSessionPaths(msg) {
-  return msg.replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m) => "".concat(m[0]).concat(m.slice(1, -1).split("/").pop()).concat(m[0])).replace(/(?<![^\s"'`=])[^\s"'`=]*\/([^\s"'`/=]+\.jsonl)/g, "$1");
+  return msg.replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m) => "".concat(m[0]).concat(m.slice(1, -1).split("/").pop()).concat(m[0])).replace(/(?<![^\s"'`])((?:[\w-]+=)?)[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1$2");
 }
 function isBillingError(msg) {
   const lower = msg.toLowerCase();

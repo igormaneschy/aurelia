@@ -1104,7 +1104,7 @@ function redactedLog(msg: string): void {
 function baseNameSessionPaths(msg: string): string {
   return msg
     .replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m: string) => `${m[0]}${m.slice(1, -1).split("/").pop()}${m[0]}`)
-    .replace(/(?<![^\s"'`=])[^\s"'`=]*\/([^\s"'`/=]+\.jsonl)/g, "$1");
+    .replace(/(?<![^\s"'`])((?:[\w-]+=)?)[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1$2");
 }
 
 // Detect billing/credit errors from the PI SDK so we can surface clear messages
