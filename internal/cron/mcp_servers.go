@@ -74,7 +74,7 @@ func normalizeMCPServers(servers []string) ([]string, error) {
 // part cannot equal another tool's display name (see displayPrefixOf).
 func validateMCPGrantEntry(entry string) error {
 	if !strings.Contains(entry, "/") {
-		if strings.ContainsAny(entry, " \t\r\n,") || reservedMCPNames[entry] {
+		if strings.ContainsAny(entry, " \t\r\n,") {
 			return fmt.Errorf("invalid MCP server name %q", entry)
 		}
 		return nil
@@ -90,15 +90,16 @@ func validateMCPGrantEntry(entry string) error {
 }
 
 // displayPrefixOf returns the display prefix of server, among the adapter's "server",
-// "short" and "mcp" modes, that tool starts with. The "none" mode and a custom toolPrefix
-// are outside this check (see the design limits).
+// "short" and "mcp" modes, that tool starts with. - and _ compare equal, as in the
+// adapter's fallback. The "none" mode and a custom toolPrefix are outside this check.
 func displayPrefixOf(server, tool string) (string, bool) {
 	short := mcpShortSuffixPattern.ReplaceAllString(server, "")
 	if short == "" {
 		short = "mcp"
 	}
+	norm := func(s string) string { return strings.ReplaceAll(s, "-", "_") }
 	for _, prefix := range []string{server, short, "mcp__" + server} {
-		if strings.HasPrefix(tool, prefix+"_") {
+		if strings.HasPrefix(norm(tool), norm(prefix)+"_") {
 			return prefix, true
 		}
 	}

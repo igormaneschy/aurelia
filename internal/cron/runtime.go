@@ -517,7 +517,7 @@ func (r *BridgeCronRuntime) prepareJobRequest(ctx context.Context, job CronJob) 
 	opts.AllowedTools = effectiveTools
 	// Scheduling is offered only to a job that can run Bash. The daemon path then
 	// also travels as a request field so the bridge allows exactly that command.
-	if slices.Contains(effectiveTools, "Bash") {
+	if slices.Contains(effectiveTools, "Bash") && mcpGrantTools(job.MCPServers) == nil {
 		if cli := pipelinepkg.CronCLIInstructions(r.exePath, job.TargetChatID, int64(job.TargetThreadID), ownerNumeric, cwd); cli != "" {
 			opts.CronCLIPath = r.exePath
 			opts.SystemPrompt += "\n\n" + cli

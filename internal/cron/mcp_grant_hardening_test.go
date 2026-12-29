@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/igormaneschy/aurelia/internal/agents"
+	pipelinepkg "github.com/igormaneschy/aurelia/internal/pipeline"
 	"github.com/igormaneschy/aurelia/internal/security"
 )
 
@@ -44,7 +45,7 @@ func TestToolGrantToolNameLengthIsBelowDisplayLimit(t *testing.T) {
 }
 
 func TestReservedObjectNamesAreRefused(t *testing.T) {
-	for _, grant := range []string{"__proto__/calendar_list_events", "constructor/calendar_list_events", "toString/calendar_list_events", "__proto__", "constructor"} {
+	for _, grant := range []string{"__proto__/calendar_list_events", "constructor/calendar_list_events", "toString/calendar_list_events"} {
 		if _, err := normalizeMCPServers([]string{grant}); err == nil {
 			t.Fatalf("reserved name in grant %q accepted", grant)
 		}
@@ -141,5 +142,65 @@ func TestStoredToolGrantThatFailsDecodeHasNoMCPAccess(t *testing.T) {
 	}
 	if slices.Contains(req.Options.AllowedTools, "mcp") || req.Options.Security.AllowedMCPServers != nil {
 		t.Fatalf("corrupted grant reached the request: tools=%v servers=%v", req.Options.AllowedTools, req.Options.Security.AllowedMCPServers)
+	}
+}
+
+// A plain server grant validates as it did before per-tool grants: the reserved-name refusal
+// applies only to tool grants, and allowed_mcp_servers is an array, so no prototype risk.
+func TestPlainGrantNamedConstructorNormalizesAsBefore(t *testing.T) {
+	for _, name := range []string{"constructor", "__proto__"} {
+		got, err := normalizeMCPServers([]string{name})
+		if err != nil || !slices.Equal(got, []string{name}) {
+			t.Fatalf("plain grant %q = %v, %v; want unchanged", name, got, err)
+		}
+	}
+}
+
+// The adapter's fallback treats - and _ as equal when no exact name exists, so a tool part
+// that equals a display prefix up to - and _ is refused too.
+func TestToolGrantRefusesHyphenUnderscoreDisplayPrefix(t *testing.T) {
+	for _, grant := range []string{"notion/notion-search", "my-server/my_server_list"} {
+		if _, err := normalizeMCPServers([]string{grant}); err == nil {
+			t.Fatalf("grant %q accepted; the adapter fallback can resolve it to a prefixed tool", grant)
+		}
+	}
+	if _, err := normalizeMCPServers([]string{"google/calendar_list_events"}); err != nil {
+		t.Fatalf("google/calendar_list_events rejected: %v", err)
+	}
+}
+
+// A tool-grant job has no Bash, so it must get neither the cron CLI text nor CronCLIPath.
+// The plain-grant control proves the same agent and cwd would get both.
+func TestToolGrantJobGetsNoCronCLI(t *testing.T) {
+	configPath := writeMCPConfig(t, `{"mcpServers": {"google": {"command": "fake-google"}}}`)
+	agent := &agents.Agent{Name: "reader", CapabilityProfile: "execute_safe"}
+	cwd := t.TempDir()
+	const exe = "/opt/aurelia/bin/aurelia"
+	cliText := pipelinepkg.CronCLIInstructions(exe, 2, 0, 1, cwd)
+	if cliText == "" {
+		t.Fatal("control: CronCLIInstructions is empty for the test cwd")
+	}
+	runtime := mcpTestRuntime(t, configPath, agent, nil)
+	runtime.SetExePath(exe)
+
+	control, err := runtime.prepareJobRequest(context.Background(), CronJob{ID: "job-cli-plain", OwnerUserID: "1", TargetChatID: 2,
+		Prompt: "agenda", AgentName: "reader", Cwd: cwd, MCPServers: []string{"google"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control.Options.CronCLIPath != exe || !strings.Contains(control.Options.SystemPrompt, cliText) {
+		t.Fatalf("control: plain job lost the cron CLI (path=%q)", control.Options.CronCLIPath)
+	}
+
+	req, err := runtime.prepareJobRequest(context.Background(), CronJob{ID: "job-cli-tool", OwnerUserID: "1", TargetChatID: 2,
+		Prompt: "agenda", AgentName: "reader", Cwd: cwd, MCPServers: []string{"google/calendar_list_events"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Options.CronCLIPath != "" {
+		t.Fatalf("tool-grant job has CronCLIPath %q", req.Options.CronCLIPath)
+	}
+	if strings.Contains(req.Options.SystemPrompt, cliText) {
+		t.Fatal("tool-grant job prompt advertises the cron CLI")
 	}
 }
