@@ -689,3 +689,54 @@ function registerSerializerCases(): void {
   it("keeps reused stream budget owned by successor", keepsReusedStreamBudgetOwnedBySuccessor);
 }
 describe("PI session creation serializer", registerSerializerCases);
+
+// Session file paths in bridge log lines: only the file name may reach stderr.
+function captureStderrSync(run: () => void): string {
+  const original = process.stderr.write;
+  let out = "";
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    out += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    run();
+  } finally {
+    process.stderr.write = original;
+  }
+  return out;
+}
+
+describe("session paths in bridge log lines", () => {
+  it("the production log sink keeps only the session file name of raw SDK errors", () => {
+    const line = captureStderrSync(() => productionSessionManagerDeps().log?.(
+      "get-session-stats error: rid=r1 ENOENT: open '/private/agent-home/sessions/abc.jsonl'",
+    ));
+    assert.match(line, /abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+
+  it("an unmatched implicit resume logs only the session file name", async () => {
+    const deps = {
+      ...productionSessionManagerDeps(),
+      existsSync: () => false,
+      listAll: async () => [],
+      create: (): never => {
+        throw new Error("create stubbed in test");
+      },
+    };
+    let line = "";
+    const original = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      line += String(chunk);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await resolveSessionManagerWith(deps, { continue: true, cwd: "/tmp" }, "/private/agent-home/sessions/abc.jsonl")
+        .catch(() => undefined);
+    } finally {
+      process.stderr.write = original;
+    }
+    assert.match(line, /session not found for resume=abc\.jsonl/);
+    assert.doesNotMatch(line, /private\/agent-home/);
+  });
+});

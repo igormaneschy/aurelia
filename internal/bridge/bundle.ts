@@ -2138,10 +2138,10 @@ function redactSDKError(msg) {
   return msg.replace(BOT_TOKEN_RE, "[TELEGRAM_TOKEN_REDACTED]").replace(/\bsk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bpk-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-ant-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk-proj-[A-Za-z0-9]{20,}/g, "[API_KEY_REDACTED]").replace(/\bsk_live_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bsk_test_[A-Za-z0-9]+/g, "[STRIPE_KEY_REDACTED]").replace(/\bAKIA[A-Z0-9]{16}/g, "[AWS_KEY_REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[GCP_KEY_REDACTED]").replace(/\bghp_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgho_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghu_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghs_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bghr_[A-Za-z0-9]{36}/g, "[GH_TOKEN_REDACTED]").replace(/\bgithub_pat_[0-9A-Za-z_-]+/g, "[GH_PAT_REDACTED]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[JWT_REDACTED]").replace(/-----BEGIN (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----[\s\S]*?-----END (OPENSSH |RSA |DSA |EC |PGP )?PRIVATE KEY-----/g, "[PRIVATE_KEY_BLOCK_REDACTED]").replace(/(Authorization:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[REDACTED]").replace(/\bxai-[A-Za-z0-9]{20,}/g, "[XAI_KEY_REDACTED]").replace(/\bglpat-[A-Za-z0-9_-]{20,}/g, "[GL_TOKEN_REDACTED]").replace(/\bhf_[A-Za-z0-9]{20,}/g, "[HF_TOKEN_REDACTED]").replace(/\bnpm_[A-Za-z0-9]{36}/g, "[NPM_TOKEN_REDACTED]").replace(/\bxox[bpasa]-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]").replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
 }
 function redactedLog(msg) {
-  log(redactSDKError(msg));
+  log(baseNameSessionPaths(redactSDKError(msg)));
 }
 function baseNameSessionPaths(msg) {
-  return msg.replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m) => "".concat(m[0]).concat(m.slice(1, -1).split("/").pop()).concat(m[0])).replace(/(?<![^\s"'`])[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1");
+  return msg.replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m) => "".concat(m[0]).concat(m.slice(1, -1).split("/").pop()).concat(m[0])).replace(/(?<![^\s"'`=])[^\s"'`=]*\/([^\s"'`/=]+\.jsonl)/g, "$1");
 }
 function isBillingError(msg) {
   const lower = msg.toLowerCase();

@@ -1093,15 +1093,18 @@ export function redactSDKError(msg: string): string {
     .replace(/\bxapp-[A-Za-z0-9-]{20,}/g, "[SLACK_TOKEN_REDACTED]");
 }
 
+// redactedLog is the bridge's injected log sink (query runtime and session manager),
+// so every message reaches stderr with secrets redacted and session files reduced to
+// their names, including raw SDK errors that carry a full session path.
 function redactedLog(msg: string): void {
-  log(redactSDKError(msg));
+  log(baseNameSessionPaths(redactSDKError(msg)));
 }
 
-/** Base names of session paths. A quoted path may hold spaces: each quote type excludes only itself, and the quote must precede "/". Known limit: unquoted paths with spaces, and mismatched quotes, keep a first fragment. Call on redacted text. */
+/** Base names of session paths. A quoted path may hold spaces: each quote type excludes only itself, and the quote must precede "/". A path glued to a key (resume=/dir/x.jsonl) keeps the key. Known limit: unquoted paths with spaces, and mismatched quotes, keep a first fragment. Call on redacted text. */
 function baseNameSessionPaths(msg: string): string {
   return msg
     .replace(/"\/[^"\n]*\.jsonl"|'\/[^'\n]*\.jsonl'|`\/[^`\n]*\.jsonl`/g, (m: string) => `${m[0]}${m.slice(1, -1).split("/").pop()}${m[0]}`)
-    .replace(/(?<![^\s"'`])[^\s"'`]*\/([^\s"'`/]+\.jsonl)/g, "$1");
+    .replace(/(?<![^\s"'`=])[^\s"'`=]*\/([^\s"'`/=]+\.jsonl)/g, "$1");
 }
 
 // Detect billing/credit errors from the PI SDK so we can surface clear messages
