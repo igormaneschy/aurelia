@@ -25,12 +25,18 @@ const (
 
 // richDocument is one rich message body and the counts Telegram bounds.
 type richDocument struct {
-	HTML   string
-	Blocks int
-	Depth  int
-	Cols   int
-	Chars  int
+	HTML     string
+	Blocks   int
+	Depth    int
+	Cols     int
+	Chars    int
+	Features richFeatures
 }
+
+// richFeatures records the structures that justify a rich message (design decision 7).
+type richFeatures struct{ Table, Heading, Task, Details, Fenced bool }
+
+func (f richFeatures) any() bool { return f.Table || f.Heading || f.Task || f.Details || f.Fenced }
 
 // richDetailsTag is the only raw HTML the model may use: the collapsible section tags.
 var richDetailsTag = regexp.MustCompile(`</?(details|summary)( open)?>`)
@@ -51,7 +57,7 @@ func richMarkdownToHTML(markdown string) (richDocument, bool) {
 	if r.unbalanced || r.details != 0 || r.summary != 0 {
 		return richDocument{}, false
 	}
-	doc := richDocument{HTML: buf.String(), Blocks: r.blocks, Depth: r.maxDepth, Cols: r.maxCols}
+	doc := richDocument{HTML: buf.String(), Blocks: r.blocks, Depth: r.maxDepth, Cols: r.maxCols, Features: r.feat}
 	doc.Chars = utf8.RuneCountInString(doc.HTML)
 	if doc.Chars > richMaxChars || doc.Blocks > richMaxBlocks || doc.Depth > richMaxDepth || doc.Cols > richMaxColumns {
 		return richDocument{}, false
@@ -64,12 +70,12 @@ type richRenderer struct {
 	blocks, depth, maxDepth, maxCols int
 	details, summary                 int
 	unbalanced                       bool
+	feat                             richFeatures
 }
 
 func (r *richRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindHeading, r.renderHeading)
 	reg.Register(ast.KindParagraph, r.renderParagraph)
-	reg.Register(ast.KindTextBlock, r.renderTextBlock)
 	reg.Register(ast.KindBlockquote, r.renderBlockquote)
 	reg.Register(ast.KindList, r.renderList)
 	reg.Register(ast.KindListItem, r.renderListItem)
@@ -105,15 +111,17 @@ func (r *richRenderer) nest(entering bool) {
 	}
 }
 
-func (r *richRenderer) renderHeading(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
-	level := n.(*ast.Heading).Level
-	level = min(max(level, 1), 6)
+// Block elements separate themselves with their tags. Source newlines are never emitted
+// outside pre/code, because Telegram does not turn them into line breaks.
+func (r *richRenderer) renderHeading(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	level := min(max(n.(*ast.Heading).Level, 1), 6)
 	tag := "h" + strconv.Itoa(level)
 	if entering {
 		r.blocks++
+		r.feat.Heading = true
 		_, _ = w.WriteString("<" + tag + ">")
 	} else {
-		_, _ = w.WriteString("</" + tag + ">\n")
+		_, _ = w.WriteString("</" + tag + ">")
 	}
 	return ast.WalkContinue, nil
 }
@@ -123,14 +131,7 @@ func (r *richRenderer) renderParagraph(w util.BufWriter, _ []byte, _ ast.Node, e
 		r.blocks++
 		_, _ = w.WriteString("<p>")
 	} else {
-		_, _ = w.WriteString("</p>\n")
-	}
-	return ast.WalkContinue, nil
-}
-
-func (r *richRenderer) renderTextBlock(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (ast.WalkStatus, error) {
-	if !entering {
-		_, _ = w.WriteString("\n")
+		_, _ = w.WriteString("</p>")
 	}
 	return ast.WalkContinue, nil
 }
@@ -141,7 +142,7 @@ func (r *richRenderer) renderBlockquote(w util.BufWriter, _ []byte, _ ast.Node, 
 		r.blocks++
 		_, _ = w.WriteString("<blockquote>")
 	} else {
-		_, _ = w.WriteString("</blockquote>\n")
+		_, _ = w.WriteString("</blockquote>")
 	}
 	return ast.WalkContinue, nil
 }
@@ -151,9 +152,9 @@ func (r *richRenderer) renderList(w util.BufWriter, _ []byte, n ast.Node, enteri
 	list := n.(*ast.List)
 	switch {
 	case !entering && list.IsOrdered():
-		_, _ = w.WriteString("</ol>\n")
+		_, _ = w.WriteString("</ol>")
 	case !entering:
-		_, _ = w.WriteString("</ul>\n")
+		_, _ = w.WriteString("</ul>")
 	case list.IsOrdered() && list.Start != 1:
 		_, _ = w.WriteString(`<ol start="` + strconv.Itoa(list.Start) + `">`)
 	case list.IsOrdered():
@@ -169,19 +170,20 @@ func (r *richRenderer) renderListItem(w util.BufWriter, _ []byte, _ ast.Node, en
 		r.blocks++
 		_, _ = w.WriteString("<li>")
 	} else {
-		_, _ = w.WriteString("</li>\n")
+		_, _ = w.WriteString("</li>")
 	}
 	return ast.WalkContinue, nil
 }
 
 func (r *richRenderer) renderCode(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
-		_, _ = w.WriteString("</code></pre>\n")
+		_, _ = w.WriteString("</code></pre>")
 		return ast.WalkContinue, nil
 	}
 	r.blocks++
 	open := "<pre><code>"
 	if fenced, ok := n.(*ast.FencedCodeBlock); ok {
+		r.feat.Fenced = true
 		if lang := string(fenced.Language(src)); richCodeLanguage.MatchString(lang) {
 			open = `<pre><code class="language-` + lang + `">`
 		}
@@ -194,18 +196,22 @@ func (r *richRenderer) renderCode(w util.BufWriter, src []byte, n ast.Node, ente
 	return ast.WalkContinue, nil
 }
 
+// renderHTMLBlock joins the block's lines first, so a newline between two lines of raw text
+// becomes one <br> instead of a lost break at each line end.
 func (r *richRenderer) renderHTMLBlock(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
 	}
 	r.blocks++
 	block := n.(*ast.HTMLBlock)
+	var raw []byte
 	for i := 0; i < block.Lines().Len(); i++ {
-		r.writeRaw(w, segmentValue(block.Lines().At(i), src))
+		raw = append(raw, segmentValue(block.Lines().At(i), src)...)
 	}
 	if block.HasClosure() {
-		r.writeRaw(w, block.ClosureLine.Value(src))
+		raw = append(raw, block.ClosureLine.Value(src)...)
 	}
+	r.writeRaw(w, raw)
 	return ast.WalkContinue, nil
 }
 
@@ -214,13 +220,23 @@ func (r *richRenderer) writeRaw(w util.BufWriter, raw []byte) {
 	s := string(raw)
 	last := 0
 	for _, loc := range richDetailsTag.FindAllStringIndex(s, -1) {
-		_, _ = w.Write(util.EscapeHTML([]byte(s[last:loc[0]])))
+		writeRichText(w, s[last:loc[0]])
 		tag := s[loc[0]:loc[1]]
 		r.trackTag(tag)
 		_, _ = w.WriteString(tag)
 		last = loc[1]
 	}
-	_, _ = w.Write(util.EscapeHTML([]byte(s[last:])))
+	writeRichText(w, s[last:])
+}
+
+// writeRichText escapes text. Telegram ignores source newlines, so a newline inside text
+// becomes <br>; a whitespace run that only separates tags is dropped.
+func writeRichText(w util.BufWriter, s string) {
+	if strings.TrimSpace(s) == "" && strings.Contains(s, "\n") {
+		return
+	}
+	s = strings.Trim(s, "\n")
+	_, _ = w.WriteString(strings.ReplaceAll(string(util.EscapeHTML([]byte(s))), "\n", "<br>"))
 }
 
 func (r *richRenderer) trackTag(tag string) {
@@ -231,6 +247,8 @@ func (r *richRenderer) trackTag(tag string) {
 	counter := &r.details
 	if strings.Contains(tag, "summary") {
 		counter = &r.summary
+	} else if delta > 0 {
+		r.feat.Details = true
 	}
 	*counter += delta
 	if *counter < 0 {
@@ -241,23 +259,24 @@ func (r *richRenderer) trackTag(tag string) {
 func (r *richRenderer) renderThematicBreak(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
 		r.blocks++
-		_, _ = w.WriteString("<hr>\n")
+		_, _ = w.WriteString("<hr>")
 	}
 	return ast.WalkContinue, nil
 }
 
 func (r *richRenderer) renderTable(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
+		r.feat.Table = true
 		_, _ = w.WriteString("<table bordered>")
 	} else {
-		_, _ = w.WriteString("</table>\n")
+		_, _ = w.WriteString("</table>")
 	}
 	return ast.WalkContinue, nil
 }
 
 func (r *richRenderer) renderTableRow(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
-		_, _ = w.WriteString("</tr>\n")
+		_, _ = w.WriteString("</tr>")
 		return ast.WalkContinue, nil
 	}
 	r.blocks++
@@ -294,6 +313,7 @@ func (r *richRenderer) renderTableCell(w util.BufWriter, _ []byte, n ast.Node, e
 	return ast.WalkContinue, nil
 }
 
+// renderText writes a soft or hard line break as <br>, the only way Telegram breaks a line.
 func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
@@ -301,7 +321,7 @@ func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, ente
 	t := n.(*ast.Text)
 	_, _ = w.Write(util.EscapeHTML(t.Segment.Value(src)))
 	if t.SoftLineBreak() || t.HardLineBreak() {
-		_, _ = w.WriteString("\n")
+		_, _ = w.WriteString("<br>")
 	}
 	return ast.WalkContinue, nil
 }
@@ -346,6 +366,7 @@ func (r *richRenderer) renderStrikethrough(w util.BufWriter, _ []byte, _ ast.Nod
 
 func (r *richRenderer) renderTaskCheckBox(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
+		r.feat.Task = true
 		if n.(*extast.TaskCheckBox).IsChecked {
 			_, _ = w.WriteString(`<input type="checkbox" checked>`)
 		} else {
@@ -358,16 +379,16 @@ func (r *richRenderer) renderTaskCheckBox(w util.BufWriter, _ []byte, n ast.Node
 // renderLink emits an anchor only for http and https destinations; any other link is its text.
 func (r *richRenderer) renderLink(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	dest := n.(*ast.Link).Destination
-	return r.writeAnchor(w, dest, entering), nil
+	return writeAnchor(w, dest, entering), nil
 }
 
 // renderImage keeps the alt text as a link when the source is http or https, never embedding media.
 func (r *richRenderer) renderImage(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	dest := n.(*ast.Image).Destination
-	return r.writeAnchor(w, dest, entering), nil
+	return writeAnchor(w, dest, entering), nil
 }
 
-func (r *richRenderer) writeAnchor(w util.BufWriter, dest []byte, entering bool) ast.WalkStatus {
+func writeAnchor(w util.BufWriter, dest []byte, entering bool) ast.WalkStatus {
 	if safeRichURL(dest) {
 		if entering {
 			_, _ = w.WriteString(`<a href="` + string(util.EscapeHTML(dest)) + `">`)

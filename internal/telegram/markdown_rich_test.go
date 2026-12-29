@@ -165,7 +165,8 @@ func TestRichPortugueseAndEmojiCountRunes(t *testing.T) {
 var richTagPattern = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s[^<>]*)?)>`)
 
 var richAllowedTags = map[string]bool{
-	"b": true, "i": true, "s": true, "code": true, "pre": true, "a": true,
+	"br": true,
+	"b":  true, "i": true, "s": true, "code": true, "pre": true, "a": true,
 	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
 	"p": true, "ul": true, "ol": true, "li": true, "input": true, "table": true,
 	"tr": true, "th": true, "td": true, "blockquote": true, "details": true,
