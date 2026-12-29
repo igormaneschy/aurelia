@@ -19,14 +19,12 @@ const MALFORMED = "malformed MCP tool grant: refused for cron";
 export function parseCronMCPToolGrants(raw: unknown, servers: readonly string[]): ParsedToolGrants {
   if (raw === undefined) return { ok: true, grants: undefined };
   if (!isPlainObject(raw) || Object.keys(raw).length === 0) return { ok: false, reason: MALFORMED };
-  // A Map keeps names such as "__proto__" as their own keys.
   const entries = Object.entries(raw);
   const grants = new Map<string, string[]>();
   for (const [server, tools] of entries) {
     if (!servers.includes(server) || !isValidToolList(tools)) return { ok: false, reason: MALFORMED };
     grants.set(server, [...tools]);
   }
-  // Every raw entry must survive parsing; a dropped server would fall back to plain rules.
   if (grants.size !== entries.length) return { ok: false, reason: MALFORMED };
   return { ok: true, grants };
 }
@@ -80,8 +78,7 @@ function judgeCall(input: Record<string, unknown>, keys: string[], server: strin
     return block("MCP call for a tool-granted server must name one tool with tool");
   }
   const tool = input.tool;
-  // Only the raw granted name: the adapter resolves displayed names first, so a
-  // prefixed name can reach another tool.
+  // Raw name only: the adapter resolves display names first.
   if (!tools.includes(tool)) {
     return block("tool is not granted for this server; call the granted tool by its exact raw name");
   }

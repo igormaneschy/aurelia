@@ -15,22 +15,13 @@ var mcpServerGrantPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // mcpToolNamePattern bounds a granted tool name. The bridge and the adapter
 // match it exactly, so separators, wildcards and whitespace are not admitted.
-var mcpToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var mcpToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,63}$`)
 
-// mcpShortSuffixPattern is the adapter's "short" prefix rule: a trailing "mcp" is dropped.
+// mcpShortSuffixPattern drops a trailing "mcp", as the adapter's "short" prefix mode does.
 var mcpShortSuffixPattern = regexp.MustCompile(`(?i)-?mcp$`)
 
-// maxMCPToolGrantLength keeps tool names under the adapter's 64-character display
-// limit, where longer names are cut and suffixed with a hash.
-const maxMCPToolGrantLength = 63
-
-// reservedMCPNames are Object.prototype keys. A server with such a name could be
-// looked up through the prototype chain, so the name is refused everywhere.
-var reservedMCPNames = map[string]bool{
-	"__proto__": true, "constructor": true, "prototype": true, "toString": true, "valueOf": true,
-	"hasOwnProperty": true, "isPrototypeOf": true, "propertyIsEnumerable": true, "toLocaleString": true,
-	"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
-}
+// reservedMCPNames are Object.prototype keys, refused as server names.
+var reservedMCPNames = map[string]bool{"__proto__": true, "constructor": true, "prototype": true, "toString": true, "valueOf": true, "hasOwnProperty": true, "isPrototypeOf": true, "propertyIsEnumerable": true, "toLocaleString": true, "__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true}
 
 // NormalizeMCPServers exposes the grant normalization used by service and
 // scheduled-agent registration.
@@ -79,38 +70,28 @@ func normalizeMCPServers(servers []string) ([]string, error) {
 	return names, nil
 }
 
-// validateMCPGrantEntry accepts a whole-server name as before, or a
-// <server>/<tool> grant whose two parts match the strict patterns.
+// validateMCPGrantEntry accepts a whole-server name, or a <server>/<tool> grant whose tool
+// part cannot equal another tool's display name (see displayPrefixOf).
 func validateMCPGrantEntry(entry string) error {
 	if !strings.Contains(entry, "/") {
-		if strings.ContainsAny(entry, " \t\r\n,") {
+		if strings.ContainsAny(entry, " \t\r\n,") || reservedMCPNames[entry] {
 			return fmt.Errorf("invalid MCP server name %q", entry)
-		}
-		if reservedMCPNames[entry] {
-			return fmt.Errorf("MCP server name %q is reserved", entry)
 		}
 		return nil
 	}
 	server, tool, _ := strings.Cut(entry, "/")
-	if !mcpServerGrantPattern.MatchString(server) || reservedMCPNames[server] {
-		return fmt.Errorf("invalid MCP tool grant %q: server part must be letters, digits, '_' or '-' and not a reserved name", entry)
-	}
-	if !mcpToolNamePattern.MatchString(tool) {
-		return fmt.Errorf("invalid MCP tool grant %q: tool part must be letters, digits, '_', '.' or '-', with one slash", entry)
-	}
-	if len(tool) > maxMCPToolGrantLength {
-		return fmt.Errorf("invalid MCP tool grant %q: tool part is longer than %d characters", entry, maxMCPToolGrantLength)
+	if !mcpServerGrantPattern.MatchString(server) || reservedMCPNames[server] || !mcpToolNamePattern.MatchString(tool) {
+		return fmt.Errorf("invalid MCP tool grant %q: use <server>/<tool>; server letters, digits, '_' or '-' (not a reserved name); tool letters, digits, '_', '.' or '-', at most 63 characters", entry)
 	}
 	if prefix, ok := displayPrefixOf(server, tool); ok {
-		return fmt.Errorf("invalid MCP tool grant %q: tool part starts with %q, the display prefix of server %q; the adapter can resolve that name to another tool. Grant the tool by its name without the prefix", entry, prefix+"_", server)
+		return fmt.Errorf("invalid MCP tool grant %q: tool starts with %q, the display prefix of server %q, which the adapter can resolve to another tool; grant the tool without the prefix", entry, prefix+"_", server)
 	}
 	return nil
 }
 
-// displayPrefixOf reports the adapter's display prefix of server that tool starts with.
-// The prefix modes derivable from the server name are "server" (server name), "short"
-// (name without a trailing mcp) and "mcp" ("mcp__" + server name). The "none" mode and
-// a custom toolPrefix are outside this check; see the limits in the design.
+// displayPrefixOf returns the display prefix of server, among the adapter's "server",
+// "short" and "mcp" modes, that tool starts with. The "none" mode and a custom toolPrefix
+// are outside this check (see the design limits).
 func displayPrefixOf(server, tool string) (string, bool) {
 	short := mcpShortSuffixPattern.ReplaceAllString(server, "")
 	if short == "" {
@@ -124,28 +105,17 @@ func displayPrefixOf(server, tool string) (string, bool) {
 	return "", false
 }
 
-// normalizeJobMCPGrant normalizes a job's grant and applies the job-level rule that
-// memory admin cannot be combined with per-tool grants.
+// normalizeJobMCPGrant normalizes a job's grant. Memory admin cannot be combined with a
+// per-tool grant: such a job runs only the mcp gateway, so the flag would have no effect.
 func normalizeJobMCPGrant(job CronJob) ([]string, error) {
 	servers, err := normalizeMCPServers(job.MCPServers)
 	if err != nil {
 		return nil, err
 	}
-	job.MCPServers = servers
-	if err := checkToolGrantMemoryAdmin(job); err != nil {
-		return nil, err
+	if job.AllowMemoryAdmin && mcpGrantTools(servers) != nil {
+		return nil, fmt.Errorf("--allow-memory-admin cannot be combined with a per-tool MCP grant: the job runs only the mcp gateway")
 	}
 	return servers, nil
-}
-
-// checkToolGrantMemoryAdmin refuses memory admin on a job with per-tool grants. Such a job
-// runs only the mcp gateway, so the flag would have no effect and the card would show an
-// admin right the job cannot use.
-func checkToolGrantMemoryAdmin(job CronJob) error {
-	if job.AllowMemoryAdmin && mcpGrantTools(job.MCPServers) != nil {
-		return fmt.Errorf("--allow-memory-admin cannot be combined with a per-tool MCP grant: the job runs only the mcp gateway")
-	}
-	return nil
 }
 
 // rejectWholeAndToolGrant refuses a server that is granted both whole and by
