@@ -76,11 +76,31 @@ Três trilhas independentes, mais uma correção de desenho em AUD-09:
 
 `internal/pipeline/redaction.go:127`: a correspondência inteira, incluindo a chave colada e o diretório, é trocada pelo nome. Consequência: a chave é descartada; o diretório também, salvo quando há espaço no diretório (fragmento após o espaço, limite já documentado no código). Não reproduzido por teste de execução.
 
+### Trilha ferramentas do bridge (lista vazia com contexto de segurança)
+
+- **Vermelho:** `sessionToolAllowlist` (bridge/session-tool-allowlist.test.ts) falhou para observe com cwd: a lista ficou `undefined`, que o SDK trata como defaults (built-ins, Bash e Write).
+- **Correção no ponto de decisão:** com `security.enabled` e sem ferramenta concedida, o bridge envia `tools: []`. Sem lista, `utility tools` (mcp incluído) não são acrescentadas.
+- **Verificação no SDK instalado:** `dist/core/sdk.js` (`allowedToolNames = options.tools ?? …`) passa `[]` adiante; `dist/core/agent-session.js` (`_isAllowedTool`) bloqueia tudo quando a lista está vazia, inclusive ferramentas MCP.
+- **Chamadores com contexto de segurança:** em `internal/`, `Options.Security` é definido por `buildBridgeRequest` (`pipeline.go:701`, usado pelo turno de chat em `processRunWithCancel`, `compaction_lifecycle.go:73`) e pelo cron (`cron/runtime.go:516`). Telegram (`commands_cron.go:302`, `bootstrap_profile.go:135`), `steer`, `follow-up`, `abort`, `get-state` e `compact-session` não definem contexto e mantêm o comportamento atual.
+- **Mudança de comportamento para o chat sem diretório:** o perfil observe não tem ferramentas (`ProfileTools` nil). Antes, a lista nula com denylist virava "todos os built-ins menos os negados", então um chat sem cwd recebia WebSearch e WebFetch nativos, mais `mcp` e as ferramentas web de extensão. Agora recebe nenhuma ferramenta, como o prompt de observe já afirma. Perda visível: busca e leitura web em chats sem diretório. Ferramentas de memória ai-memory já não existiam nesse perfil.
+- **`waitForRegisteredTools` com lista vazia** devolve as ferramentas já registradas sem esperar (`query-session.ts`, `expectedExtensionTools` vazio): não há espera nem travamento.
+- **Prompt:** `prompt_builder.go:479` já omite a seção de segurança para observe ("no tools"), coerente com a lista vazia.
+
+### Trilha web (cron)
+
+- **Origem:** o bridge adiciona `code_search`, `fetch_content` e `get_search_content` a qualquer allowlist que não as negue. Um job sem `WebFetch` acabava com acesso à rede sem que a revisão dissesse isso.
+- **Correção:** `applyCronCapabilityGrant` nega `WebToolNames` quando `WebFetch` não está concedido (sem duplicatas, via `appendToolNames`). Jobs com `WebFetch` não mudam.
+- **Fonte única:** `cron.WebToolNames` alimenta a concessão e a linha `Rede:` do cartão. `TestWebToolNamesMatchBridgeUtilityTools` lê `EXTENSION_UTILITY_TOOLS` de `bridge/index.ts` e falha se uma ferramenta utilitária nova não for web (exceto `mcp`).
+- **Cartão:** a frase fixa sobre ferramentas web sai; a linha `Rede:` lista só o que não está negado.
+- **Aprovações invalidadas:** todo job aprovado cuja lista final não contém `WebFetch` ganha três negações novas, muda de hash e não é despachado até nova revisão. Inclui read_only, edit_project e observe com a guarda de lista nula. Jobs execute_safe/privileged com `WebFetch` não mudam.
+- **Falha fechada, mas sem mensagem:** a divergência de aprovação vira `ErrApprovalRequired` e é tratada como ocorrência adiada (`cwd_dispatch.go:57`, `scheduler.go:166-172`): nada é executado e nada é enviado ao dono. Ver pontos em aberto.
+- **Job `once`:** o `scheduler.go:207-209` que desativa um job `once` só roda para execuções que chegaram ao fim. Ocorrências adiadas retornam antes, então o job continua ativo e é reavaliado a cada ciclo; sem nova revisão ele não roda. Um `once` cujo horário já passou não pode ser aprovado (ver o cartão).
+
 ## Risks / Trade-offs
 
 - Lista do agente, após a correção, é um slice novo por job: custo de cópia por requisição de cron, desprezível (listas de dezenas de nomes).
 - Escritor de linha: custo por linha de log (medido em tasks.md).
-- Mudança de hash de aprovação para listas antes corrompidas: não testada diretamente.
+- Hash de aprovação: pedidos com as mesmas listas mantêm o hash (golden `26e2e16e…` em `TestCronWebRuleKeepsFingerprintForUnchangedRequests`). Jobs sem `WebFetch` ganham as negações web, mudam de hash e as aprovações anteriores deixam de valer (ver trilha web).
 
 ## Validation
 

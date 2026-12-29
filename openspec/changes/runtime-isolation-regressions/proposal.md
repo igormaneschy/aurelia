@@ -19,6 +19,10 @@ Cada trilha seguiu a regra de reproduzir antes de mudar a produção.
 - **Sessão em logs:** `redactedLog` aplica o basename; regex de chave opcional.
 - **Fora de escopo:** AUD-07; `sessionFilePathRE` em Go (follow-up); mudança de protocolo; deploy; versão; CHANGELOG.
 
+- **Bridge (rodada 5):** `sessionToolAllowlist` envia lista vazia quando o contexto de segurança está habilitado e nada foi concedido; observe com cwd deixa de receber Bash, Write e web.
+- **Cron web (rodada 5):** `applyCronCapabilityGrant` nega `WebToolNames` quando `WebFetch` não está concedido; o cartão mostra a linha `Rede:` com as ferramentas web de fato disponíveis.
+- **Documentação (rodada 5):** `docs/CRON_APPROVAL.md` e os textos de design, tarefas e spec de observabilidade.
+
 ## Capabilities
 
 ### New Capabilities
@@ -26,6 +30,7 @@ Cada trilha seguiu a regra de reproduzir antes de mudar a produção.
 - `pipeline-chat-scope-isolation`: o escopo de chat não grava na lista de ferramentas do perfil.
 - `observability-log-redaction`: nenhum token em texto puro na linha final.
 - `cron-grant-isolation`: a concessão de cron não grava nas listas do agente.
+- `bridge-empty-tool-allowlist`: contexto de segurança habilitado sem ferramenta concedida recebe lista vazia, não defaults do SDK.
 - `bridge-session-log-paths`: linhas de log do bridge mostram só o nome do arquivo de sessão.
 
 ### Modified Capabilities

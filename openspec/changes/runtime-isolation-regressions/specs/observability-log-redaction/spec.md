@@ -1,6 +1,6 @@
 ## Purpose
 
-Garantir que nenhum token de bot apareça em texto puro na linha de log final, em formato texto ou JSON, qualquer que seja o caminho pelo qual o valor chegou ao logger.
+Garantir que nenhum token de bot apareça em texto puro na saída de `initLogger`, em formato texto ou JSON, qualquer que seja o caminho pelo qual o valor chegou ao logger. Não cobre outras saídas de log, como `log.Printf` ou o sink de log do bridge.
 
 ## ADDED Requirements
 

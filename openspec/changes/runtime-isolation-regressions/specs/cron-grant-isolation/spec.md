@@ -38,3 +38,22 @@ A preparação de um job MUST falhar quando a lista de ferramentas concedida ao 
 
 - **WHEN** um agente observe declara `Bash` em `AllowedTools`, com cwd e sem concessão MCP
 - **THEN** a preparação do pedido retorna erro e nenhum pedido é enviado ao bridge
+
+### Requirement: Cron jobs without WebFetch MUST deny the web utility tools
+
+Quando a lista final de ferramentas de um job não contém `WebFetch`, a concessão MUST negar `code_search`, `fetch_content` e `get_search_content`, sem duplicatas. A lista de nomes MUST vir de uma única fonte, e um teste MUST falhar se o bridge definir uma ferramenta utilitária nova que não seja web (exceto `mcp`).
+
+#### Scenario: Job without WebFetch
+
+- **WHEN** um job sem agente, sem diretório e com um grant MCP é preparado
+- **THEN** a lista de negações contém cada nome web exatamente uma vez e a lista concedida não contém `WebFetch`
+
+#### Scenario: Job that keeps WebFetch
+
+- **WHEN** um job execute_safe com `WebFetch` concedido é preparado
+- **THEN** nenhum nome web é negado por esta regra
+
+#### Scenario: Fingerprint of an unchanged request
+
+- **WHEN** uma requisição cujas listas não recebem negação web é convertida em fingerprint
+- **THEN** o valor é o mesmo de antes desta mudança (golden `26e2e16e…`)
