@@ -78,6 +78,75 @@ function enforcementOf(decision) {
   return void 0;
 }
 
+// cron-mcp-policy.ts
+var TOOL_NAME = /^[A-Za-z0-9_.-]+$/;
+var CALL_FIELDS = /* @__PURE__ */ new Set(["tool", "server", "args"]);
+var DESCRIBE_FIELDS = /* @__PURE__ */ new Set(["describe", "server"]);
+var MALFORMED = "malformed MCP tool grant: refused for cron";
+function parseCronMCPToolGrants(raw, servers) {
+  if (raw === void 0) return { ok: true, grants: void 0 };
+  if (!isPlainObject(raw) || Object.keys(raw).length === 0) return { ok: false, reason: MALFORMED };
+  const grants = {};
+  for (const [server, tools] of Object.entries(raw)) {
+    if (!servers.includes(server) || !isValidToolList(tools)) return { ok: false, reason: MALFORMED };
+    grants[server] = [...tools];
+  }
+  return { ok: true, grants };
+}
+function isValidToolList(value) {
+  return Array.isArray(value) && value.length > 0 && value.every((tool) => typeof tool === "string" && TOOL_NAME.test(tool));
+}
+function gateToolGrantedCall(input, rawTools, servers) {
+  const parsed = parseCronMCPToolGrants(rawTools, servers);
+  if (!parsed.ok) return block(parsed.reason);
+  if (parsed.grants === void 0) return void 0;
+  return judgeToolGrantedCall(input, parsed.grants, servers);
+}
+function judgeToolGrantedCall(input, grants, servers) {
+  const named = [input.server, input.connect, input.instructions].filter(
+    (value) => typeof value === "string"
+  );
+  if (!named.some((name) => Object.hasOwn(grants, name))) return void 0;
+  const server = typeof input.server === "string" ? input.server : "";
+  if (!servers.includes(server) || !Object.hasOwn(grants, server)) {
+    return block("MCP calls naming a tool-granted server must name that server with server");
+  }
+  const tools = grants[server] ?? [];
+  const keys = Object.keys(input);
+  if (keys.includes("describe")) return judgeDescribe(input, keys, tools);
+  return judgeCall(input, keys, server, tools);
+}
+function judgeCall(input, keys, server, tools) {
+  const extra = keys.find((key) => !CALL_FIELDS.has(key));
+  if (extra !== void 0) return block("MCP field not allowed for a tool-granted server: ".concat(extra));
+  if (typeof input.tool !== "string") {
+    return block("MCP call for a tool-granted server must name one tool with tool");
+  }
+  const tool = input.tool;
+  if (!tools.some((granted) => tool === granted || tool === "".concat(server, "_").concat(granted))) {
+    return block("tool is not granted for this server");
+  }
+  if (input.args !== void 0 && !isPlainObject(input.args)) {
+    return block("MCP args for a tool-granted server must be a JSON object");
+  }
+  return { decision: "allow" };
+}
+function judgeDescribe(input, keys, tools) {
+  if (!keys.every((key) => DESCRIBE_FIELDS.has(key))) {
+    return block("describe for a tool-granted server takes only describe and server");
+  }
+  if (typeof input.describe !== "string" || !tools.includes(input.describe)) {
+    return block("describe is allowed only for a granted tool name");
+  }
+  return { decision: "allow" };
+}
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function block(reason) {
+  return { decision: "block", reason };
+}
+
 // tool-policy-map.ts
 var ENTRIES = {
   read: { cls: "path", canonical: "Read" },
@@ -2859,6 +2928,8 @@ function evaluateCronMCPPolicy(toolName, input, cfg) {
     };
   }
   const allowed = cfg.allowed_mcp_servers ?? [];
+  const toolGate = gateToolGrantedCall(input, cfg.allowed_mcp_tools, allowed);
+  if (toolGate !== void 0) return toolGate;
   if (input.action !== void 0) {
     return {
       decision: "block",
@@ -3066,9 +3137,9 @@ function textFromContent(content) {
   let usedRunes = 0;
   for (const item of content.slice(0, MAX_TOOL_INPUT_ITEMS)) {
     if (typeof item !== "object" || item === null) continue;
-    const block = item;
-    if (block.type !== "text" || typeof block.text !== "string") continue;
-    const safeBlock = sanitizeBridgeText(block.text, MAX_EVENT_TEXT_RUNES);
+    const block2 = item;
+    if (block2.type !== "text" || typeof block2.text !== "string") continue;
+    const safeBlock = sanitizeBridgeText(block2.text, MAX_EVENT_TEXT_RUNES);
     const piece = truncateBridgeRunes(safeBlock, MAX_EVENT_TEXT_RUNES - usedRunes);
     text += piece;
     usedRunes += Array.from(piece).length;
