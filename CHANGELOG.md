@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.75.1] - 2026-12-30
+
+### Changed
+- **Telegram:** Rich messages show a blank line between paragraphs and keep a list close to the sentence that introduces it.
+- **Telegram:** With rich messages on, chat answers are guided to use tables only for short values and to put explanations in a list below.
+
 ## [0.75.0] - 2026-12-29
 
 ### Added
