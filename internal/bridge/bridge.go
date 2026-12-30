@@ -26,6 +26,9 @@ const (
 	stopReaderWait           = 10 * time.Second
 	cleanupReaderWait        = 1 * time.Second
 	processRetirementTimeout = 5 * time.Second
+
+	// defaultExecuteTimeout bounds one Execute proxy when no pipeline cap is wired.
+	defaultExecuteTimeout = 30 * time.Minute
 )
 
 var errTooManyStreams = errors.New("bridge: too many active request streams")
@@ -118,6 +121,15 @@ func New(bridgeDir string, bundlePath string) *Bridge {
 		slots:        newRequestSlotTracker(),
 		streamBudget: newAggregateStreamBudget(),
 	}
+}
+
+// executeDeadlineFor returns the proxy deadline for one request. Pipeline runs set
+// ExecuteDeadline; every other request keeps defaultExecuteTimeout.
+func executeDeadlineFor(req Request) time.Duration {
+	if req.ExecuteDeadline > 0 {
+		return req.ExecuteDeadline
+	}
+	return defaultExecuteTimeout
 }
 
 // SetOnDeath registers a callback invoked when the bridge process exits
@@ -494,6 +506,7 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 	// channel is a bounded (and explicit) additional byte budget for the
 	// consumer-facing proxy: eventChannelBuffer * maxEventPayloadBytes.
 	out := make(chan Event, eventChannelBuffer)
+	executeTimeout := executeDeadlineFor(req)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -524,8 +537,8 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 		}
 
 		// Hard timeout to prevent goroutine leak if bridge process hangs
-		// and never closes ch. Matches pipeline.bridgeExecutionTimeout (30m).
-		timer := time.NewTimer(30 * time.Minute)
+		// and never closes ch. Set from the pipeline cap plus a grace period.
+		timer := time.NewTimer(executeTimeout)
 		defer timer.Stop()
 
 		forward := func(ev Event) bool {
@@ -536,8 +549,8 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 				cancelPending()
 				return false
 			case <-timer.C:
-				slog.Error("bridge: Execute proxy goroutine timed out after 30 minutes",
-					"request_id", req.RequestID)
+				slog.Error("bridge: Execute proxy goroutine timed out",
+					"timeout", executeTimeout, "request_id", req.RequestID)
 				cancelPending()
 				return false
 			}
@@ -593,8 +606,8 @@ func (b *Bridge) execute(ctx context.Context, req Request, process *exec.Cmd) (<
 				cancelPending()
 				return
 			case <-timer.C:
-				slog.Error("bridge: Execute proxy goroutine timed out after 30 minutes",
-					"request_id", req.RequestID)
+				slog.Error("bridge: Execute proxy goroutine timed out",
+					"timeout", executeTimeout, "request_id", req.RequestID)
 				cancelPending()
 				return
 			}

@@ -67,3 +67,63 @@ O feedback de execução longa MUST ser temporizado, com no máximo uma mensagem
 - **WHEN** o intervalo de feedback passa várias vezes
 - **THEN** no máximo uma mensagem de progresso é enviada por intervalo
 - **AND** mensagens idênticas consecutivas não são reenviadas
+
+### Requirement: LT2 — Requisição IPC ativa não é cortada por silêncio do cliente
+
+O servidor IPC MUST NOT cancelar uma requisição em andamento só porque o cliente ficou sem enviar dados pelo deadline ocioso. Conexões ociosas, sem requisição ativa, MUST continuar fechadas após o deadline limitado. EOF, erro de leitura, ordem de mensagens enfileiradas e cancelamento MUST manter o comportamento atual, inclusive o evento terminal de handlers request/response.
+
+#### Scenario: execução ativa sem tráfego do cliente não é cancelada
+
+- **GIVEN** uma requisição IPC ativa e nenhum dado do cliente além do deadline ocioso
+- **WHEN** o deadline ocioso expira
+- **THEN** a requisição não é cancelada por esse deadline
+- **AND** a requisição termina com evento terminal
+
+#### Scenario: desconexão com requisição ativa cancela e preserva a fila
+
+- **GIVEN** uma requisição ativa com uma mensagem enfileirada
+- **WHEN** o cliente fecha a conexão (EOF)
+- **THEN** o contexto da requisição é cancelado imediatamente
+- **AND** a mensagem enfileirada é preservada, não descartada silenciosamente
+
+#### Scenario: conexão ociosa é fechada após o deadline limitado
+
+- **GIVEN** uma conexão sem requisição ativa
+- **WHEN** o deadline ocioso expira
+- **THEN** a conexão é fechada
+
+### Requirement: LT2 — SaveEditable preserva campos não editados
+
+Salvar a configuração editável MUST preservar todo campo que não edita, incluindo `pipeline`, `security`, `session_lifecycle` e `observability`. Um salvamento que falha na validação ou não consegue ler o arquivo existente MUST deixar o arquivo inalterado.
+
+#### Scenario: salvar campos editáveis mantém o teto configurado
+
+- **GIVEN** um arquivo com `pipeline.safety_cap_minutes` = 240
+- **WHEN** campos editáveis são salvos
+- **THEN** `pipeline.safety_cap_minutes` continua 240
+
+#### Scenario: arquivo existente inválido não é sobrescrito
+
+- **GIVEN** um arquivo de configuração ilegível
+- **WHEN** o salvamento editável é tentado
+- **THEN** a operação retorna erro
+- **AND** os bytes do arquivo permanecem idênticos
+
+#### Scenario: valor de teto inválido não é gravado
+
+- **GIVEN** um valor de teto fora dos limites explícitos
+- **WHEN** o salvamento editável é tentado
+- **THEN** a operação falha antes de qualquer escrita
+
+### Requirement: LT2 — Teto verificado com relógio controlado
+
+O disparo do teto MUST ser provado com relógio controlado, sem espera real: a execução não é cancelada antes do valor configurado, é cancelada nele com origem `max_execution_timeout`, e a mensagem ao usuário informa o limite configurado.
+
+#### Scenario: teto dispara exatamente no valor configurado
+
+- **GIVEN** um teto configurado e relógio controlado
+- **WHEN** o relógio avança até um instante antes do teto
+- **THEN** nenhum cancelamento ocorre
+- **WHEN** o relógio avança até o teto
+- **THEN** a execução é cancelada com origem `max_execution_timeout`
+- **AND** a mensagem informa o limite configurado

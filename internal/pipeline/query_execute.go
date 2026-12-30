@@ -142,7 +142,7 @@ func (s *Service) bridgeQuery(ctx context.Context, req bridge.Request) (<-chan b
 	if s.testBridgeQuery != nil {
 		return s.testBridgeQuery(ctx, req)
 	}
-	return s.bridge.Execute(ctx, req)
+	return s.runBridgeExecute(ctx, req)
 }
 
 // executeSync sends a synchronous bridge command (follow-up, abort, ...),

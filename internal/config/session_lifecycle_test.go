@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/igormaneschy/aurelia/internal/runtime"
@@ -298,26 +299,25 @@ func TestSessionLifecycleConfig_IsOmittedFromEditable(t *testing.T) {
 
 // testRuntime creates a temporary runtime for testing. The cleanup function
 // restores the previous environment state.
+// testRuntime returns a resolver rooted in a fresh temporary AURELIA_HOME.
+// t.Setenv restores the ambient environment when the test ends; cleanup remains
+// for existing callers and performs no work.
 func testRuntime(t *testing.T) (*runtime.PathResolver, func()) {
 	t.Helper()
 	tmpDir := t.TempDir()
-	origHome := os.Getenv("AURELIA_HOME")
-	os.Setenv("AURELIA_HOME", tmpDir)
+	t.Setenv("AURELIA_HOME", tmpDir)
 
 	r, err := runtime.New()
 	if err != nil {
 		t.Fatalf("runtime.New: %v", err)
 	}
-
-	cleanup := func() {
-		if origHome != "" {
-			os.Setenv("AURELIA_HOME", origHome)
-		} else {
-			os.Unsetenv("AURELIA_HOME")
-		}
+	if got := os.Getenv("AURELIA_HOME"); got != tmpDir {
+		t.Fatalf("AURELIA_HOME = %q, want isolated temp dir %q", got, tmpDir)
 	}
-
-	return r, cleanup
+	if !strings.HasPrefix(r.AppConfig(), tmpDir+string(filepath.Separator)) {
+		t.Fatalf("AppConfig() = %q outside temporary AURELIA_HOME %q", r.AppConfig(), tmpDir)
+	}
+	return r, func() {}
 }
 
 func TestSessionLifecycleConfig_LargeTurnsBeforeCompact(t *testing.T) {

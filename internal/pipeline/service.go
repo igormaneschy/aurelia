@@ -134,7 +134,9 @@ type Service struct {
 	// OnEvent is called when executeQuery emits an observable event (retry, fallback).
 	// The callback must be fast and fail-open. May be nil.
 	OnEvent func(chatID int64, threadID int, userID int64, phase, level, message string)
-	// testBridgeQuery overrides bridge.Execute in tests when set.
+	// timerFactory injects the run-cap and warning clock in tests; nil uses time.NewTimer.
+	timerFactory func(d time.Duration) (<-chan time.Time, func() bool)
+	// testBridgeQuery overrides the run's bridge call in tests when set.
 	testBridgeQuery    func(ctx context.Context, req bridge.Request) (<-chan bridge.Event, error)
 	testSessionStats   func(ctx context.Context, opts bridge.RequestOptions) (*bridge.SessionStats, error)
 	testCompactSession func(ctx context.Context, chatID int64, threadID int, userID int64, opts bridge.RequestOptions) (*bridge.CompactSessionResult, error)

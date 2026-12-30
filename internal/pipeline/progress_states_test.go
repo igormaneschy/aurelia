@@ -324,8 +324,8 @@ func TestProcessBridgeEvents_StaleOwnerEmitsCanceledState(t *testing.T) {
 
 // TestHeartbeatMonitor_EmitsWaitingState drives the real heartbeat state
 // machine with short intervals: the waiting state fires after the threshold,
-// refreshes on a cadence while the silence continues, and a tool signal
-// resets the gap so a fresh waiting state can fire.
+// identical repeated feedback is suppressed while silent (LT4), and a tool
+// signal resets the gap and feedback cycle so waiting can fire again.
 func TestHeartbeatMonitor_EmitsWaitingState(t *testing.T) {
 	progress := &recordingProgress{}
 	done := make(chan struct{})
@@ -351,15 +351,15 @@ func TestHeartbeatMonitor_EmitsWaitingState(t *testing.T) {
 		t.Fatalf("states = %v, want first [waiting] after threshold", states)
 	}
 
-	// While the model stays silent, the state refreshes on the cadence
-	// (every 3 intervals) instead of freezing at the first beat.
+	// While the model stays silent the state/copy is unchanged, so LT4
+	// suppresses the repeated feedback instead of re-sending it every cadence.
 	time.Sleep(45 * time.Millisecond)
-	if got := len(progress.recorded()); got < 2 {
-		t.Fatalf("states = %v, want refresh while silent (>= 2 waiting)", progress.recorded())
+	if got := len(progress.recorded()); got != 1 {
+		t.Fatalf("states = %v, want repeated identical waiting suppressed (1)", progress.recorded())
 	}
 
-	// Tool signal resets the gap; a fresh waiting state must fire after the
-	// threshold again.
+	// Tool signal resets the gap and the feedback cycle; a fresh waiting
+	// state must fire after the threshold again.
 	before := len(progress.recorded())
 	sig <- struct{}{}
 	states = waitForStates(before + 1)

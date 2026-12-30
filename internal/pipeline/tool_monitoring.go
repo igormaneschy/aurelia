@@ -1,11 +1,13 @@
 package pipeline
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // toolCallTracker counts cumulative tool calls in one run so /status and the
@@ -64,7 +66,7 @@ const (
 // toolCallSnapshot fingerprints one tool_use event for pattern matching.
 type toolCallSnapshot struct {
 	name    string
-	inputFp string // stable input fingerprint (JSON keys + first 200 chars)
+	inputFp string // stable input fingerprint (JSON, or SHA-256 digest when long)
 }
 
 // loopDetector tracks recent tool calls and detects repetitive patterns.
@@ -204,41 +206,42 @@ func detectPingPong(calls []toolCallSnapshot, length int) bool {
 }
 
 // detectToolSpiral returns true if the last `minLen` calls are all the
-// same tool (e.g., only "read" calls without making progress).
+// same tool against the same input (e.g. re-reading the same file). Prefix
+// matching stays case-insensitive; distinct files read in sequence are
+// legitimate work, not a spiral.
 func detectToolSpiral(calls []toolCallSnapshot, toolName string, minLen int) bool {
 	n := len(calls)
 	if n < minLen {
 		return false
 	}
-	// Apply HasPrefix for case-insensitive prefix matching (not exact equality).
-	// This intentionally casts a wide net: any tool whose name starts with
-	// toolName (e.g. "read") is treated as part of the spiral, including
-	// "Read", "ReadFile", "reading", etc. This is a conscious trade-off: we
-	// prefer catching real read spirals over avoiding false positives on
-	// tool names like "readme_parser" which are unlikely in practice.
+	prefix := strings.ToLower(toolName)
+	last := calls[n-1]
 	for i := n - minLen; i < n; i++ {
-		if !strings.HasPrefix(strings.ToLower(calls[i].name), strings.ToLower(toolName)) {
+		if !strings.HasPrefix(strings.ToLower(calls[i].name), prefix) || calls[i].inputFp != last.inputFp {
 			return false
 		}
 	}
 	return true
 }
 
+const maxFingerprintRunes = 200
+
 // fingerprintInput produces a stable string fingerprint of a tool call input.
-// Uses JSON serialization to ensure deterministic output.
+// Short inputs stay as JSON; long inputs use a SHA-256 digest of the full JSON
+// so shared prefixes cannot collide and raw input data is not stored.
 func fingerprintInput(input any) string {
 	if input == nil {
 		return ""
 	}
 	b, err := json.Marshal(input)
+	raw := string(b)
 	if err != nil {
-		return fmt.Sprintf("%v", input)
+		raw = fmt.Sprintf("%v", input)
 	}
-	s := string(b)
-	if len(s) > 200 {
-		s = truncateRunes(s, 200)
+	if utf8.RuneCountInString(raw) > maxFingerprintRunes {
+		return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw)))
 	}
-	return s
+	return raw
 }
 
 func (d *loopDetector) sendWarning(msg string) {

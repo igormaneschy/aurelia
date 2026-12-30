@@ -1,5 +1,7 @@
 package bridge
 
+import "time"
+
 // Request sent to Bridge process via stdin as JSON.
 type Request struct {
 	Command         string         `json:"command"`
@@ -10,6 +12,9 @@ type Request struct {
 	Options         RequestOptions `json:"options,omitempty"`
 	// Priority gates dispatch on the Go side (not sent to the TS bridge).
 	Priority Priority `json:"-"`
+	// ExecuteDeadline bounds this request's proxy (pipeline runs only). Zero keeps
+	// the default; it is local policy and never sent to the bridge.
+	ExecuteDeadline time.Duration `json:"-"`
 }
 
 // ImageAttachment represents a base64-encoded image to send alongside the prompt.

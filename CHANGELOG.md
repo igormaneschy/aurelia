@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.76.0] - 2026-12-30
+
+### Changed
+- **Long-running tasks:** Improved continuity for long-running tasks — Removed interruptions based solely on tool call counts. Added a configurable execution limit with a two-hour default. Kept connections open during long-running requests. Reduced false loop detections and redundant progress messages.
+
 ## [0.75.1] - 2026-12-30
 
 ### Changed

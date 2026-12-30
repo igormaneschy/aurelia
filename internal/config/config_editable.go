@@ -128,53 +128,6 @@ func appConfigToEditable(cfg *AppConfig) *EditableConfig {
 	}
 }
 
-// SaveEditable updates the user-editable config subset while preserving managed paths.
-func SaveEditable(r *runtime.PathResolver, editable EditableConfig) error {
-	cfg := editableToFileConfig(editable)
-	normalized := normalizeFileConfig(cfg, r, editable.LLMProvider == "" && editable.LLMModel == "")
-	return writeConfigFile(r.AppConfig(), normalized)
-}
-
-// editableToFileConfig converts the flat EditableConfig to the new fileConfig.
-func editableToFileConfig(editable EditableConfig) fileConfig {
-	providers := make(map[string]ProviderConfig)
-
-	maybeSet := func(name, key string) {
-		if key != "" {
-			providers[name] = ProviderConfig{APIKey: key}
-		}
-	}
-
-	if editable.AnthropicAPIKey != "" || editable.AnthropicAuthMode != "" {
-		providers["anthropic"] = ProviderConfig{
-			APIKey:   editable.AnthropicAPIKey,
-			AuthMode: editable.AnthropicAuthMode,
-		}
-	}
-	maybeSet("google", editable.GoogleAPIKey)
-	maybeSet("opencode-go", editable.OpencodeGoAPIKey)
-	maybeSet("kimi", editable.KimiAPIKey)
-	maybeSet("ollama", editable.OllamaAPIKey)
-	maybeSet("openrouter", editable.OpenRouterAPIKey)
-	maybeSet("zai", editable.ZAIAPIKey)
-	maybeSet("alibaba", editable.AlibabaAPIKey)
-	maybeSet("groq", editable.GroqAPIKey)
-
-	return fileConfig{
-		DefaultProvider:         editable.LLMProvider,
-		DefaultModel:            editable.LLMModel,
-		Providers:               providers,
-		STTProvider:             editable.STTProvider,
-		TelegramBotToken:        editable.TelegramBotToken,
-		RichMessages:            editable.RichMessages,
-		TelegramAllowedUserIDs:  append([]int64(nil), editable.TelegramAllowedUserIDs...),
-		TelegramAllowedGroupIDs: append([]int64(nil), editable.TelegramAllowedGroupIDs...),
-		MaxIterations:           editable.MaxIterations,
-		VisionModel:             editable.VisionModel,
-		VisionProvider:          editable.VisionProvider,
-	}
-}
-
 func sameFileConfig(a, b fileConfig) bool {
 	if a.TelegramBotToken != b.TelegramBotToken ||
 		a.DefaultProvider != b.DefaultProvider ||
