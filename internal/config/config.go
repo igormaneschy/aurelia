@@ -180,6 +180,8 @@ func (c SessionLifecycleConfig) LifecyclePolicy() session.LifecyclePolicy {
 
 // AppConfig holds all runtime configuration needed for the application.
 type AppConfig struct {
+	RichMessages bool `json:"rich_messages"`
+
 	DefaultProvider string                    `json:"default_provider"`
 	DefaultModel    string                    `json:"default_model"`
 	Providers       map[string]ProviderConfig `json:"providers"`
@@ -321,6 +323,8 @@ func (c *AppConfig) ProviderAuthMode(provider string) string {
 
 // fileConfig is the JSON structure written to disk (new schema).
 type fileConfig struct {
+	RichMessages bool `json:"rich_messages"`
+
 	DefaultProvider string                    `json:"default_provider"`
 	DefaultModel    string                    `json:"default_model"`
 	Providers       map[string]ProviderConfig `json:"providers"`
@@ -397,6 +401,7 @@ func Load(r *runtime.PathResolver) (*AppConfig, error) {
 				// Preserve any new-format fields not present in the legacy struct.
 				migrated := migrateLegacy(legacy)
 				migrated.DefaultOwnerUserID = cfg.DefaultOwnerUserID
+				migrated.RichMessages = cfg.RichMessages
 				cfg = migrated
 			}
 		}
@@ -640,6 +645,7 @@ func toAppConfig(cfg fileConfig) *AppConfig {
 		DiskScanEnabled:         cfg.DiskScanEnabled,
 		SecurityConfig:          cfg.SecurityConfig,
 		DefaultOwnerUserID:      cfg.DefaultOwnerUserID,
+		RichMessages:            cfg.RichMessages,
 		SessionLifecycle:        cfg.SessionLifecycle,
 		Observability:           cfg.Observability,
 	}

@@ -142,6 +142,9 @@ func (bc *BotController) cmdUsage(chatID int64, threadID int, userID int64) (str
 		return bridge.SessionStatsMessage(err), nil
 	}
 
+	if bc.richMessagesEnabled() {
+		return formatSessionUsageTable(stats), nil
+	}
 	return formatSessionUsage(stats), nil
 }
 

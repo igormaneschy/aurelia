@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.75.0] - 2026-12-29
+
+### Added
+- **Telegram:** Answers, `/usage` and successful scheduled job results can use Telegram's rich formatting: tables, headings, task lists, collapsible sections and code blocks. Off by default (`rich_messages`). Short plain answers do not change, and a message Telegram refuses is sent once in the current format.
+
+### Fixed
+- **Bridge:** A health check that times out while its channel is busy now reports the busy channel as the cause.
+
 ## [0.74.0] - 2026-12-29
 
 ### Added

@@ -14,6 +14,12 @@ type ChatSender interface {
 	SendWithThread(chatID int64, threadID int, text string) error
 }
 
+// RichResultSender is implemented by senders that can post a successful result as a rich message.
+// The sender owns the formatting decision; cron only chooses the success path.
+type RichResultSender interface {
+	SendRichResult(chatID int64, threadID int, text string) error
+}
+
 // TelegramDelivery sends cron execution results to Telegram chats.
 type TelegramDelivery struct {
 	sender ChatSender
@@ -51,5 +57,9 @@ func (d *TelegramDelivery) Deliver(ctx context.Context, job CronJob, result *Exe
 		return nil
 	}
 	header := fmt.Sprintf("📋 Resultado agendamento (%s):\n\n", job.ID[:8])
-	return send(header + output)
+	text := header + output
+	if rich, ok := d.sender.(RichResultSender); ok {
+		return rich.SendRichResult(job.TargetChatID, job.TargetThreadID, text)
+	}
+	return send(text)
 }

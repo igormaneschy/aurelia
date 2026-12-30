@@ -277,11 +277,15 @@ func (o telegramPipelineOutput) SendReplyWithContext(ctx context.Context, req pi
 			ConfirmedParts: 1,
 		}, nil
 	}
+	text := redact.BotTokens(req.Text)
+	if result, handled, err := o.trySendRich(ctx, sender, req, text); handled {
+		return result, err
+	}
 	result, pending, err := sendReplyPartsWithContext(
 		ctx,
 		sender,
 		&telebot.Chat{ID: req.ChatID},
-		redact.BotTokens(req.Text),
+		text,
 		telegramMessageLimit,
 		req.ThreadID,
 		nil,

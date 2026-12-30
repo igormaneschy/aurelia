@@ -248,7 +248,7 @@ func (bc *BotController) ChatSender() cron.ChatSender {
 	if bc.offline {
 		return offlineChatSender{}
 	}
-	return &botChatSender{bot: bc.bot}
+	return &botChatSender{bot: bc.bot, bc: bc}
 }
 
 // botChatSender adapts a telebot.Bot to the cron.ChatSender interface.
@@ -260,6 +260,16 @@ func (offlineChatSender) SendWithThread(int64, int, string) error { return nil }
 
 type botChatSender struct {
 	bot *telebot.Bot
+	bc  *BotController
+}
+
+// SendRichResult posts a cron success result as a rich message when rich_messages allows it. With the
+// flag off it is exactly SendWithThread. Failures and notices never reach this method.
+func (s *botChatSender) SendRichResult(chatID int64, threadID int, text string) error {
+	if !s.bc.richMessagesEnabled() {
+		return s.SendWithThread(chatID, threadID, text)
+	}
+	return sendRichOrClassic(s.bot, &telebot.Chat{ID: chatID}, text, threadID)
 }
 
 func (s *botChatSender) Send(chatID int64, text string) error {
