@@ -2,9 +2,11 @@
 
 **27/12/2026 · base v0.72.1 (`721a1da`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
 
-## Prioridade ativa — Lote 5 · long-task-continuity (planejamento 30/12/2026: plano versionado com autorização de Igor; implementação não aprovada)
+## Lote 5 · long-task-continuity — concluído e arquivado (v0.76.0, PR #161, validação NAS, 16/16)
 
-Base: `origin/main` `4488060`. Só planejamento: nenhuma implementação, dependência, versão, CHANGELOG, deploy ou consulta ao NAS. Change: [long-task-continuity](../../openspec/changes/archive/2026-12-30-long-task-continuity/proposal.md) (tarefas em [tasks.md](../../openspec/changes/archive/2026-12-30-long-task-continuity/tasks.md)).
+**Status:** concluído e arquivado em 30/12/2026 — v0.76.0 (PR #161), validação NAS, 16/16 tarefas. Change arquivada: [long-task-continuity](../../openspec/changes/archive/2026-12-30-long-task-continuity/proposal.md) (tarefas em [tasks.md](../../openspec/changes/archive/2026-12-30-long-task-continuity/tasks.md)).
+
+Histórico do planejamento (30/12/2026): base `origin/main` `4488060`; plano versionado com autorização de Igor. Na altura, só planejamento: nenhuma implementação, dependência, versão, CHANGELOG, deploy ou consulta ao NAS.
 
 | Fase | Escopo e critério de saída |
 |---|---|
