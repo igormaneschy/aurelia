@@ -82,7 +82,7 @@ func normalizeRichText(s string) string {
 
 // richRenderer emits only allowlisted tags and counts what Telegram bounds.
 type richRenderer struct {
-	anchors int // open links and images; an inner one shows only its text
+	anchors                          int // open links and images; an inner one shows only its text
 	blocks, depth, maxDepth, maxCols int
 	inside                           int // open list, quote, table, link, image, emphasis, strikethrough or heading
 	invalid                          bool
@@ -209,8 +209,8 @@ func (r *richRenderer) renderParagraph(w util.BufWriter, _ []byte, n ast.Node, e
 	if entering {
 		r.mark()
 		r.blocks++
-		_, _ = w.WriteString("<p>")
-	} else {
+		r.paragraphGap(w, n.PreviousSibling())
+	} else if !isParagraph(n.NextSibling()) {
 		_, _ = w.WriteString("</p>")
 	}
 	return ast.WalkContinue, nil
@@ -467,7 +467,7 @@ func (r *richRenderer) renderTableCell(w util.BufWriter, _ []byte, n ast.Node, e
 }
 
 // renderText writes a soft or hard line break as <br>, the only way Telegram breaks a line.
-// The page does not name <br> as a block; it is counted anyway, conservatively.
+// A break inside a paragraph is a line break, not a block, so it is not counted.
 func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
@@ -475,7 +475,6 @@ func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, ente
 	t := n.(*ast.Text)
 	_, _ = w.Write(util.EscapeHTML(t.Segment.Value(src)))
 	if t.SoftLineBreak() || t.HardLineBreak() {
-		r.blocks++
 		_, _ = w.WriteString("<br>")
 	}
 	return ast.WalkContinue, nil
@@ -617,3 +616,24 @@ func safeRichURL(dest []byte) bool {
 	u, err := url.Parse(string(dest))
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
+
+// paragraphGap opens a paragraph after prev. Two paragraphs in a row share one <p>; the two <br> inside
+// it are a line break, the blank line of the classic format, and are not a block. A paragraph after a
+// list gets a bare <br> first: Telegram makes it a paragraph of its own, so it counts as one block.
+// A paragraph before a list gets no separator, so the sentence that introduces the list stays with it.
+func (r *richRenderer) paragraphGap(w util.BufWriter, prev ast.Node) {
+	switch {
+	case isParagraph(prev):
+		_, _ = w.WriteString("<br><br>")
+	case isList(prev):
+		r.blocks++
+		_, _ = w.WriteString("<br><p>")
+	default:
+		_, _ = w.WriteString("<p>")
+	}
+}
+
+// isParagraph and isList report whether a sibling is a non-empty block of that kind.
+func isParagraph(n ast.Node) bool { return n != nil && n.Kind() == ast.KindParagraph && !emptyNode(n) }
+
+func isList(n ast.Node) bool { return n != nil && n.Kind() == ast.KindList && listHasItems(n) }

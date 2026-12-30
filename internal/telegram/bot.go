@@ -269,7 +269,7 @@ func (s *botChatSender) SendRichResult(chatID int64, threadID int, text string) 
 	if !s.bc.richMessagesEnabled() {
 		return s.SendWithThread(chatID, threadID, text)
 	}
-	return sendRichOrClassic(s.bot, &telebot.Chat{ID: chatID}, text, threadID)
+	return sendRichOrClassic(s.bot, &telebot.Chat{ID: chatID}, text, threadID, "cron")
 }
 
 func (s *botChatSender) Send(chatID int64, text string) error {

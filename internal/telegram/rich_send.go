@@ -39,6 +39,7 @@ type richTarget struct {
 	wait     deliveryWaitFunc
 	chatID   int64
 	threadID int
+	surface  string // where the reply goes: chat, usage or cron; logged, never sent
 }
 
 // sendRichMessage posts one rich message and returns its id. A success whose body cannot be read or
@@ -88,6 +89,7 @@ func sendRichReply(ctx context.Context, t richTarget, markdown string) (pipeline
 	// Rich boundary: no bot token or API host in any returned or logged error (telegram_errors.go).
 	err = sanitizeTelegramError("", err)
 	if err == nil {
+		log.Print(richSentLine(t.surface, doc))
 		return pipelinepkg.DeliveryResult{State: pipelinepkg.DeliveryStateDelivered,
 			TotalParts: 1, ConfirmedParts: 1, OutboundMessageID: msgID}, true, nil
 	}
@@ -121,9 +123,9 @@ func richWorthSending(doc richDocument, markdown string) bool {
 }
 
 // sendRichOrClassic sends text as a rich message when it can, else as the classic HTML.
-func sendRichOrClassic(bot *telebot.Bot, chat *telebot.Chat, text string, threadID int) error {
+func sendRichOrClassic(bot *telebot.Bot, chat *telebot.Chat, text string, threadID int, surface string) error {
 	_, handled, err := sendRichReply(context.Background(),
-		richTarget{caller: bot, chatID: chat.ID, threadID: threadID}, text)
+		richTarget{caller: bot, chatID: chat.ID, threadID: threadID, surface: surface}, text)
 	if handled {
 		return err
 	}
@@ -138,7 +140,7 @@ func (o telegramPipelineOutput) trySendRich(ctx context.Context, sender messageS
 	if !ok || !o.bc.richMessagesEnabled() {
 		return pipelinepkg.DeliveryResult{}, false, nil
 	}
-	target := richTarget{caller: raw, chatID: req.ChatID, threadID: req.ThreadID}
+	target := richTarget{caller: raw, chatID: req.ChatID, threadID: req.ThreadID, surface: "chat"}
 	result, handled, err := sendRichReply(ctx, target, text)
 	if !handled {
 		return result, false, nil
@@ -163,4 +165,10 @@ func (o telegramPipelineOutput) trySendRich(ctx context.Context, sender messageS
 // richMessagesEnabled reports whether the rich_messages flag is on; it is off by default.
 func (bc *BotController) richMessagesEnabled() bool {
 	return bc != nil && bc.config != nil && bc.config.RichMessages
+}
+
+// richSentLine is the one info line for a reply sent as a rich message. It names the surface and
+// the counts only: no text, chat id or token.
+func richSentLine(surface string, doc richDocument) string {
+	return fmt.Sprintf("telegram: rich message sent surface=%s chars=%d blocks=%d", surface, doc.Chars, doc.Blocks)
 }
