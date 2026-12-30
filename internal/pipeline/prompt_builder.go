@@ -291,7 +291,7 @@ func (bc *Service) buildSurfaceInstructions(entrypoint string, chatID int64, mes
 	case observability.EntryPointTUI:
 		return bc.buildTUIInstructions(chatID, threadID, profile, userID, isPrivateChat)
 	default:
-		return bc.buildTelegramInstructions(chatID, messageID, threadID, profile, userID, isPrivateChat) + bc.richTableGuidance(entrypoint)
+		return bc.buildTelegramInstructions(chatID, messageID, threadID, profile, userID, isPrivateChat) + bc.richTableGuidance()
 	}
 }
 
@@ -586,11 +586,11 @@ func escapeUntrusted(s string) string {
 	return s
 }
 
-// richTableGuidance is the table rule for Telegram chat answers. It is added only when rich_messages
-// is on and the entrypoint is Telegram (an empty entrypoint is normalised to Telegram), so the prompt
-// of every other surface, and of a classic setup, is unchanged.
-func (bc *Service) richTableGuidance(entrypoint string) string {
-	if bc.config == nil || !bc.config.RichMessages || (entrypoint != "" && entrypoint != observability.EntryPointTelegram) {
+// richTableGuidance is the table rule for Telegram chat answers. It is appended to the Telegram context
+// block (the default branch of buildSurfaceInstructions), so it reaches exactly the surfaces that get that
+// block, and only when rich_messages is on. The TUI has its own block and never gets the rule.
+func (bc *Service) richTableGuidance() string {
+	if bc.config == nil || !bc.config.RichMessages {
 		return ""
 	}
 	return "\n\n### Tables\nUse a table only for short values: at most 4 columns and a few words per cell. Put explanations in a list below the table."
