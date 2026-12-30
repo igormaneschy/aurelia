@@ -84,17 +84,16 @@ Base: tag `v0.72.1` (`721a1da`, merge da PR #140). Branch de planejamento: `feat
 
 **v0.74.0 entregue em 29/12/2026:** PR #157 (merge `cffefe4`, sobre `728b7c0`) publicou a v0.74.0, com a tag anotada `v0.74.0` no commit de merge. As changes [cron-mcp-tool-grants](../../openspec/changes/archive/2026-12-29-cron-mcp-tool-grants/tasks.md) e [cron-approval-notice](../../openspec/changes/archive/2026-12-29-cron-approval-notice/tasks.md) foram arquivadas e sincronizadas nas specs de mesmo nome. A validação real no Rune e no Telegram cobriu o privado; as tarefas não validadas seguem abertas nos arquivos. **O piloto de avisos proativos (L4-3) começa agora.**
 
-**Em validação na v0.75.1:** espaçamento entre parágrafos em mensagens ricas, lista junto da frase que a introduz, guia de tabelas no chat do Telegram com a flag ligada, e um log por envio rico com superfície e contagens.
+**Entregue na v0.75.1 (30/12/2026):** espaçamento entre parágrafos em mensagens ricas, lista junto da frase que a introduz, guia de tabelas no chat com a flag ligada, e um log por envio rico com superfície e contagens. Validação ao vivo no chat do Telegram: uma resposta rica com título, dois parágrafos e lista; uma comparação com células curtas e explicações em lista; uma resposta curta que continuou clássica. O log do daemon registrou dois envios de superfície chat, sem recusa, limite de taxa, envio incerto ou pânico.
 
 **Entregue na v0.75.0:** `feature/ping-busy-cause` (commit `a922630`) mantém a causa de ocupação em `Ping` quando o prazo termina antes da nova tentativa; o teste de `Ping` sem prazo deixou de depender do tempo de partida do processo filho.
 
 **Próximos itens, nesta ordem:**
-1. Mensagens ricas, acabamento visual: em validação na v0.75.1. O achado do log fica fechado no código; a confirmação no log do daemon vem depois do deploy. Validação ao vivo do espaçamento e do guia de tabelas segue aberta.
-2. Rune (em andamento): um pedido de histórico que falha deixa o chat em "Carregando histórico…" e bloqueia envios; uma resposta pode ficar invisível até recarregar o chat. Distinto do item de segundo plano acima. Causa provável: `desktop-rune/src/bridge.rs`, que não limpa `loading_chat` quando o pedido falha.
-3. Testes do bridge sob `--test-force-exit`: ver o follow-up de testes acima.
-4. Dependências do bridge sem lockfile: ver o follow-up de planejamento acima.
-5. Resposta em voz pt-BR: [telegram-voice-replies](../../openspec/changes/telegram-voice-replies/proposal.md) (L4-1).
-6. **Tamanho de build do desktop-rune:** cada worktree gera um diretório `target` de cerca de 3,6 GB, com debug info completa, e nada o limpa. Avaliar um diretório `target` compartilhado e um perfil de desenvolvimento com menos debug info, medido antes de adotar.
+1. Rune (em andamento): um pedido de histórico que falha deixa o chat em "Carregando histórico…" e bloqueia envios; uma resposta pode ficar invisível até recarregar o chat. Distinto do item de segundo plano acima. Causa provável: `desktop-rune/src/bridge.rs`, que não limpa `loading_chat` quando o pedido falha.
+2. Testes do bridge sob `--test-force-exit`: ver o follow-up de testes acima.
+3. Dependências do bridge sem lockfile: ver o follow-up de planejamento acima.
+4. Resposta em voz pt-BR: [telegram-voice-replies](../../openspec/changes/telegram-voice-replies/proposal.md) (L4-1).
+5. **Tamanho de build do desktop-rune:** cada worktree gera um diretório `target` de cerca de 3,6 GB, com debug info completa, e nada o limpa. Avaliar um diretório `target` compartilhado e um perfil de desenvolvimento com menos debug info, medido antes de adotar.
 
 **B — Consolidação seletiva (proposta, não aprovada):** extrações de URL (`isBlockedWebFetchURL`, `bridge/index.ts:1637`, CCN 20), de auditoria (caminho de escrita de enforcement em `bridge/index.ts`), de cron (`prepareJobRequest` 39 e `runCronCLI` 37, medidos pela auditoria) e de bootstrap (`bootstrapApp` 51), além de atualizar a documentação de arquitetura para as extrações feitas. Cada extração depende de testes de caracterização existentes.
 
