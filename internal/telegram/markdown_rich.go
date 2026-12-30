@@ -82,7 +82,7 @@ func normalizeRichText(s string) string {
 
 // richRenderer emits only allowlisted tags and counts what Telegram bounds.
 type richRenderer struct {
-	anchors int // open links and images; an inner one shows only its text
+	anchors                          int // open links and images; an inner one shows only its text
 	blocks, depth, maxDepth, maxCols int
 	inside                           int // open list, quote, table, link, image, emphasis, strikethrough or heading
 	invalid                          bool
@@ -209,8 +209,8 @@ func (r *richRenderer) renderParagraph(w util.BufWriter, _ []byte, n ast.Node, e
 	if entering {
 		r.mark()
 		r.blocks++
-		_, _ = w.WriteString("<p>")
-	} else {
+		paragraphGap(w, n.PreviousSibling())
+	} else if !isParagraph(n.NextSibling()) {
 		_, _ = w.WriteString("</p>")
 	}
 	return ast.WalkContinue, nil
@@ -242,6 +242,9 @@ func (r *richRenderer) renderList(w util.BufWriter, _ []byte, n ast.Node, enteri
 		r.mark()
 	}
 	list := n.(*ast.List)
+	if entering && isParagraph(list.PreviousSibling()) {
+		_, _ = w.WriteString("<br>")
+	}
 	switch {
 	case !entering && list.IsOrdered():
 		_, _ = w.WriteString("</ol>")
@@ -617,3 +620,23 @@ func safeRichURL(dest []byte) bool {
 	u, err := url.Parse(string(dest))
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
+
+// paragraphGap opens a paragraph after prev. Two paragraphs in a row share one <p> with two <br>
+// between them, the blank line of the classic format; a paragraph after a list gets one <br> first.
+// The breaks are inline line breaks: they add no block to the count, which follows the page's list
+// of blocks (paragraphs keep their existing count).
+func paragraphGap(w util.BufWriter, prev ast.Node) {
+	switch {
+	case isParagraph(prev):
+		_, _ = w.WriteString("<br><br>")
+	case isList(prev):
+		_, _ = w.WriteString("<br><p>")
+	default:
+		_, _ = w.WriteString("<p>")
+	}
+}
+
+// isParagraph and isList report whether a sibling is a non-empty block of that kind.
+func isParagraph(n ast.Node) bool { return n != nil && n.Kind() == ast.KindParagraph && !emptyNode(n) }
+
+func isList(n ast.Node) bool { return n != nil && n.Kind() == ast.KindList && listHasItems(n) }

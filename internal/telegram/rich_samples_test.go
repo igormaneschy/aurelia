@@ -18,7 +18,7 @@ var updateRichGolden = flag.Bool("update-rich-golden", false, "rewrite the rich 
 // TestRichSamplesMatchGolden renders each reference sample twice: the classic HTML from
 // MarkdownToHTML and the rich HTML. Both are compared with golden files.
 func TestRichSamplesMatchGolden(t *testing.T) {
-	for _, name := range []string{"comparison-table", "step-list-code", "long-collapsible", "usage", "daily-agenda"} {
+	for _, name := range []string{"comparison-table", "step-list-code", "long-collapsible", "usage", "daily-agenda", "spacing"} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile(filepath.Join("testdata", "rich", name+".md"))
 			if err != nil {
