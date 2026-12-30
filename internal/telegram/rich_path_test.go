@@ -71,7 +71,7 @@ func TestRichPayloadIsRedacted(t *testing.T) {
 	}
 	bot, api := newFakeAPIBot(t, replyOK)
 	text := "| a | b |\n|--|--|\n| " + richFixtureToken + " | 2 |"
-	if err := sendRichOrClassic(bot, &telebot.Chat{ID: 1}, text, 0); err != nil {
+	if err := sendRichOrClassic(bot, &telebot.Chat{ID: 1}, text, 0, "chat"); err != nil {
 		t.Fatal(err)
 	}
 	_, bodies := api.calls()
