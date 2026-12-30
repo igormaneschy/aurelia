@@ -4,7 +4,7 @@
 
 ## Prioridade ativa — Lote 5 · long-task-continuity (planejamento 30/12/2026: plano versionado com autorização de Igor; implementação não aprovada)
 
-Base: `origin/main` `4488060`. Só planejamento: nenhuma implementação, dependência, versão, CHANGELOG, deploy ou consulta ao NAS. Change: [long-task-continuity](../../openspec/changes/long-task-continuity/proposal.md) (tarefas em [tasks.md](../../openspec/changes/long-task-continuity/tasks.md)).
+Base: `origin/main` `4488060`. Só planejamento: nenhuma implementação, dependência, versão, CHANGELOG, deploy ou consulta ao NAS. Change: [long-task-continuity](../../openspec/changes/archive/2026-12-30-long-task-continuity/proposal.md) (tarefas em [tasks.md](../../openspec/changes/archive/2026-12-30-long-task-continuity/tasks.md)).
 
 | Fase | Escopo e critério de saída |
 |---|---|
