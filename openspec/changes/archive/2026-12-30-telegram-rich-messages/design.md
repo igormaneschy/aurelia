@@ -70,3 +70,19 @@
 25. **Âncoras aninhadas.** Dentro de um link ou de uma imagem, outro link, autolink ou imagem emite só o texto; sem texto, emite a URL escapada. Nenhum `a` sai dentro de outro `a`. Testes: `TestRichLinkedImageHasNoNestedAnchor` (vermelho antes da correção), `TestRichAutoLinkInsideLinkShowsTextOnly` (vermelho), `TestRichEmptyImageInsideLinkShowsURLText` (já passava: a URL sai como texto sem `<a>` interno, guarda). O oráculo `richWellFormed` recusa `a` aninhado e o gerador inclui imagens e autolinks dentro de links. Mutação: remover `r.anchors == 0` da abertura do `<a>` faz `TestRichLinkedImageHasNoNestedAnchor` e `TestRichPropertyOutputIsWellFormed` falharem; restaurado byte a byte.
 26. **details sem summary.** `details` sem `summary` é recusado e o envio segue o caminho clássico, porque a página só mostra `details` com `summary`. Teste: `TestRichRefusesDetailsWithoutSummary` (vermelho antes da correção: `<details><p>texto</p></details>` era aceito).
 27. **Cron: 429 e incerteza.** O envio rico de resultado de cron espera no máximo 60 s em 429, e essa espera não pode ser cancelada: `SendRichResult` não recebe contexto e `sendRichOrClassic` usa `context.Background()` (`rich_send.go:125`). No chat, a espera respeita o contexto da resposta. Resultado incerto de cron é registrado como falha de entrega: `Deliver` devolve erro, nada é reenviado e não há entrada em `/recuperar`, porque o cron não tem essa fila. O chat, ao contrário, mantém `/recuperar confirmar` (decisão 7).
+
+## Notas de renderização (2026-12-30)
+
+Fatos verificados no Telegram com as amostras reais (HTTP 200, vistas no app):
+- `<br><br>` dentro de um mesmo `<p>` mostra exatamente uma linha em branco.
+- `<br>` solto entre blocos vira um parágrafo próprio cujo texto é "\n" e mostra cerca de uma linha e meia em branco.
+
+Regras que seguem (código: `markdown_rich.go`, `paragraphGap`):
+- Parágrafo seguido de parágrafo: um `<p>` com `<br><br>` entre os textos. Não conta bloco.
+- Parágrafo antes de lista: sem separador, para a frase que introduz a lista ficar junto dela.
+- Lista seguida de parágrafo: um `<br>` solto. Conta 1 bloco.
+- `<br>` dentro de parágrafo (quebra de linha) não conta bloco. Isto substitui a contagem conservadora da decisão 18 para quebras de linha.
+- Limite local: 167 ciclos parágrafo+lista somam 500 blocos e são aceitos; 168 somam 503 e são recusados antes do envio (`TestRichSeparatorsCountTowardLocalLimit`).
+- Mesma regra dentro de citações e de `details`.
+
+Pendente: o espaçamento de `<br>` solto entre blocos ainda não foi conferido no celular com esta versão.
