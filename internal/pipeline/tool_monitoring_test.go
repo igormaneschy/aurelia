@@ -1,11 +1,8 @@
 package pipeline
 
 import (
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 // ── detectConsecutiveRepeat tests ──────────────────────────────────────
@@ -273,85 +270,26 @@ func TestLoopDetector_ResetForNewTurn_Nil(t *testing.T) {
 	d.ResetForNewTurn()
 }
 
-// ── toolCallTracker elapsed time in steer ──────────────────────────────
-
-func TestToolCallTracker_SteerIncludesElapsed(t *testing.T) {
-	var mu sync.Mutex
-	var steerMsgs []string
-
-	tracker := &toolCallTracker{
-		chatID:            1,
-		threadID:          0,
-		output:            nil,
-		startedAt:         time.Now().Add(-42 * time.Second),
-		warningThreshold:  toolCallWarningThreshold,
-		criticalThreshold: toolCallCriticalThreshold,
-		steerFunc: func(msg string) {
-			mu.Lock()
-			steerMsgs = append(steerMsgs, msg)
-			mu.Unlock()
-		},
+// TestToolCallTracker_SnapshotKeepsCount guards LT1: /status keeps the live
+// tool count after 60 calls, read through the active-run snapshot.
+func TestToolCallTracker_SnapshotKeepsCount(t *testing.T) {
+	svc := &Service{}
+	tracker := &toolCallTracker{}
+	svc.SetActiveToolState(1, 0, 7, tracker, nil)
+	for i := 0; i < 60; i++ {
+		tracker.increment()
 	}
-
-	// Manually set count to warning threshold to avoid 20 increment calls
-	tracker.mu.Lock()
-	tracker.count = tracker.warningThreshold - 1
-	tracker.mu.Unlock()
-	tracker.increment("Bash")
-
-	mu.Lock()
-	msg := steerMsgs[0]
-	mu.Unlock()
-
-	if !regexp.MustCompile(`\d+s`).MatchString(msg) {
-		t.Errorf("steer message should include elapsed time (like '42s'), got: %s", msg)
-	}
-	if !strings.Contains(msg, "Bash") {
-		t.Errorf("steer message should contain tool name 'Bash', got: %s", msg)
+	if snap := svc.GetActiveToolSnapshot(1, 0, 7); snap.ToolCount != 60 {
+		t.Fatalf("snapshot ToolCount = %d, want 60", snap.ToolCount)
 	}
 }
 
 func TestToolCallTracker_NilTracker(t *testing.T) {
 	var tracker *toolCallTracker
 	// Should not panic
-	tracker.increment("read")
+	tracker.increment()
 	if tracker.countLocked() != 0 {
 		t.Error("nil tracker countLocked() should return 0")
-	}
-}
-
-// ── GAP 1: Tool budget per agent tests ──────────────────────────────
-
-func TestToolCallTracker_CustomThresholds(t *testing.T) {
-	var mu sync.Mutex
-	var steers []string
-
-	tracker := newToolCallTracker(1, 0, nil, func(msg string) {
-		mu.Lock()
-		steers = append(steers, msg)
-		mu.Unlock()
-	}, 5, 10) // custom: warn at 5, critical at 10
-
-	// Count up to warning threshold.
-	for i := 0; i < 5; i++ {
-		tracker.increment("Read")
-	}
-
-	mu.Lock()
-	got := len(steers)
-	mu.Unlock()
-	if got != 1 {
-		t.Errorf("expected 1 steer at warning threshold (5), got %d steers", got)
-	}
-}
-
-func TestToolCallTracker_DefaultThresholdsWhenZero(t *testing.T) {
-	tracker := newToolCallTracker(1, 0, nil, nil, 0, 0)
-	if tracker.warningThreshold != toolCallWarningThreshold {
-		t.Errorf("expected default warning threshold %d, got %d", toolCallWarningThreshold, tracker.warningThreshold)
-	}
-	if tracker.criticalThreshold != toolCallCriticalThreshold {
-		t.Errorf("expected default critical threshold %d, got %d", toolCallCriticalThreshold, tracker.criticalThreshold)
 	}
 }
 

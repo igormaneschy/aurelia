@@ -9,11 +9,10 @@ type Agent struct {
 	Cwd               string         `yaml:"cwd,omitempty"`
 	MCPServers        map[string]any `yaml:"mcp_servers,omitempty"`
 	CapabilityProfile string         `yaml:"capability_profile,omitempty"`
-	AllowedTools        []string       `yaml:"allowed_tools,omitempty"`
-	DisallowedTools     []string       `yaml:"disallowed_tools,omitempty"`
-	MaxTurns            int            `yaml:"max_turns,omitempty"`
-	ToolBudget          int            `yaml:"tool_budget,omitempty"` // overrides global tool call thresholds
-	Prompt              string         `yaml:"-"` // body after frontmatter
+	AllowedTools      []string       `yaml:"allowed_tools,omitempty"`
+	DisallowedTools   []string       `yaml:"disallowed_tools,omitempty"`
+	MaxTurns          int            `yaml:"max_turns,omitempty"`
+	Prompt            string         `yaml:"-"` // body after frontmatter
 }
 
 // IsReadOnly reports whether the agent has no write-capable tools.

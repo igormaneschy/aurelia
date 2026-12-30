@@ -36,7 +36,7 @@ func retryRequestID(original string) string {
 // (runLogStarted) and never starts a second run. On process death the runlog
 // stays open through retryAfterProcessDeath so every retry path completes
 // exactly one runlog.
-func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID int, messageID int, req bridge.Request, userText string, userID int64, isPrivateChat bool, warningThreshold int, criticalThreshold int, runLogStarted bool, ownership runOwnership) {
+func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID int, messageID int, req bridge.Request, userText string, userID int64, isPrivateChat bool, runLogStarted bool, ownership runOwnership) {
 	stopTyping := s.output.StartTyping(chatID, threadID)
 	defer stopTyping()
 
@@ -56,7 +56,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 	steerDuringExecution := func(msg string) {
 		steerCtx, steerCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer steerCancel()
-		_, err := s.bridge.ExecuteSync(steerCtx, bridge.Request{
+		_, err := s.executeSync(steerCtx, bridge.Request{
 			Command: "steer",
 			Prompt:  msg,
 			Options: bridge.RequestOptions{
@@ -69,7 +69,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 			log.Printf("pipeline: steer failed during execution chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		}
 	}
-	toolTracker := newToolCallTracker(chatID, threadID, s.output, steerDuringExecution, warningThreshold, criticalThreshold)
+	toolTracker := &toolCallTracker{}
 	loopDetect := newLoopDetector(chatID, threadID, s.output, steerDuringExecution)
 	s.SetActiveToolState(chatID, threadID, userID, toolTracker, loopDetect)
 	defer s.ClearActiveToolState(chatID, threadID, userID)

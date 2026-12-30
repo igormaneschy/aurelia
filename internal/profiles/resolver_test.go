@@ -243,7 +243,6 @@ func TestFromAgent_Fields(t *testing.T) {
 		AllowedTools:      []string{"Read", "Write"},
 		DisallowedTools:   []string{"Bash"},
 		MaxTurns:          10,
-		ToolBudget:        20,
 		Cwd:               "/tmp/project",
 		Prompt:            "You are a coder.",
 	}

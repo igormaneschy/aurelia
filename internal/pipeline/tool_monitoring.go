@@ -6,98 +6,25 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"time"
 )
 
-// toolCallTracker monitors cumulative tool calls and emits warnings when
-// the model makes too many tool calls without producing a final result.
-// This prevents silent tool-call explosions that lead to 30-min timeouts.
-// Warnings are sent both to the chat (user-facing) and via steer (model-facing).
+// toolCallTracker counts cumulative tool calls in one run so /status and the
+// heartbeat can report progress. It only counts: no threshold steers the model
+// or messages the user, and no per-agent budget is consulted at runtime.
 type toolCallTracker struct {
-	mu                sync.Mutex
-	count             int
-	chatID            int64
-	threadID          int
-	output            Output
-	steerFunc         func(string)
-	startedAt         time.Time
-	warningThreshold  int
-	criticalThreshold int
+	mu    sync.Mutex
+	count int
 }
 
-func newToolCallTracker(chatID int64, threadID int, output Output, steerFunc func(string), warningThreshold int, criticalThreshold int) *toolCallTracker {
-	// Use defaults when 0 is passed (e.g. no agent override).
-	if warningThreshold <= 0 {
-		warningThreshold = toolCallWarningThreshold
-	}
-	if criticalThreshold <= 0 {
-		criticalThreshold = toolCallCriticalThreshold
-	}
-	return &toolCallTracker{
-		chatID:            chatID,
-		threadID:          threadID,
-		output:            output,
-		steerFunc:         steerFunc,
-		startedAt:         time.Now(),
-		warningThreshold:  warningThreshold,
-		criticalThreshold: criticalThreshold,
-	}
-}
-
-// increment records one tool call and emits progressive warnings when
-// thresholds are crossed. At each threshold:
-//  1. A Telegram message is sent to the user
-//  2. A steer command is sent to the bridge asking the model to consolidate
-//
-// This dual approach ensures both the user and the model know about the explosion.
-func (t *toolCallTracker) increment(toolName string) {
+// increment records one tool call. It never steers or warns: long tool-heavy
+// runs are governed by the liveness watchdog, not by a call count.
+func (t *toolCallTracker) increment() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.count++
-	count := t.count
-	t.mu.Unlock()
-
-	elapsed := time.Since(t.startedAt).Round(time.Second)
-	elapsedStr := elapsed.String()
-	if elapsed < time.Second {
-		elapsedStr = "<1s"
-	}
-	switch count {
-	case t.warningThreshold:
-		t.sendWarning("🔍 Estou analisando bastante contexto. Vou consolidar os achados antes de continuar.")
-		t.steer("Você já usou ferramentas %d vezes (%s) em %s. "+
-			"Consolide o que já descobriu e apresente um resumo parcial agora.", count, toolName, elapsedStr)
-	case t.criticalThreshold:
-		t.sendWarning("⚠️ A análise está ficando extensa. Vou consolidar o progresso e apresentar um resumo parcial.")
-		t.steer("Você já usou ferramentas %d vezes (%s) em %s. "+
-			"Conclua imediatamente o que está fazendo e apresente um resumo parcial. "+
-			"O limite de tempo está próximo.", count, toolName, elapsedStr)
-	default:
-		if count > t.criticalThreshold && count%t.criticalThreshold == 0 {
-			t.sendWarning("⏳ Continuo analisando. Vou concluir em breve com um resumo dos resultados.")
-			t.steer("Você já usou ferramentas %d vezes em %s. "+
-				"Conclua e apresente um resumo parcial imediatamente.", count, elapsedStr)
-		}
-	}
-}
-
-func (t *toolCallTracker) sendWarning(msg string) {
-	if t == nil || t.output == nil {
-		return
-	}
-	if _, err := t.output.SendText(t.chatID, t.threadID, msg); err != nil {
-		log.Printf("pipeline: toolCallTracker SendText failed for chat=%d: %v", t.chatID, err)
-	}
-}
-
-func (t *toolCallTracker) steer(format string, args ...any) {
-	if t == nil || t.steerFunc == nil {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	t.steerFunc(msg)
 }
 
 func (t *toolCallTracker) countLocked() int {

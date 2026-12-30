@@ -331,7 +331,7 @@ func TestHeartbeatMonitor_EmitsWaitingState(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	sig := make(chan struct{}, 16)
-	tracker := newToolCallTracker(1, 0, nil, nil, 0, 0)
+	tracker := &toolCallTracker{}
 
 	go heartbeatMonitorWithIntervals(done, sig, tracker, progress, 10*time.Millisecond, 20*time.Millisecond)
 
@@ -373,7 +373,7 @@ func TestHeartbeatMonitor_EmitsWaitingState(t *testing.T) {
 func TestHeartbeatMonitor_NilProgressIsSafe(t *testing.T) {
 	done := make(chan struct{})
 	sig := make(chan struct{}, 16)
-	tracker := newToolCallTracker(1, 0, nil, nil, 0, 0)
+	tracker := &toolCallTracker{}
 	finished := make(chan struct{})
 	go func() {
 		heartbeatMonitorWithIntervals(done, sig, tracker, nil, time.Millisecond, time.Millisecond)

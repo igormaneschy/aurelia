@@ -1,9 +1,9 @@
 ## 1. Fase 1 — progresso passivo (LT1)
 
-- [ ] 1.1 Editar `internal/pipeline/tool_monitoring.go`: `toolCallTracker.increment` deixa de chamar `steer` e `sendWarning` nos limiares; a contagem é mantida. Verificação: teste `TestToolCallTracker_NoCountSteerAtThresholds` em `tool_monitoring_test.go` cobre 20, 50, 100 e limiar configurado, sem `steer`.
-- [ ] 1.2 Editar `internal/pipeline/tool_monitoring.go` e `pipeline.go`: manter o snapshot de `/status` com a contagem atual. Verificação: teste `TestToolCallTracker_SnapshotKeepsCount` lê a contagem após 60 chamadas.
-- [ ] 1.3 Preservar `loopDetector` e `loop_detected`. Verificação: `go test ./internal/pipeline/... -short -run 'Loop|ToolCall' -count=1` passa sem alterar os testes de repetição e ping-pong existentes.
-- [ ] 1.4 Regressão de execução produtiva: teste com eventos recentes e mais de 50 ferramentas confirma que o watchdog de liveness e o cancelamento permanecem como antes. Verificação: `go test ./internal/pipeline/... -short -run 'Liveness|Productive' -count=1`.
+- [x] 1.1 Editar `internal/pipeline/tool_monitoring.go` (contador passivo), `internal/pipeline/process_death_retry.go` e `internal/pipeline/pipeline.go` (remover limiares e o wiring de `tool_budget`), e `internal/profiles` e `internal/agents` (chave `tool_budget` aceita e ignorada): `toolCallTracker.increment` deixa de chamar `steer` e `sendWarning` nos limiares; a contagem é mantida. Verificação: `TestToolCallTracker_NoCountSteerAtThresholds` em `internal/pipeline/tool_monitoring_integration_test.go` cobre 20, 50 e 100 via `ProcessBridgeEvents`, e `TestProcess_CustomToolBudgetProfileDoesNotIntervene` no mesmo arquivo cobre o limiar configurado por perfil via `Process`, sem `steer` nem texto ao usuário.
+- [x] 1.2 Editar `internal/pipeline/tool_monitoring.go` e `pipeline.go`: manter o snapshot de `/status` com a contagem atual. Verificação: teste `TestToolCallTracker_SnapshotKeepsCount` lê a contagem após 60 chamadas.
+- [x] 1.3 Preservar `loopDetector` e `loop_detected`. Verificação: `go test ./internal/pipeline/... -short -run 'Loop|ToolCall' -count=1` passa sem alterar os testes de repetição e ping-pong existentes.
+- [x] 1.4 Regressão de execução produtiva: teste com eventos recentes e mais de 50 ferramentas confirma que o watchdog de liveness e o cancelamento permanecem como antes. Verificação: `go test ./internal/pipeline/... -short -run 'Liveness|Productive' -count=1`.
 
 ## 2. Fase 2 — teto de segurança configurável (LT2)
 

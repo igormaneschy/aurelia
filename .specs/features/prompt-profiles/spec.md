@@ -268,7 +268,7 @@ Compatibility mapping from old `agents.Agent`:
 | `capability_profile` | `CapabilityProfile` | guard-rail input |
 | `allowed_tools` | `AllowedTools` | harness/tool policy hint |
 | `disallowed_tools` | `DisallowedTools` | harness/tool policy hint |
-| `tool_budget` | `ToolBudget` | monitoring hint |
+| `tool_budget` | — (no field) | legacy key: still accepted by the YAML decoders and ignored; no runtime effect since LT1 (passive tool counting) |
 | `schedule` | unchanged/outside profile semantics | cron-owned; do not promote as core profile field |
 
 ### 8.4 User profile field

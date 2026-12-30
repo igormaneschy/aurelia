@@ -177,11 +177,6 @@ const (
 	bridgeExecutionTimeout = 30 * time.Minute // hard safety net, not configurable
 	defaultIdleTimeout     = 15 * time.Minute // fallback when config not available
 
-	// Tool call explosion thresholds — defaults. Per-agent overrides use
-	// Agent.ToolBudget (warning = budget, critical = budget * 2.5).
-	toolCallWarningThreshold  = 20
-	toolCallCriticalThreshold = 50
-
 	// timeout warning: warn N minutes before hard 30-min timeout
 	timeoutWarningLead = 5 * time.Minute
 
@@ -807,9 +802,6 @@ func appendUniqueTools(existing []string, additions ...string) []string {
 	return out
 }
 
-// executeAsync runs bridge execution with typing/progress reporting.
-// warningThreshold and criticalThreshold override the global tool call limits
-// when > 0 (set by agent tool_budget). Use 0 for defaults.
 func (s *Service) cancelBridgeOnContextDone(ctx context.Context, requestID string) func() {
 	if s == nil || s.bridge == nil || ctx == nil || requestID == "" {
 		return func() {}
@@ -1042,9 +1034,9 @@ func (s *Service) ProcessBridgeEvents(chatID int64, threadID int, messageID int,
 			}
 			lastStreamFlush = time.Now()
 			s.recordToolUse(chatID, threadID, userID, toolName, ownership)
-			// Track tool call count and warn on explosion thresholds
+			// Count tool calls for /status and heartbeats; never steers or warns.
 			if toolTracker != nil {
-				toolTracker.increment(toolName)
+				toolTracker.increment()
 			}
 			// Detect repetitive tool call patterns (loops)
 			if loopDetect != nil {
