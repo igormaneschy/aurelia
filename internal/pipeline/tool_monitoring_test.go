@@ -1,11 +1,9 @@
 package pipeline
 
 import (
-	"regexp"
+	"fmt"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 // ── detectConsecutiveRepeat tests ──────────────────────────────────────
@@ -273,85 +271,26 @@ func TestLoopDetector_ResetForNewTurn_Nil(t *testing.T) {
 	d.ResetForNewTurn()
 }
 
-// ── toolCallTracker elapsed time in steer ──────────────────────────────
-
-func TestToolCallTracker_SteerIncludesElapsed(t *testing.T) {
-	var mu sync.Mutex
-	var steerMsgs []string
-
-	tracker := &toolCallTracker{
-		chatID:            1,
-		threadID:          0,
-		output:            nil,
-		startedAt:         time.Now().Add(-42 * time.Second),
-		warningThreshold:  toolCallWarningThreshold,
-		criticalThreshold: toolCallCriticalThreshold,
-		steerFunc: func(msg string) {
-			mu.Lock()
-			steerMsgs = append(steerMsgs, msg)
-			mu.Unlock()
-		},
+// TestToolCallTracker_SnapshotKeepsCount guards LT1: /status keeps the live
+// tool count after 60 calls, read through the active-run snapshot.
+func TestToolCallTracker_SnapshotKeepsCount(t *testing.T) {
+	svc := &Service{}
+	tracker := &toolCallTracker{}
+	svc.SetActiveToolState(1, 0, 7, tracker, nil)
+	for i := 0; i < 60; i++ {
+		tracker.increment()
 	}
-
-	// Manually set count to warning threshold to avoid 20 increment calls
-	tracker.mu.Lock()
-	tracker.count = tracker.warningThreshold - 1
-	tracker.mu.Unlock()
-	tracker.increment("Bash")
-
-	mu.Lock()
-	msg := steerMsgs[0]
-	mu.Unlock()
-
-	if !regexp.MustCompile(`\d+s`).MatchString(msg) {
-		t.Errorf("steer message should include elapsed time (like '42s'), got: %s", msg)
-	}
-	if !strings.Contains(msg, "Bash") {
-		t.Errorf("steer message should contain tool name 'Bash', got: %s", msg)
+	if snap := svc.GetActiveToolSnapshot(1, 0, 7); snap.ToolCount != 60 {
+		t.Fatalf("snapshot ToolCount = %d, want 60", snap.ToolCount)
 	}
 }
 
 func TestToolCallTracker_NilTracker(t *testing.T) {
 	var tracker *toolCallTracker
 	// Should not panic
-	tracker.increment("read")
+	tracker.increment()
 	if tracker.countLocked() != 0 {
 		t.Error("nil tracker countLocked() should return 0")
-	}
-}
-
-// ── GAP 1: Tool budget per agent tests ──────────────────────────────
-
-func TestToolCallTracker_CustomThresholds(t *testing.T) {
-	var mu sync.Mutex
-	var steers []string
-
-	tracker := newToolCallTracker(1, 0, nil, func(msg string) {
-		mu.Lock()
-		steers = append(steers, msg)
-		mu.Unlock()
-	}, 5, 10) // custom: warn at 5, critical at 10
-
-	// Count up to warning threshold.
-	for i := 0; i < 5; i++ {
-		tracker.increment("Read")
-	}
-
-	mu.Lock()
-	got := len(steers)
-	mu.Unlock()
-	if got != 1 {
-		t.Errorf("expected 1 steer at warning threshold (5), got %d steers", got)
-	}
-}
-
-func TestToolCallTracker_DefaultThresholdsWhenZero(t *testing.T) {
-	tracker := newToolCallTracker(1, 0, nil, nil, 0, 0)
-	if tracker.warningThreshold != toolCallWarningThreshold {
-		t.Errorf("expected default warning threshold %d, got %d", toolCallWarningThreshold, tracker.warningThreshold)
-	}
-	if tracker.criticalThreshold != toolCallCriticalThreshold {
-		t.Errorf("expected default critical threshold %d, got %d", toolCallCriticalThreshold, tracker.criticalThreshold)
 	}
 }
 
@@ -411,5 +350,90 @@ func TestSteerLoopIncludesToolContext(t *testing.T) {
 	}
 	if !strings.Contains(steerMsg, "→") {
 		t.Errorf("steer message should include arrow-separated tool list, got: %s", steerMsg)
+	}
+}
+
+// TestLoopDetector_DistinctReadsAreNotLoop guards LT3: legitimate reads of
+// different files (and read/edit pairs across different files) never steer or
+// warn. Identical repeats remain covered by the existing loop tests.
+func TestLoopDetector_DistinctReadsAreNotLoop(t *testing.T) {
+	out := &fakeOutput{}
+	var steers []string
+	d := newLoopDetector(1, 0, out, func(s string) { steers = append(steers, s) })
+
+	for i := 0; i < loopOnlyReadLength+4; i++ {
+		if isLoop, pattern := d.record("Read", map[string]any{"path": fmt.Sprintf("/repo/file-%02d.go", i)}); isLoop || pattern != "" {
+			t.Fatalf("distinct read %d detected loop pattern %q", i, pattern)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		path := fmt.Sprintf("/repo/edit-%02d.go", i)
+		d.record("Read", map[string]any{"path": path})
+		d.record("Edit", map[string]any{"path": path})
+	}
+	if len(steers) != 0 {
+		t.Fatalf("distinct reads/edits steered the model: %q", steers)
+	}
+	if d.warned {
+		t.Fatal("distinct reads/edits marked the detector as warned")
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	if len(out.sentTexts) != 0 {
+		t.Fatalf("distinct reads/edits messaged the user: %q", out.sentTexts)
+	}
+}
+
+// TestFingerprintInput_LongPrefixDistinct guards the loop detector against
+// collisions when inputs share a long prefix: the fingerprint must represent
+// the full JSON via a bounded digest for long inputs without exposing data.
+func TestFingerprintInput_LongPrefixDistinct(t *testing.T) {
+	prefix := strings.Repeat("a", 300)
+	one := fingerprintInput(map[string]any{"path": "/repo/" + prefix + "/one.go"})
+	two := fingerprintInput(map[string]any{"path": "/repo/" + prefix + "/two.go"})
+	if one == two {
+		t.Fatal("long inputs differing after 200 runes produced the same fingerprint")
+	}
+	if len([]rune(one)) > 200 || len([]rune(two)) > 200 {
+		t.Fatalf("long-input fingerprints must stay bounded, got %d and %d runes", len([]rune(one)), len([]rune(two)))
+	}
+	if strings.Contains(one, prefix) || strings.Contains(two, prefix) {
+		t.Fatal("long-input fingerprint exposed the raw input data")
+	}
+	if !strings.HasPrefix(one, "sha256:") || !strings.HasPrefix(two, "sha256:") {
+		t.Fatalf("long inputs must use the standard digest representation, got %q and %q", one, two)
+	}
+}
+
+// TestLoopDetector_LongDistinctInputsAreNotLoop proves distinct long paths do
+// not collide into a false consecutive_repeat, while the same long input
+// repeated still triggers the real loop.
+func TestLoopDetector_LongDistinctInputsAreNotLoop(t *testing.T) {
+	prefix := strings.Repeat("b", 300)
+	var steers []string
+	d := newLoopDetector(1, 0, nil, func(s string) { steers = append(steers, s) })
+	for i := 0; i < loopRepeatThreshold+2; i++ {
+		if isLoop, pattern := d.record("Read", map[string]any{"path": "/repo/" + prefix + fmt.Sprintf("/distinct-%02d.go", i)}); isLoop || pattern != "" {
+			t.Fatalf("distinct long path %d detected loop %q", i, pattern)
+		}
+	}
+	if len(steers) != 0 {
+		t.Fatalf("distinct long paths steered the model: %q", steers)
+	}
+
+	var loopSteers []string
+	repeat := newLoopDetector(1, 0, nil, func(s string) { loopSteers = append(loopSteers, s) })
+	same := map[string]any{"path": "/repo/" + prefix + "/same.go"}
+	var detected bool
+	for i := 0; i < loopRepeatThreshold+1; i++ {
+		if isLoop, pattern := repeat.record("Read", same); isLoop {
+			detected = true
+			if pattern != "consecutive_repeat" {
+				t.Fatalf("repeated long input pattern = %q, want consecutive_repeat", pattern)
+			}
+		}
+	}
+	if !detected || len(loopSteers) == 0 {
+		t.Fatal("repeated identical long input must still trigger the loop detector")
 	}
 }

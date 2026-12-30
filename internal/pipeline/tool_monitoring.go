@@ -1,103 +1,32 @@
 package pipeline
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
-	"time"
+	"unicode/utf8"
 )
 
-// toolCallTracker monitors cumulative tool calls and emits warnings when
-// the model makes too many tool calls without producing a final result.
-// This prevents silent tool-call explosions that lead to 30-min timeouts.
-// Warnings are sent both to the chat (user-facing) and via steer (model-facing).
+// toolCallTracker counts cumulative tool calls in one run so /status and the
+// heartbeat can report progress. It only counts: no threshold steers the model
+// or messages the user, and no per-agent budget is consulted at runtime.
 type toolCallTracker struct {
-	mu                sync.Mutex
-	count             int
-	chatID            int64
-	threadID          int
-	output            Output
-	steerFunc         func(string)
-	startedAt         time.Time
-	warningThreshold  int
-	criticalThreshold int
+	mu    sync.Mutex
+	count int
 }
 
-func newToolCallTracker(chatID int64, threadID int, output Output, steerFunc func(string), warningThreshold int, criticalThreshold int) *toolCallTracker {
-	// Use defaults when 0 is passed (e.g. no agent override).
-	if warningThreshold <= 0 {
-		warningThreshold = toolCallWarningThreshold
-	}
-	if criticalThreshold <= 0 {
-		criticalThreshold = toolCallCriticalThreshold
-	}
-	return &toolCallTracker{
-		chatID:            chatID,
-		threadID:          threadID,
-		output:            output,
-		steerFunc:         steerFunc,
-		startedAt:         time.Now(),
-		warningThreshold:  warningThreshold,
-		criticalThreshold: criticalThreshold,
-	}
-}
-
-// increment records one tool call and emits progressive warnings when
-// thresholds are crossed. At each threshold:
-//  1. A Telegram message is sent to the user
-//  2. A steer command is sent to the bridge asking the model to consolidate
-//
-// This dual approach ensures both the user and the model know about the explosion.
-func (t *toolCallTracker) increment(toolName string) {
+// increment records one tool call. It never steers or warns: long tool-heavy
+// runs are governed by the liveness watchdog, not by a call count.
+func (t *toolCallTracker) increment() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.count++
-	count := t.count
-	t.mu.Unlock()
-
-	elapsed := time.Since(t.startedAt).Round(time.Second)
-	elapsedStr := elapsed.String()
-	if elapsed < time.Second {
-		elapsedStr = "<1s"
-	}
-	switch count {
-	case t.warningThreshold:
-		t.sendWarning("🔍 Estou analisando bastante contexto. Vou consolidar os achados antes de continuar.")
-		t.steer("Você já usou ferramentas %d vezes (%s) em %s. "+
-			"Consolide o que já descobriu e apresente um resumo parcial agora.", count, toolName, elapsedStr)
-	case t.criticalThreshold:
-		t.sendWarning("⚠️ A análise está ficando extensa. Vou consolidar o progresso e apresentar um resumo parcial.")
-		t.steer("Você já usou ferramentas %d vezes (%s) em %s. "+
-			"Conclua imediatamente o que está fazendo e apresente um resumo parcial. "+
-			"O limite de tempo está próximo.", count, toolName, elapsedStr)
-	default:
-		if count > t.criticalThreshold && count%t.criticalThreshold == 0 {
-			t.sendWarning("⏳ Continuo analisando. Vou concluir em breve com um resumo dos resultados.")
-			t.steer("Você já usou ferramentas %d vezes em %s. "+
-				"Conclua e apresente um resumo parcial imediatamente.", count, elapsedStr)
-		}
-	}
-}
-
-func (t *toolCallTracker) sendWarning(msg string) {
-	if t == nil || t.output == nil {
-		return
-	}
-	if _, err := t.output.SendText(t.chatID, t.threadID, msg); err != nil {
-		log.Printf("pipeline: toolCallTracker SendText failed for chat=%d: %v", t.chatID, err)
-	}
-}
-
-func (t *toolCallTracker) steer(format string, args ...any) {
-	if t == nil || t.steerFunc == nil {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	t.steerFunc(msg)
 }
 
 func (t *toolCallTracker) countLocked() int {
@@ -137,7 +66,7 @@ const (
 // toolCallSnapshot fingerprints one tool_use event for pattern matching.
 type toolCallSnapshot struct {
 	name    string
-	inputFp string // stable input fingerprint (JSON keys + first 200 chars)
+	inputFp string // stable input fingerprint (JSON, or SHA-256 digest when long)
 }
 
 // loopDetector tracks recent tool calls and detects repetitive patterns.
@@ -277,41 +206,42 @@ func detectPingPong(calls []toolCallSnapshot, length int) bool {
 }
 
 // detectToolSpiral returns true if the last `minLen` calls are all the
-// same tool (e.g., only "read" calls without making progress).
+// same tool against the same input (e.g. re-reading the same file). Prefix
+// matching stays case-insensitive; distinct files read in sequence are
+// legitimate work, not a spiral.
 func detectToolSpiral(calls []toolCallSnapshot, toolName string, minLen int) bool {
 	n := len(calls)
 	if n < minLen {
 		return false
 	}
-	// Apply HasPrefix for case-insensitive prefix matching (not exact equality).
-	// This intentionally casts a wide net: any tool whose name starts with
-	// toolName (e.g. "read") is treated as part of the spiral, including
-	// "Read", "ReadFile", "reading", etc. This is a conscious trade-off: we
-	// prefer catching real read spirals over avoiding false positives on
-	// tool names like "readme_parser" which are unlikely in practice.
+	prefix := strings.ToLower(toolName)
+	last := calls[n-1]
 	for i := n - minLen; i < n; i++ {
-		if !strings.HasPrefix(strings.ToLower(calls[i].name), strings.ToLower(toolName)) {
+		if !strings.HasPrefix(strings.ToLower(calls[i].name), prefix) || calls[i].inputFp != last.inputFp {
 			return false
 		}
 	}
 	return true
 }
 
+const maxFingerprintRunes = 200
+
 // fingerprintInput produces a stable string fingerprint of a tool call input.
-// Uses JSON serialization to ensure deterministic output.
+// Short inputs stay as JSON; long inputs use a SHA-256 digest of the full JSON
+// so shared prefixes cannot collide and raw input data is not stored.
 func fingerprintInput(input any) string {
 	if input == nil {
 		return ""
 	}
 	b, err := json.Marshal(input)
+	raw := string(b)
 	if err != nil {
-		return fmt.Sprintf("%v", input)
+		raw = fmt.Sprintf("%v", input)
 	}
-	s := string(b)
-	if len(s) > 200 {
-		s = truncateRunes(s, 200)
+	if utf8.RuneCountInString(raw) > maxFingerprintRunes {
+		return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw)))
 	}
-	return s
+	return raw
 }
 
 func (d *loopDetector) sendWarning(msg string) {

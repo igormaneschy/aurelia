@@ -36,7 +36,7 @@ func retryRequestID(original string) string {
 // (runLogStarted) and never starts a second run. On process death the runlog
 // stays open through retryAfterProcessDeath so every retry path completes
 // exactly one runlog.
-func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID int, messageID int, req bridge.Request, userText string, userID int64, isPrivateChat bool, warningThreshold int, criticalThreshold int, runLogStarted bool, ownership runOwnership) {
+func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID int, messageID int, req bridge.Request, userText string, userID int64, isPrivateChat bool, runLogStarted bool, ownership runOwnership) {
 	stopTyping := s.output.StartTyping(chatID, threadID)
 	defer stopTyping()
 
@@ -56,7 +56,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 	steerDuringExecution := func(msg string) {
 		steerCtx, steerCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer steerCancel()
-		_, err := s.bridge.ExecuteSync(steerCtx, bridge.Request{
+		_, err := s.executeSync(steerCtx, bridge.Request{
 			Command: "steer",
 			Prompt:  msg,
 			Options: bridge.RequestOptions{
@@ -69,25 +69,27 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 			log.Printf("pipeline: steer failed during execution chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 		}
 	}
-	toolTracker := newToolCallTracker(chatID, threadID, s.output, steerDuringExecution, warningThreshold, criticalThreshold)
+	toolTracker := &toolCallTracker{}
 	loopDetect := newLoopDetector(chatID, threadID, s.output, steerDuringExecution)
 	s.SetActiveToolState(chatID, threadID, userID, toolTracker, loopDetect)
 	defer s.ClearActiveToolState(chatID, threadID, userID)
 
-	// Max timeout goroutine — safety net after 30min
+	// Run cap from pipeline.safety_cap_minutes (config default when absent).
+	executionCap := s.safetyCap()
+	// Max timeout goroutine — safety net at executionCap
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("pipeline: panic in maxTimeout goroutine: %v", r)
 			}
 		}()
-		timer := time.NewTimer(bridgeExecutionTimeout)
-		defer timer.Stop()
+		capFire, stopCap := s.newRunTimer(executionCap)
+		defer stopCap()
 		select {
-		case <-timer.C:
+		case <-capFire:
 			timeoutTracker.mark(timeoutOriginMaxExecution)
 			log.Printf("pipeline: max execution timeout (%s) reached chat=%d thread=%d user=%d",
-				bridgeExecutionTimeout, chatID, threadID, userID)
+				executionCap, chatID, threadID, userID)
 			cancel()
 		case <-ctx.Done():
 		}
@@ -95,22 +97,22 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 
 	// Timeout warning goroutine — warns user 5min before hard timeout.
 	// Does NOT cancel — only notifies. The max timeout goroutine above
-	// handles the actual 30-min cancellation.
+	// handles the actual run-cap cancellation.
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("pipeline: panic in timeoutWarning goroutine: %v", r)
 			}
 		}()
-		timer := time.NewTimer(bridgeExecutionTimeout - timeoutWarningLead)
-		defer timer.Stop()
+		warnFire, stopWarn := s.newRunTimer(executionCap - timeoutWarningLead)
+		defer stopWarn()
 		select {
-		case <-timer.C:
+		case <-warnFire:
 			// Send Telegram warning to user
 			userMsg := fmt.Sprintf(
 				"⏰ Aproximando do limite de tempo de %s. "+
 					"Vou concluir o que tenho e apresentar um resumo parcial.",
-				bridgeExecutionTimeout)
+				executionCap)
 			if _, err := s.output.SendText(chatID, threadID, userMsg); err != nil {
 				log.Printf("pipeline: SendText(timeout warning) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 			}
@@ -119,7 +121,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 				"Você está próximo do limite de tempo de %s. "+
 					"Conclua imediatamente o que está fazendo e apresente um resumo parcial "+
 					"do que conseguiu até agora.",
-				bridgeExecutionTimeout))
+				executionCap))
 		case <-ctx.Done():
 		}
 	}()
@@ -238,7 +240,7 @@ func (s *Service) executeAsync(parentCtx context.Context, chatID int64, threadID
 	// The runlog stays open through the retry: bridge_process_death, retry
 	// telemetry and retry feedback all land in the same run, and the terminal
 	// row reflects the retry outcome instead of a premature failure.
-	s.retryAfterProcessDeath(parentCtx, ctx, cancel, chatID, threadID, messageID, req, userText, userID, isPrivateChat, progress, runLogStarted, toolTracker, loopDetect, timeoutTracker, s.bridge.Execute, ownership)
+	s.retryAfterProcessDeath(parentCtx, ctx, cancel, chatID, threadID, messageID, req, userText, userID, isPrivateChat, progress, runLogStarted, toolTracker, loopDetect, timeoutTracker, s.runBridgeExecute, ownership)
 }
 
 // retryAfterProcessDeath re-drives the request after the bridge process died.

@@ -152,14 +152,7 @@ func (s *Service) processRunWithCancel(input pipelineInput, run *activeRun, rese
 		return
 	}
 
-	warnThreshold := toolCallWarningThreshold
-	critThreshold := toolCallCriticalThreshold
-	if profile != nil && profile.ToolBudget > 0 {
-		warnThreshold = profile.ToolBudget
-		critThreshold = profile.ToolBudget * 5 / 2
-	}
-
-	s.executeAsync(reservedCtx, input.chatID, input.threadID, input.messageID, req, userText, input.userID, input.isPrivateChat, warnThreshold, critThreshold, runLogStarted, ownership)
+	s.executeAsync(reservedCtx, input.chatID, input.threadID, input.messageID, req, userText, input.userID, input.isPrivateChat, runLogStarted, ownership)
 }
 
 // cancelLifecycleLostRunLog closes a run that was superseded while lifecycle

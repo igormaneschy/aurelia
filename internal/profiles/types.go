@@ -32,7 +32,6 @@ type PromptProfile struct {
 	AllowedTools      []string
 	DisallowedTools   []string
 	MaxTurns          int
-	ToolBudget        int
 
 	// Safe display controls
 	Public bool
@@ -57,7 +56,6 @@ func FromAgent(a *agents.Agent) *PromptProfile {
 		AllowedTools:      a.AllowedTools,
 		DisallowedTools:   a.DisallowedTools,
 		MaxTurns:          a.MaxTurns,
-		ToolBudget:        a.ToolBudget,
 		Public:            true, // legacy agents default to public name+description
 	}
 }

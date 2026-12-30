@@ -3,8 +3,10 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/igormaneschy/aurelia/internal/runlog"
@@ -227,6 +229,9 @@ type AppConfig struct {
 
 	// Observability controls runlog retention and related settings.
 	Observability ObservabilityConfig `json:"observability,omitempty"`
+
+	// Pipeline holds run-execution limits such as the safety cap.
+	Pipeline PipelineConfig `json:"pipeline,omitempty"`
 }
 
 // RunlogRetentionDays returns the configured runlog retention window in days.
@@ -356,6 +361,9 @@ type fileConfig struct {
 
 	Observability ObservabilityConfig `json:"observability,omitempty"`
 
+	// Pipeline holds run-execution limits such as the safety cap.
+	Pipeline PipelineConfig `json:"pipeline,omitempty"`
+
 	// MemoryProvider selects the durable memory backend.
 }
 
@@ -386,30 +394,18 @@ func Load(r *runtime.PathResolver) (*AppConfig, error) {
 		return nil, fmt.Errorf("read app config: %w", err)
 	}
 
-	cfg := defaults
-	if len(data) != 0 {
-		// Try new schema first
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return nil, fmt.Errorf("decode app config: %w", err)
-		}
-
-		// Detect legacy format: if providers map is empty and the JSON contains
-		// legacy-specific field names (llm_provider, llm_model, or inline API keys).
-		if len(cfg.Providers) == 0 {
-			var legacy legacyFileConfig
-			if err := json.Unmarshal(data, &legacy); err == nil && legacy.LLMProvider != "" {
-				// Preserve any new-format fields not present in the legacy struct.
-				migrated := migrateLegacy(legacy)
-				migrated.DefaultOwnerUserID = cfg.DefaultOwnerUserID
-				migrated.RichMessages = cfg.RichMessages
-				cfg = migrated
-			}
-		}
+	cfg, legacyMigrated, err := decodeAppConfig(data, defaults)
+	if err != nil {
+		return nil, err
 	}
 
-	normalized := normalizeFileConfig(cfg, r, hasExplicitAutoModel(data))
+	normalized := normalizeFileConfig(cfg, r, cfg.DefaultProvider == "" && cfg.DefaultModel == "")
+	preserved := data
+	if legacyMigrated {
+		preserved = nil
+	}
 	if !sameFileConfig(normalized, cfg) {
-		if err := writeConfigFile(path, normalized); err != nil {
+		if err := writeNormalizedConfig(path, normalized, preserved); err != nil {
 			return nil, err
 		}
 	}
@@ -524,40 +520,21 @@ func normalizeFileConfig(cfg fileConfig, r *runtime.PathResolver, preserveAutoMo
 	return cfg
 }
 
-func hasExplicitAutoModel(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	var raw map[string]*json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return false
-	}
-	providerRaw, hasProvider := raw["default_provider"]
-	modelRaw, hasModel := raw["default_model"]
-	if !hasProvider || !hasModel || providerRaw == nil || modelRaw == nil {
-		return false
-	}
-	var provider, model string
-	if err := json.Unmarshal(*providerRaw, &provider); err != nil {
-		return false
-	}
-	if err := json.Unmarshal(*modelRaw, &model); err != nil {
-		return false
-	}
-	return provider == "" && model == ""
-}
-
 func writeConfigFile(path string, cfg fileConfig) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create app config dir: %w", err)
-	}
-
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode app config: %w", err)
 	}
-	data = append(data, '\n')
+	return writeFileAtomic(path, append(data, '\n'))
+}
+
+// writeFileAtomic replaces path through a same-directory temp file and rename,
+// so a failed write never leaves a partially written config behind.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create app config dir: %w", err)
+	}
 
 	tmp, err := os.CreateTemp(dir, ".app-config-*")
 	if err != nil {
@@ -648,6 +625,7 @@ func toAppConfig(cfg fileConfig) *AppConfig {
 		RichMessages:            cfg.RichMessages,
 		SessionLifecycle:        cfg.SessionLifecycle,
 		Observability:           cfg.Observability,
+		Pipeline:                cfg.Pipeline,
 	}
 	applyEnvOverrides(app)
 	return app
@@ -715,4 +693,47 @@ func providerAPIKeyEnv(provider string) string {
 
 func secretEnv(name string) string {
 	return strings.TrimSpace(os.Getenv(name))
+}
+
+// decodeAppConfig decodes over defaults, validates the safety cap, and migrates
+// a legacy document; legacyMigrated lets the caller drop legacy keys on write.
+func decodeAppConfig(data []byte, defaults fileConfig) (fileConfig, bool, error) {
+	cfg := defaults
+	if len(data) == 0 {
+		return cfg, false, nil
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fileConfig{}, false, fmt.Errorf("decode app config: %w", err)
+	}
+	cfg.Providers = canonicalizeProviders(cfg.Providers)
+	if err := cfg.Pipeline.Validate(); err != nil {
+		return fileConfig{}, false, fmt.Errorf("app config: %w", err)
+	}
+	if len(cfg.Providers) != 0 {
+		return cfg, false, nil
+	}
+	var legacy legacyFileConfig
+	if err := json.Unmarshal(data, &legacy); err != nil || legacy.LLMProvider == "" {
+		return cfg, false, nil
+	}
+	migrated := migrateLegacy(legacy)
+	migrated.DefaultOwnerUserID = cfg.DefaultOwnerUserID
+	migrated.RichMessages = cfg.RichMessages
+	migrated.Pipeline = cfg.Pipeline
+	return migrated, true, nil
+}
+
+// canonicalizeProviders folds provider names; canonical keys win over case variants.
+func canonicalizeProviders(providers map[string]ProviderConfig) map[string]ProviderConfig {
+	if len(providers) == 0 {
+		return providers
+	}
+	out := make(map[string]ProviderConfig, len(providers))
+	for _, key := range slices.Sorted(maps.Keys(providers)) {
+		name := NormalizeProvider(key)
+		if _, exists := out[name]; !exists || key == name {
+			out[name] = providers[key]
+		}
+	}
+	return out
 }

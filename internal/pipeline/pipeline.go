@@ -174,15 +174,9 @@ type pipelineInput struct {
 }
 
 const (
-	bridgeExecutionTimeout = 30 * time.Minute // hard safety net, not configurable
-	defaultIdleTimeout     = 15 * time.Minute // fallback when config not available
+	defaultIdleTimeout = 15 * time.Minute // fallback when config not available
 
-	// Tool call explosion thresholds — defaults. Per-agent overrides use
-	// Agent.ToolBudget (warning = budget, critical = budget * 2.5).
-	toolCallWarningThreshold  = 20
-	toolCallCriticalThreshold = 50
-
-	// timeout warning: warn N minutes before hard 30-min timeout
+	// timeout warning: warn timeoutWarningLead before the run cap (safety_cap_minutes)
 	timeoutWarningLead = 5 * time.Minute
 
 	bridgeConnectErrorMessage = "Falha ao conectar com o processador.\n\n" +
@@ -807,9 +801,6 @@ func appendUniqueTools(existing []string, additions ...string) []string {
 	return out
 }
 
-// executeAsync runs bridge execution with typing/progress reporting.
-// warningThreshold and criticalThreshold override the global tool call limits
-// when > 0 (set by agent tool_budget). Use 0 for defaults.
 func (s *Service) cancelBridgeOnContextDone(ctx context.Context, requestID string) func() {
 	if s == nil || s.bridge == nil || ctx == nil || requestID == "" {
 		return func() {}
@@ -876,7 +867,7 @@ func (s *Service) handleContextOutcome(parentCtx context.Context, ctx context.Co
 			})
 		}
 		if s.activeRunStillOwned(chatID, threadID, userID, ownership.owner) {
-			if err := s.output.SendError(chatID, threadID, buildTimeoutMessage(origin)); err != nil {
+			if err := s.output.SendError(chatID, threadID, s.timeoutUserMessage(origin)); err != nil {
 				log.Printf("pipeline: SendError(timeout) failed for chat=%d: %s", chatID, sanitizeForPersistence(err.Error(), maxRunlogErrorRunes))
 			}
 		}
@@ -962,9 +953,10 @@ func heartbeatMonitorWithIntervals(doneCh <-chan struct{}, toolUseSignal <-chan 
 		return
 	}
 	lastTool := time.Now()
-	beatSent := false
 	beatCount := 0
-	var lastBeatAt time.Time
+	// LT4: one progress message per 3-interval cadence and no repeated
+	// identical message while the state/copy has not changed.
+	feedback := newProgressFeedback(progress, interval*3, time.Now)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -974,18 +966,15 @@ func heartbeatMonitorWithIntervals(doneCh <-chan struct{}, toolUseSignal <-chan 
 			return
 		case <-toolUseSignal:
 			lastTool = time.Now()
-			beatSent = false
+			feedback.Reset()
 		case <-ticker.C:
-			// Re-report on a refresh cadence (every 3 intervals) while the
-			// model keeps thinking without tools: the embedded elapsed time
-			// must stay fresh instead of freezing at the first beat.
-			if time.Since(lastTool) >= threshold && (!beatSent || time.Since(lastBeatAt) >= interval*3) {
+			if time.Since(lastTool) >= threshold {
 				elapsed := time.Since(lastTool).Round(time.Second)
-				beatCount++
+				nextBeat := beatCount + 1
 				toolCount := toolTracker.countLocked()
-				progress.ReportState(ProgressStateWaiting, buildHeartbeatMessage(elapsed, beatCount, toolCount))
-				beatSent = true
-				lastBeatAt = time.Now()
+				if feedback.Report(ProgressStateWaiting, buildHeartbeatMessage(elapsed, nextBeat, toolCount)) {
+					beatCount = nextBeat
+				}
 			}
 		}
 	}
@@ -1042,9 +1031,9 @@ func (s *Service) ProcessBridgeEvents(chatID int64, threadID int, messageID int,
 			}
 			lastStreamFlush = time.Now()
 			s.recordToolUse(chatID, threadID, userID, toolName, ownership)
-			// Track tool call count and warn on explosion thresholds
+			// Count tool calls for /status and heartbeats; never steers or warns.
 			if toolTracker != nil {
-				toolTracker.increment(toolName)
+				toolTracker.increment()
 			}
 			// Detect repetitive tool call patterns (loops)
 			if loopDetect != nil {

@@ -11,28 +11,17 @@ surgiam sem aviso, e sessões com loops custavam tokens sem entregar resultado.
 
 ## Componentes
 
-### 1. `toolCallTracker` — Explosão de tool calls
+### 1. `toolCallTracker` — Contagem passiva de tool calls
 
 **Ficheiro:** `tool_monitoring.go`
 
-Contabiliza tool calls cumulativos por turn. Em dois limiares envia:
-1. Uma mensagem Telegram para o utilizador (human-language, sem contagens técnicas)
-2. Um `steer` para o modelo pedindo que consolide
+Conta as tool calls cumulativas de cada run (`tool_use`) para `/status` e para o heartbeat.
+Desde o LT1 a contagem é **passiva**: nenhum número de tool calls (20, 50, 100 ou um
+`tool_budget` legado) envia `steer` ao modelo nem mensagem ao utilizador. O tracker não
+tem limiares nem canal de saída. Execuções longas e produtivas são governadas pelo watchdog
+de liveness (`liveness_timeout.go`), não por contagem.
 
-| Fonte | Valor | Acção |
-|---|---|---|
-| Default `toolCallWarningThreshold` | 20 | Aviso + steer de consolidação |
-| Default `toolCallCriticalThreshold` | 50 | Aviso crítico + steer urgente |
-| Prompt Profile / legacy agent `tool_budget` | warning = budget; critical = budget × 2.5 | Override por perfil/agent para workloads que precisam de mais ou menos ferramentas |
-
-**Steer format:** inclui contagem, nome da última tool, e elapsed time desde `startedAt`.
-
-```
-"Você já usou ferramentas 20 vezes (Read) em 4m30s. Consolide o que já descobriu."
-```
-
-**Nota:** As mensagens ao utilizador (`sendWarning`) são intencionalmente vagas —
-não expõem contagens técnicas. Só o steer ao modelo é preciso.
+Os únicos avisos ao modelo vêm do `loopDetector` (padrões repetitivos, abaixo).
 
 ---
 
@@ -112,7 +101,7 @@ acontece antes de `AfterTurnNudge` para que o nudge engine já veja os dados.
 
 ```
 case "tool_use":
-    toolTracker.increment(toolName)       // explosão
+    toolTracker.increment()               // contagem passiva, sem steer
     loopDetect.record(toolName, ev.Input) // loops + loop_detected event
     toolUseSignal <- struct{}{}            // heartbeat reset
     recordPipelineEvent(...)              // observability
@@ -124,14 +113,12 @@ case "result":
 
 ## Thresholds e tuning
 
-Os defaults vivem em `pipeline.go` e `tool_monitoring.go`. Para ajustar sem tocar
-na lógica global, use `tool_budget` no Prompt Profile/agent; o warning ocorre no
-valor do budget e o critical em `budget * 2.5`.
+Não há limiar de contagem de tool calls. A chave `tool_budget` de agentes e perfis continua
+aceite pelos decoders YAML, mas é ignorada em runtime. Valores que ainda governam o
+monitoramento:
 
 ```go
 // pipeline.go
-toolCallWarningThreshold  = 20
-toolCallCriticalThreshold = 50
 heartbeatInterval         = 10 * time.Second
 heartbeatThreshold        = 15 * time.Second
 heartbeatToolThreshold    = 8
@@ -159,17 +146,17 @@ O snapshot é limpo no fim de `executeAsync`, e é intencionalmente não persist
 
 ### Por que steer e não cancel?
 
-`steer` injeta uma mensagem no contexto do modelo sem interromper a execução.
+`steer` (usado pelo `loopDetector` em padrões repetitivos) injeta uma mensagem no contexto do modelo sem interromper a execução. A contagem de tool calls não envia steer desde o LT1.
 Cancelar seria destrutivo — o modelo pode estar genuinamente perto de concluir.
 O steer é a forma menos invasiva de reorientar o comportamento.
 
-### Por que `tool_budget` no perfil e não `app.json`?
+### Por que `tool_budget` deixou de ser um limiar?
 
-Os valores globais (20/50 tool calls, 15s heartbeat) continuam conservadores e
-cobrem o caso comum. Quando um perfil realmente precisa de comportamento
-diferente (ex: análise grande de codebase vs. respostas rápidas), o override
-fica junto do perfil que muda o comportamento, sem adicionar mais superfície de
-configuração global.
+Limiares de contagem interrompiam o modelo em runs produtivas (por exemplo, 120 leituras
+distintas) sem sinal de problema. Desde o LT1 a contagem não intervém. A chave `tool_budget`
+continua aceita nos YAML de agentes e perfis, sem erro de carregamento, mas não altera o
+comportamento. Reintroduzir um limite de contagem exige nova decisão de produto; o teto de
+segurança por tempo previsto no LT2 é um mecanismo separado.
 
 ### Por que ring buffer e não slice crescente?
 

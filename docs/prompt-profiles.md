@@ -68,7 +68,7 @@ tests, and validation steps.
 | `cwd` | No | Execution hint; hidden from group `/agents` listings |
 | `capability_profile` | No | Security guard-rails input |
 | `allowed_tools` / `disallowed_tools` | No | Tool policy hints |
-| `max_turns` / `tool_budget` | No | Monitoring hints |
+| `max_turns` / `tool_budget` | No | `max_turns` is a monitoring hint; `tool_budget` is accepted and ignored (no runtime effect) |
 | `tags` | No | Shown in `/agents verbose` |
 
 Body markdown becomes the profile prompt (injected once as

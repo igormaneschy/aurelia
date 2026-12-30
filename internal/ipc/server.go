@@ -31,8 +31,8 @@ const maxLineSize = 64 * 1024
 var messageQueueSize = 10
 
 // readTimeout is the maximum idle time between reads from a client connection.
-// Must be >= the maximum pipeline execution time (bridgeExecutionTimeout, 30 min)
-// to prevent the IPC socket deadline from killing long-running TUI sessions.
+// Pipeline runs (send, run_attach) clear this window while in flight, so it no
+// longer needs to match the run cap; it bounds idle connections and other routes.
 // Dead client connections are detected immediately via EOF when the client
 // process exits — this timeout only applies to live-but-silent connections.
 // Exposed as a variable for test override.
@@ -259,6 +259,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 	// error, connCtx cancellation, or queue saturation. On exit it cancels
 	// connCtx (so the active handler aborts) and closes msgCh (so the
 	// processing loop drains remaining queued messages and exits).
+	idle := newIdleDeadline(conn)
 	readerWg.Add(1)
 	go func() {
 		defer readerWg.Done()
@@ -270,13 +271,13 @@ func (s *Server) handleConnection(conn net.Conn) {
 		defer close(msgCh)
 		defer connCancel()
 
-		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		idle.armIfIdle()
 
 		scanner := bufio.NewScanner(conn)
 		scanner.Buffer(make([]byte, maxLineSize), maxLineSize)
 
 		for scanner.Scan() {
-			_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+			idle.armIfIdle()
 
 			line := scanner.Text()
 			if line == "" {
@@ -359,58 +360,8 @@ func (s *Server) handleConnection(conn net.Conn) {
 	// Each message is dispatched to StreamHandler (preferred) or Handler.
 	// The loop exits when msgCh is closed (reader goroutine exited).
 	for cm := range msgCh {
-		emit := func(event IPCEvent) error {
-			if event.RequestID == "" && cm.msg.RequestID != "" {
-				event.RequestID = cm.msg.RequestID
-			}
-			return writeLocked(event)
-		}
-
-		if isUploadMessage(cm.msg.Type) {
-			if err := s.handleUpload(cm.msg, emit); err != nil {
-				slog.Warn("ipc: upload handler error", "error", err, "request_id", cm.msg.RequestID)
-				if e := emit(IPCEvent{Type: EventTypeError, Error: err.Error(), RequestID: cm.msg.RequestID}); e != nil {
-					slog.Warn("ipc: write error", "error", e)
-				}
-			}
-			continue
-		}
-
-		if s.StreamHandler != nil {
-			handlerCtx, handlerCancel := context.WithCancel(connCtx)
-			if err := s.StreamHandler(handlerCtx, cm.msg, emit); err != nil {
-				slog.Warn("ipc: stream handler error", "error", err, "request_id", cm.msg.RequestID)
-				if e := writeLocked(IPCEvent{
-					Type:      EventTypeError,
-					Error:     err.Error(),
-					RequestID: cm.msg.RequestID,
-				}); e != nil {
-					slog.Warn("ipc: write error", "error", e)
-				}
-			}
-			handlerCancel()
-		} else {
-			events, err := s.dispatch(s.ctx, cm.msg)
-			if err != nil {
-				slog.Warn("ipc: handler error", "error", err, "request_id", cm.msg.RequestID)
-				if e := writeLocked(IPCEvent{
-					Type:      EventTypeError,
-					Error:     err.Error(),
-					RequestID: cm.msg.RequestID,
-				}); e != nil {
-					slog.Warn("ipc: write error", "error", e)
-				}
-				continue
-			}
-			for _, event := range events {
-				if event.RequestID == "" && cm.msg.RequestID != "" {
-					event.RequestID = cm.msg.RequestID
-				}
-				if e := writeLocked(event); e != nil {
-					slog.Warn("ipc: write error", "error", e)
-					return
-				}
-			}
+		if !s.processConnMessage(connCtx, cm, writeLocked, idle) {
+			return
 		}
 	}
 }

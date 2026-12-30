@@ -27,7 +27,6 @@ type profileFrontmatter struct {
 	AllowedTools      []string `yaml:"allowed_tools,omitempty"`
 	DisallowedTools   []string `yaml:"disallowed_tools,omitempty"`
 	MaxTurns          int      `yaml:"max_turns,omitempty"`
-	ToolBudget        int      `yaml:"tool_budget,omitempty"`
 	Public            *bool    `yaml:"public,omitempty"` // nil defaults to true
 	Tags              []string `yaml:"tags,omitempty"`
 }
@@ -151,7 +150,6 @@ func parseProfileFile(data []byte, source string, kind ProfileKind, defaultPubli
 		AllowedTools:      fm.AllowedTools,
 		DisallowedTools:   fm.DisallowedTools,
 		MaxTurns:          fm.MaxTurns,
-		ToolBudget:        fm.ToolBudget,
 		Public:            public,
 		Tags:              fm.Tags,
 	}

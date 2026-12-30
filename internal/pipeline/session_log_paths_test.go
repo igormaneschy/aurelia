@@ -181,7 +181,7 @@ func TestResumeMissingLogOmitsSessionPath(t *testing.T) {
 	}
 
 	out := captureSessionLog(t, func() {
-		s.executeAsync(context.Background(), 9, 0, 55, req, "hi", 90, false, 20, 50, false, runOwnership{})
+		s.executeAsync(context.Background(), 9, 0, 55, req, "hi", 90, false, false, runOwnership{})
 	})
 
 	if !strings.Contains(out, "session resume missing") {
