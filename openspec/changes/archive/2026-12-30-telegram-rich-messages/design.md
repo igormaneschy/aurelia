@@ -86,3 +86,10 @@ Regras que seguem (código: `markdown_rich.go`, `paragraphGap`):
 - Mesma regra dentro de citações e de `details`.
 
 Pendente: o espaçamento de `<br>` solto entre blocos ainda não foi conferido no celular com esta versão.
+
+## Notas de 2026-12-30 (revisão do guia de tabelas)
+
+- A API manteve `<br>` dentro de um mesmo parágrafo como quebras de linha do próprio bloco, sem criar blocos.
+- Separadores soltos dentro de `details` viraram parágrafos próprios, como no nível superior.
+- Citações e itens de lista não foram verificados ao vivo.
+- O guia de tabelas segue o bloco de contexto do Telegram (ramo padrão de `buildSurfaceInstructions`). Pedidos do Rune chegam por `handleTUISend` (`cmd/aurelia/tui_handler.go:252`, despachado em `:53`) e usam o pipeline TUI, que não recebe o guia.
