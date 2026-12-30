@@ -1,5 +1,7 @@
 # Code Review — User Isolation & Concurrency Audit
 
+> **Histórico, não normativo.** Revisão de 2026-05-25 sobre o head `60bce7f` (v0.19.2). Não é fonte de regras nem de estado atual: [AGENTS.md](../../../AGENTS.md) é a autoridade única para agentes; o ai-memory serve apenas como contexto histórico. Achados e caminhos não foram reverificados contra o checkout atual.
+
 **Data:** 2026-05-25  
 **Head:** `60bce7f` — v0.19.2  
 **Build:** ✅  
@@ -23,7 +25,7 @@
 
 ## 🔴 Lacunas P0 — User Isolation Crítico
 
-### 1. [`internal/session/store.go:87-99`](internal/session/store.go) — CWD Legacy Cleanup
+### 1. [`internal/session/store.go:87-99`](../../../internal/session/store.go) — CWD Legacy Cleanup
 
 **Problema:** 6 chamadas a `SessionKeyFor(chatID, threadID, 0)` usam API legacy sem `userID`.
 
@@ -42,7 +44,7 @@ key := SessionKeyFor(chatID, threadID, 0)
 
 ---
 
-### 2. [`internal/telegram/commands.go:316,1005`](internal/telegram/commands.go) — `forgetme` sem owner check
+### 2. [`internal/telegram/commands.go:316,1005`](../../../internal/telegram/commands.go) — `forgetme` sem owner check
 
 **Problema:** `/forgetme` usa ClearSession sem owner check.
 
@@ -60,7 +62,7 @@ bc.sessions.ClearSessionForUser(chatID, threadID, uid) // uid vem do sender, mas
 
 ---
 
-### 3. [`internal/pipeline/bridge_failure.go`](internal/pipeline/bridge_failure.go) — Broadcast sem owner
+### 3. [`internal/pipeline/bridge_failure.go`](../../../internal/pipeline/bridge_failure.go) — Broadcast sem owner
 
 **Problema:** `CancelAllForUser` ainda pode abortar broadcast sem owner check.
 
@@ -78,7 +80,7 @@ s.broadcastCancelAll(chatID)
 
 ## 🟠 Lacunas P1 — Path Traversal / Hardcode
 
-### 4. [`internal/pipeline/project_preflight.go`](internal/pipeline/project_preflight.go) — Path traversal
+### 4. [`internal/pipeline/project_preflight.go`](../../../internal/pipeline/project_preflight.go) — Path traversal
 
 **Problema:** `filepath.Base("..")` retorna `".."` sem validação.
 
@@ -95,7 +97,7 @@ if parts := strings.Split(filepath.Base(path), "/"); len(parts) > 0 {
 
 ---
 
-### 5. [`internal/telegram/project_path.go`](internal/telegram/project_path.go) — Hardcode de `~/.aurelia/`
+### 5. `internal/telegram/project_path.go` — Hardcode de `~/.aurelia/`
 
 **Problema:** Path hardcoded sem resolver `homeDir`.
 
@@ -104,7 +106,7 @@ if parts := strings.Split(filepath.Base(path), "/"); len(parts) > 0 {
 
 ---
 
-### 6. [`internal/runtime/runtime.go`](internal/runtime/runtime.go) — Path sanitization inconsistente
+### 6. `internal/runtime/runtime.go` — Path sanitization inconsistente
 
 **Problema:** Funções `SanitizePath` usadas em pipeline mas não em runtime.
 

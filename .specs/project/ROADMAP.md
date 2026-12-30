@@ -2,6 +2,18 @@
 
 **27/12/2026 · base v0.72.1 (`721a1da`) · Desktop Rune no Mac e Telegram, daemon no NAS.**
 
+## Prioridade ativa — Lote 5 · long-task-continuity (planejamento 30/12/2026: plano versionado com autorização de Igor; implementação não aprovada)
+
+Base: `origin/main` `4488060`. Só planejamento: nenhuma implementação, dependência, versão, CHANGELOG, deploy ou consulta ao NAS. Change: [long-task-continuity](../../openspec/changes/long-task-continuity/proposal.md) (tarefas em [tasks.md](../../openspec/changes/long-task-continuity/tasks.md)).
+
+| Fase | Escopo e critério de saída |
+|---|---|
+| 1 | **LT1 — progresso passivo.** Sem `steer` nem aviso por contagem em 20, 50, 100 ou limiar configurado; contagem visível em `/status`. Detecção de loop, watchdog e cancelamento mantidos. Saída: testes de regressão para execuções produtivas. |
+| 2 | **LT2 — teto de segurança configurável.** Padrão 120 min no lugar do limite fixo de 30 min, com validação na carga; watchdog de idle mantido dentro do teto. |
+| 3 | **LT3/LT4 — refinamento.** Reduzir falsos loops (leitura de arquivos distintos) e feedback temporizado de baixo ruído. |
+
+O PI SDK continua dono da execução; Aurelia só observa, avisa e cancela pelos mecanismos existentes (`decisions/no-planning-mode-or-orchestrator.md`). A contagem de ferramentas deixa de ser gatilho; o snapshot e o evento `loop_detected` de `decisions/0016-tool-monitoring-gaps.md` permanecem.
+
 ## Prioridades e critérios de conclusão
 
 O ciclo anterior (v0.65.3–v0.69.0) foi encerrado e arquivado. A tabela define a ordem vigente do ciclo aprovado a partir da auditoria; as linhas 1–3 foram entregues em v0.70.0 e arquivadas, a linha 4 (AUR-005) foi concluída em 17/12/2026 e arquivada (sem release), a linha 5 (bridge-session-lifecycle, AUR-103) e o follow-up `bridge-cancel-and-telegram-feedback` foram concluídos e arquivados em 17/12/2026 na base v0.70.1 (`9cbdfcb`), sem deploy do bump/CI (CI ausente), e as linhas 5.1 e 6–9 foram concluídas e arquivadas entre 20/12/2026 e 22/12/2026, com numeração e ordem inalteradas, todas contidas na release v0.70.9. A prioridade `ci-workflow-optimization` (linha 5.1, planejamento aprovado em 17/12/2026 na base `b7f8426`), inserida imediatamente antes da linha 6 (AUR-108), foi implementada e arquivada em 20/12/2026. A revisão final do CI — aposentadoria do gatilho `release.published` em `ci.yml`/`gitleaks.yml` ([desktop-rune-distribution-gate](../../openspec/changes/archive/2026-12-22-desktop-rune-distribution-gate/tasks.md)) — entrou pós-release v0.70.9 via PR #125 (`f299113`); a v0.71.0 foi a primeira release com a superfície de gatilhos `{pull_request, push, workflow_dispatch}`: o push da tag `v0.71.0` disparou `ci` (com `desktop-rune` de distribuição selecionado e enfileirado no runner macOS; `ci-required` verde) e `gitleaks` verde, sem gatilho `release.published`. A ressalva da AUR-103 permanece: o cancelamento de stats não foi diretamente provado live. Os itens AUR-101–AUR-108 são achados estáticos da auditoria aprovada — reproduzíveis por testes — e não são apresentados como incidentes de produção sem evidência operacional própria. O ciclo 1–9 (incluída a linha 5.1) está concluído e arquivado; permanecem as pendências externas de `desktop-improvements` (5.5/7.5) e o backlog não agendado.
@@ -48,7 +60,7 @@ Base: `origin/main` `7b00415`. Branch de planejamento: `docs/roadmap-lote-4`. Lo
 | L4-2 | P2 (entregue na v0.75.0) | [telegram-rich-messages](../../openspec/changes/archive/2026-12-30-telegram-rich-messages/proposal.md) | Mensagens ricas com fallback HTML registrado e sem duplicidade. Tamanho M. Primeira tarefa: gate de viabilidade do `Bot.Raw`. Drafts ficam fora. |
 | L4-3 | P2/P3 (proposta) | [proactive-alerts](../../openspec/changes/proactive-alerts/proposal.md) | Avisos proativos em fases. Fase 0: piloto com grant por ferramenta sobre a entrada MCP de agenda existente (`cron-mcp-tool-grants`, depois de v0.73.5) e um job de cron aprovado, se os gates passarem (inclui lista final só com `mcp`). Fase 1: leitura determinística. Fases 2 a 4 só com aprovação. Tamanho L. |
 | ~~L4-3b~~ | ~~P2 (proposta)~~ | ~~[cron-mcp-tool-grants](../../openspec/changes/archive/2026-12-29-cron-mcp-tool-grants/proposal.md)~~ | ~~Grant de MCP por ferramenta para jobs de cron, aplicado pelo bridge. Vem logo depois de v0.73.5 e é pré-requisito do piloto L4-3. Tamanho M.~~ |
-| L4-3c | P2 (proposta) | [cron-approval-notice](../../openspec/changes/cron-approval-notice/proposal.md) | Aviso ao dono quando um job devido não roda porque a aprovação deixou de valer (S.1 de `cron-mcp-tool-grants`). Tamanho S. |
+| L4-3c | P2 (proposta) | [cron-approval-notice](../../openspec/changes/archive/2026-12-29-cron-approval-notice/proposal.md) | Aviso ao dono quando um job devido não roda porque a aprovação deixou de valer (S.1 de `cron-mcp-tool-grants`). Tamanho S. |
 
 **Estado:** L4-2 (telegram-rich-messages) entregue na v0.75.0, com validação ao vivo parcial (itens abertos no arquivo); as demais changes não estão aprovadas. A execução depende de aprovação do dono do projeto.
 

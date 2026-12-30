@@ -356,6 +356,8 @@ theme selection, help/project overlays, and a compact status/sidebar layout.
 
 ## CLI
 
+> **Host:** run these on the Linux host (the NAS, for the personal deployment), never on the Mac, which runs only the desktop client. The real personal flow is in [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md).
+
 ```bash
 # Run the daemon
 go run ./cmd/aurelia/
@@ -387,6 +389,8 @@ aurelia debug last --json             # Machine-readable JSON output
 
 ## Setup
 
+> **Host:** run these on the Linux host (the NAS, for the personal deployment), never on the Mac, which runs only the desktop client. The real personal flow is in [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md).
+
 Requirements:
 
 - Go `1.27`
@@ -399,6 +403,8 @@ Requirements:
 - Groq API key for voice transcription (optional)
 
 ### Quick Start
+
+> **Host:** run these on the Linux host (the NAS, for the personal deployment), never on the Mac, which runs only the desktop client. The real personal flow is in [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md).
 
 1. **Clone** the repository:
    ```bash
@@ -546,7 +552,7 @@ Aurelia supports local models via [Ollama](https://ollama.com/) or any OpenAI-co
 
 | Document | Purpose |
 |----------|---------|
-| [CLAUDE.md](CLAUDE.md) | Instructions for coding agents |
+| [AGENTS.md](AGENTS.md) | Instructions for coding agents |
 | [CHANGELOG.md](CHANGELOG.md) | Release history and changes |
 | [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md) | NAS personal assistant runbook (systemd, ai-jail, ai-memory, Telegram, desktop tunnel) |
 | [docs/NOTEBOOKLM_MCP.md](docs/NOTEBOOKLM_MCP.md) | NotebookLM/Gemini Notebook MCP integration (dedicated account, master token, read-only tools) |
@@ -615,16 +621,15 @@ Full guide (authoritative): [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md)
 
 ## Current State
 
-- **v0.56.0** on `main` (released 2026-11-28) — see [CHANGELOG.md](CHANGELOG.md)
+- Current version and release history: see [CHANGELOG.md](CHANGELOG.md)
 - Cron jobs require human approval via private Telegram `/cron review <id>` before execution; see [docs/CRON_APPROVAL.md](docs/CRON_APPROVAL.md)
 - Deploy runs only on the NAS via `make deploy` (SSH → systemd user unit); there is no local daemon fallback
 - Next release: TBD
 - Canonical repository: `https://github.com/igormaneschy/aurelia`
 - Go module: `github.com/igormaneschy/aurelia`
-- Go test suite is green
-- TypeScript Bridge compiles clean
-- Runtime target: macOS/Linux local daemon and a personal native NAS deployment;
-  Windows support is not a current operational target
+- Validation: `go build ./...` and `go test ./... -short` (see AGENTS.md)
+- TypeScript Bridge: `cd bridge && npm run build` (see AGENTS.md)
+- Runtime target: the Go daemon builds for macOS/Linux; the personal deployment runs the daemon only on the NAS (systemd user service), with no local daemon on the Mac; Windows support is not a current operational target
 - Current personal mode: NAS daemon (systemd user service) + Mac desktop over a
   Tailscale SSH streamlocal tunnel + Telegram; the TUI client is disabled. See
   [docs/NAS_OPERATIONS.md](docs/NAS_OPERATIONS.md) and

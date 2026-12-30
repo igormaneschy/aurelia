@@ -2,6 +2,15 @@
 
 Instructions for coding agents working in this repository.
 
+## Runtime Topology (authoritative)
+
+- **The daemon runs only on the NAS**, as the systemd user unit `aurelia.service`. Deploy only with `make deploy`. There is no local daemon or launchd daemon agent (`com.aurelia.agent`) on the Mac. The only launchd agent there is the tunnel (`com.aurelia.nas-tunnel`), which carries SSH and never runs the daemon.
+- **The Mac is for development and the desktop client only**: builds, tests and the desktop client over the SSH streamlocal tunnel. Do not install, start or point a daemon at local state on the Mac.
+- **Never create or use a local `~/.aurelia`** on the Mac for state, worktrees, the PI runtime, temporary files or test data. Tests that touch state run with an isolated `HOME`; create worktrees in `~/Workspaces/.worktrees/aurelia/<name>` and remove each one with `git worktree remove` (no `--force`) after its merge, once nothing in it is uncommitted, untracked or unmerged.
+- **Name the host in every diagnostic.** `~/.aurelia/...` in this file means the NAS account. Mac client paths are `~/Library/Application Support/Aurelia` (binaries, `nas.sock`), `~/Library/Logs/Aurelia` and `~/bin`. Say "NAS" or "Mac" before any path or command.
+- **SSH target vs. client state**: the NAS host and user come from `~/Workspaces/aurelia/.env.nas` (mode 600) via `scripts/macos/env-nas.sh`, which reads the legacy `~/.aurelia/nas-tunnel.env` only with `--legacy-fallback` and only when `.env.nas` is absent. Other legacy references, such as the Makefile `-include`, do not share that restriction; do not copy them. Never write the legacy file.
+- **History does not prevail.** Changelog entries, decision pages, runbook logs and older notes that describe a Mac launchd daemon are superseded by this section.
+
 ## Development Commands
 
 ```bash
@@ -9,6 +18,7 @@ go build ./...           # compile check
 go test ./... -short     # fast tests
 go test ./... -v         # full test suite
 go vet ./...             # static analysis
+GOOS=linux GOARCH=amd64 go build -trimpath -o "$(mktemp -d)/aurelia" ./cmd/aurelia  # NAS cross-build, no deploy
 ```
 
 Bridge rebuild (after modifying `bridge/index.ts`):
@@ -162,7 +172,7 @@ Treat this as part of "done".
 
 ## PI SDK Configuration
 
-No daemon/NAS, o Aurelia isola seu ambiente PI em `~/.aurelia/pi-agent/` (via `PI_CODING_AGENT_DIR`). O PI CLI global usa `~/.pi/agent/`. São diretórios **separados**, com recursos compartilhados por
+No NAS, o daemon isola seu ambiente PI em `~/.aurelia/pi-agent/` (via `PI_CODING_AGENT_DIR`). O PI CLI global usa `~/.pi/agent/`. São diretórios **separados**, com recursos compartilhados por
 symlink (`setup.go` → `EnsureBridge`):
 
 | Recurso | O que é |
@@ -216,6 +226,8 @@ como `memory_query` são dinâmicos (vêm de `tools/list` do servidor MCP).
 
 ### Diagnóstico "ferramenta não funciona"
 
+Host: NAS (`aurelia.service`) unless the step says Mac.
+
 1. A tool está em `internal/security/extension_tools.go` (tools de extension) ou
    em `EXTENSION_UTILITY_TOOLS` (pacotes pi-*)?
 2. A extension está carregada? `ls ~/.aurelia/pi-agent/extensions/` e
@@ -264,9 +276,9 @@ Consultar o ai-memory antes de implementar mudanças em áreas relacionadas.
 A pasta `.opencode/lessons/` foi removida do repo em 2026-11-14 — todo o
 conteúdo foi migrado para o wiki do ai-memory (49 páginas novas + 11 já existentes).
 
-**Critical pattern: auth symlink:** The daemon's `~/.aurelia/pi-agent/auth.json` must be a symlink to `~/.pi/agent/auth.json` — never a copy. Stale credentials cause silent API hangs (model resolves but no events arrive). Detalhes: ai-memory `gotchas/auth-symlink` e `gotchas/auth-models-symlink`.
+**Critical pattern: auth symlink:** The NAS daemon's `~/.aurelia/pi-agent/auth.json` must be a symlink to `~/.pi/agent/auth.json` — never a copy. Stale credentials cause silent API hangs (model resolves but no events arrive). Detalhes: ai-memory `gotchas/auth-symlink` e `gotchas/auth-models-symlink`.
 
-**Critical pattern: models symlink:** The daemon's `~/.aurelia/pi-agent/models.json` must be a symlink to `~/.pi/agent/models.json` — never a stale copy. Telegram `/model` must match `pi --list-models`; a copied models file hides new PI providers/models even when caches refresh.
+**Critical pattern: models symlink:** The NAS daemon's `~/.aurelia/pi-agent/models.json` must be a symlink to `~/.pi/agent/models.json` — never a stale copy. Telegram `/model` must match `pi --list-models`; a copied models file hides new PI providers/models even when caches refresh.
 
 **Critical patterns from the 2026-05-20 code review remediation:**
 
@@ -280,23 +292,6 @@ conteúdo foi migrado para o wiki do ai-memory (49 páginas novas + 11 já exist
 - Architecture and codebase details: `.specs/codebase/`
 - Project vision and roadmap: `.specs/project/`
 - Lições aprendidas e decisões: **ai-memory** (`memory_query` — namespaces `gotchas/`, `concepts/`, `procedures/`, `decisions/`)
-
-
-
-<!-- opencode:codegraph:start -->
-## Codegraph (enabled for this project)
-
-The codegraph MCP is enabled here. For code navigation prefer its tools:
-get_architecture for layout; search first, then snippet / callers / callees
-(they return compact TSV refs — read code only via snippet). Never guess a
-qualified_name: always pass search output verbatim; if search returns no hits,
-say so and fall back to grep/read. Check status/detect_changes before trusting
-a region, and refresh via the MCP tool — never the codegraph CLI while the
-MCP is active. Enumerate every page via the has_more/cursor trailer. Grep wins
-for literal strings; a missing edge is not proof of no call (dynamic dispatch,
-DI and reflection are honestly dropped). dead_code results are candidates —
-confirm with grep. Codegraph is navigation evidence, not compile proof.
-<!-- opencode:codegraph:end -->
 
 <!-- ai-memory:start -->
 ## Long-term memory (ai-memory)

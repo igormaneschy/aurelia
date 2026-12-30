@@ -9,7 +9,7 @@ Read before opening a PR:
 - [AGENTS.md](AGENTS.md)
 - [.specs/codebase/ARCHITECTURE.md](.specs/codebase/ARCHITECTURE.md)
 - [.specs/codebase/CONVENTIONS.md](.specs/codebase/CONVENTIONS.md) — naming, file structure, error handling, comments
-- [.opencode/lessons/index.md](.opencode/lessons/index.md) — recurring lessons learned
+- ai-memory (`memory_query`, namespaces `gotchas/`, `procedures/`, `decisions/`) — recurring lessons learned
 
 ## Contribution Rules
 
@@ -65,7 +65,7 @@ If the change introduces a new architectural rule, coding rule, or recurring ope
 
 - architecture -> [.specs/codebase/ARCHITECTURE.md](.specs/codebase/ARCHITECTURE.md)
 - coding rules and conventions -> [.specs/codebase/CONVENTIONS.md](.specs/codebase/CONVENTIONS.md)
-- recurring lesson -> [.opencode/lessons/index.md](.opencode/lessons/index.md) and add a page under `.opencode/lessons/learned/`
+- recurring lesson -> ai-memory (`gotchas/` or `procedures/`), written only when the user asks to remember it (see the Lessons Learned section of AGENTS.md)
 
 ## Pull Request Expectations
 

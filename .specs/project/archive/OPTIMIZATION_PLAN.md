@@ -1,5 +1,7 @@
 # Optimization & Hardening Plan
 
+> **Histórico, não normativo.** Plano de 2026-05-14 (análise geral). Não é fonte de regras nem de estado atual: [AGENTS.md](../../../AGENTS.md) é a autoridade única para agentes; o ai-memory serve apenas como contexto histórico. Os checkboxes são do plano original e não indicam conclusão; não foram reverificados contra o checkout atual.
+
 Materialização da análise geral feita em 2026-05-14. Cobre 34 tarefas distribuídas em 4 fases.
 
 - **Fase 1** — Quick wins seguros e isolados (1-2h cada).
@@ -17,7 +19,7 @@ go test ./... -short        # baseline verde
 go vet ./...                # baseline sem warnings
 ```
 
-**Convenção de commits:** seguir `type(scope): description` do CLAUDE.md. Cada tarefa = 1 commit. Bump de versão + entrada em `CHANGELOG.md` deve ser aprovado pelo Igor antes do commit final que vai para `main`.
+**Convenção de commits:** seguir `type(scope): description` do AGENTS.md. Cada tarefa = 1 commit. Bump de versão + entrada em `CHANGELOG.md` deve ser aprovado pelo Igor antes do commit final que vai para `main`.
 
 ---
 
