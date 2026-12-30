@@ -1,6 +1,6 @@
 # Tarefas — telegram-rich-messages
 
-Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`, sem push, sem deploy e sem integração do daemon ao vivo.
+Estado (2026-12-30): entregue na v0.75.0 (PR #159), com `rich_messages` desligado por padrão. Validação ao vivo parcial: ver a seção 4.6.
 
 ## 1. Gate de viabilidade
 - [x] 1.1 Parâmetros, limites, tags, atributos e quebras de linha lidos na página oficial em 2026-12-29 (design, "Fontes verificadas").
@@ -31,9 +31,25 @@ Estado (2026-12-29): implementado localmente em `feature/telegram-rich-messages`
 ## 4. Evidência
 - [x] 4.1 Formato aceito pela API real do Telegram: as cinco amostras retornaram HTTP 200 (relatado pelo mantenedor, 2026-12-29).
 - [x] 4.2 Revisão visual no celular pelo mantenedor: tabelas, lista de tarefas, seção recolhível (abre e fecha), títulos e código. Uma mudança pedida: títulos menores (tarefa 2.11).
-- [ ] 4.3 Integração do daemon com a flag ligada: não testada ao vivo.
-- [ ] 4.4 Cron ao vivo com resultado em tabela: não testado.
+- [x] 4.3 Integração do daemon com a flag ligada, no Telegram: chat, `/usage` e um resultado de cron. Itens não provados em 4.6.
+- [x] 4.4 Cron ao vivo com resultado em tabela: um job agendado enviou o resultado como tabela.
 - [ ] 4.5 Rune: fora desta mudança, não testado.
+
+## 4.6 Validação ao vivo (v0.75.0, Telegram, flag ligada)
+- [x] 4.6.1 Resposta de chat com tabela, títulos e listas.
+- [x] 4.6.2 Blocos de código com linguagem.
+- [x] 4.6.3 Lista de tarefas.
+- [x] 4.6.4 `/usage` como tabela.
+- [x] 4.6.5 Resposta curta em texto simples, que continua clássica.
+- [x] 4.6.6 A API aceitou os envios, sem recusa no log.
+- [ ] 4.6.7 Seção recolhível no chat: provada só por envio direto de amostra à API.
+- [ ] 4.6.8 Recusa e fallback clássico.
+- [ ] 4.6.9 Limite de taxa (429).
+- [ ] 4.6.10 Envio incerto e `/recuperar`.
+- [ ] 4.6.11 Entrega em grupo ou tópico.
+- [ ] 4.6.12 Respostas longas.
+- [ ] 4.6.13 Imagens com link.
+- Nota: o log do daemon não registra quando uma mensagem sai como rica. A prova do caminho rico vem do resultado do envio e do próprio chat.
 
 ## 5. Validação local
 - [x] 5.1 Build, vet, `-short`, race (telegram, config, cron), golangci-lint, openspec strict, `git diff --check` e bridge inalterado. Resultados no relatório da sessão.
