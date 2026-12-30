@@ -209,7 +209,7 @@ func (r *richRenderer) renderParagraph(w util.BufWriter, _ []byte, n ast.Node, e
 	if entering {
 		r.mark()
 		r.blocks++
-		paragraphGap(w, n.PreviousSibling())
+		r.paragraphGap(w, n.PreviousSibling())
 	} else if !isParagraph(n.NextSibling()) {
 		_, _ = w.WriteString("</p>")
 	}
@@ -242,9 +242,6 @@ func (r *richRenderer) renderList(w util.BufWriter, _ []byte, n ast.Node, enteri
 		r.mark()
 	}
 	list := n.(*ast.List)
-	if entering && isParagraph(list.PreviousSibling()) {
-		_, _ = w.WriteString("<br>")
-	}
 	switch {
 	case !entering && list.IsOrdered():
 		_, _ = w.WriteString("</ol>")
@@ -470,7 +467,7 @@ func (r *richRenderer) renderTableCell(w util.BufWriter, _ []byte, n ast.Node, e
 }
 
 // renderText writes a soft or hard line break as <br>, the only way Telegram breaks a line.
-// The page does not name <br> as a block; it is counted anyway, conservatively.
+// A break inside a paragraph is a line break, not a block, so it is not counted.
 func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
@@ -478,7 +475,6 @@ func (r *richRenderer) renderText(w util.BufWriter, src []byte, n ast.Node, ente
 	t := n.(*ast.Text)
 	_, _ = w.Write(util.EscapeHTML(t.Segment.Value(src)))
 	if t.SoftLineBreak() || t.HardLineBreak() {
-		r.blocks++
 		_, _ = w.WriteString("<br>")
 	}
 	return ast.WalkContinue, nil
@@ -621,15 +617,16 @@ func safeRichURL(dest []byte) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// paragraphGap opens a paragraph after prev. Two paragraphs in a row share one <p> with two <br>
-// between them, the blank line of the classic format; a paragraph after a list gets one <br> first.
-// The breaks are inline line breaks: they add no block to the count, which follows the page's list
-// of blocks (paragraphs keep their existing count).
-func paragraphGap(w util.BufWriter, prev ast.Node) {
+// paragraphGap opens a paragraph after prev. Two paragraphs in a row share one <p>; the two <br> inside
+// it are a line break, the blank line of the classic format, and are not a block. A paragraph after a
+// list gets a bare <br> first: Telegram makes it a paragraph of its own, so it counts as one block.
+// A paragraph before a list gets no separator, so the sentence that introduces the list stays with it.
+func (r *richRenderer) paragraphGap(w util.BufWriter, prev ast.Node) {
 	switch {
 	case isParagraph(prev):
 		_, _ = w.WriteString("<br><br>")
 	case isList(prev):
+		r.blocks++
 		_, _ = w.WriteString("<br><p>")
 	default:
 		_, _ = w.WriteString("<p>")

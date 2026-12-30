@@ -82,9 +82,9 @@ func TestRichDepthCountsNestedDetails(t *testing.T) {
 	richMustRefuse(t, nested(17))
 }
 
-func TestRichCountsBreaksAsBlocks(t *testing.T) {
-	if doc := richMustRender(t, "a\nb"); doc.Blocks != 2 {
-		t.Fatalf("paragraph + line break must count 2 blocks, got %d", doc.Blocks)
+func TestRichLineBreakInParagraphIsNotBlock(t *testing.T) {
+	if doc := richMustRender(t, "a\nb"); doc.Blocks != 1 {
+		t.Fatalf("a paragraph with a line break must count 1 block, got %d", doc.Blocks)
 	}
 }
 
